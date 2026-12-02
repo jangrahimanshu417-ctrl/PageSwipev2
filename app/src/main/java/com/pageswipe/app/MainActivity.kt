@@ -76,6 +76,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemColors
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -107,6 +109,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -215,6 +218,28 @@ fun paletteForTheme(theme: AppVisualTheme): ThemePalette = when (theme) {
         negativeCrimson = Color(0xFFF87171)
     )
 }
+
+/**
+ * Bottom menu colours. Light themes (Vintage Study, Clean & Modern, Botanical) keep the
+ * standard look they already had. Dark themes (Midnight Lounge, AMOLED Stars) get bright,
+ * high-contrast icons and labels plus an accent-coloured pill behind the selected tab,
+ * so the menu no longer disappears into the dark background.
+ */
+fun isDarkPalette(palette: ThemePalette): Boolean = palette.pageSecondary.luminance() < 0.4f
+
+@Composable
+fun bottomNavItemColors(palette: ThemePalette): NavigationBarItemColors =
+    if (isDarkPalette(palette)) {
+        NavigationBarItemDefaults.colors(
+            selectedIconColor = palette.outerBackdrop,
+            selectedTextColor = palette.accentHighlight,
+            indicatorColor = palette.accentGold,
+            unselectedIconColor = palette.primaryText.copy(alpha = 0.82f),
+            unselectedTextColor = palette.primaryText.copy(alpha = 0.82f)
+        )
+    } else {
+        NavigationBarItemDefaults.colors()
+    }
 
 class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
@@ -645,32 +670,38 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                             },
                             bottomBar = {
                                 NavigationBar(containerColor = palette.pageSecondary) {
+                                    val navColors = bottomNavItemColors(palette)
                                     NavigationBarItem(
                                         selected = activeTab == 0,
+                                        colors = navColors,
                                         onClick = { activeTab = 0 },
                                         icon = { Icon(Icons.Rounded.AutoStories, contentDescription = null) },
                                         label = { Text("For You (${recommendations.size})", fontWeight = FontWeight.Bold, fontSize = 11.sp) }
                                     )
                                     NavigationBarItem(
                                         selected = activeTab == 1,
+                                        colors = navColors,
                                         onClick = { activeTab = 1 },
                                         icon = { Icon(Icons.Rounded.Psychology, contentDescription = null) },
                                         label = { Text("Reading DNA", fontWeight = FontWeight.Bold, fontSize = 11.sp) }
                                     )
                                     NavigationBarItem(
                                         selected = activeTab == 2,
+                                        colors = navColors,
                                         onClick = { activeTab = 2 },
                                         icon = { Icon(Icons.Rounded.Explore, contentDescription = null) },
                                         label = { Text("Matchmaker", fontWeight = FontWeight.Bold, fontSize = 11.sp) }
                                     )
                                     NavigationBarItem(
                                         selected = activeTab == 3,
+                                        colors = navColors,
                                         onClick = { activeTab = 3 },
                                         icon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                                         label = { Text("Add Books", fontWeight = FontWeight.Bold, fontSize = 11.sp) }
                                     )
                                     NavigationBarItem(
                                         selected = activeTab == 4,
+                                        colors = navColors,
                                         onClick = { activeTab = 4 },
                                         icon = { Icon(Icons.Rounded.BookmarkAdded, contentDescription = null) },
                                         label = { Text("Bookshelf (${wantList.size})", fontWeight = FontWeight.Bold, fontSize = 11.sp) }
