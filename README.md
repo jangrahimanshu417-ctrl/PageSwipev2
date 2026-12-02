@@ -52,22 +52,27 @@ This APK is debug-signed for personal testing, not a Play Store release. GitHub 
 - Nine genres: Fiction & Magic, Thrillers & Twists, Emotional & Historical, Leadership & Mind, Sci-Fi & Big Ideas, Fiction, Self-Help, Psychology and Mentalism.
 - The deck opens immediately from a local curated catalogue. Open Library titles load in the background, so the first screen is never blocked by the network.
 - Left swipe / Not interested, centre **Already Read**, right swipe / Want to Read.
-- Four read ratings: **Hooked!**, **Worth It!**, **Too Slow for Me!**, **Didn't Finish**.
+- Four read ratings: **Hooked!**, **Worth It!**, **Too Slow for Me!**, **Didn't Finish**. Rating opens **The Verdict**: press one of four wax seals, then tap **Seal the verdict**. Tap a seal again to undo it. For Didn't Finish, drag the ribbon bookmark along the page edge to where you stopped (5–85%, with the approximate page shown).
 - Matchmaker: one unrated pick at a time, filtered by pace (Slow Burn, Fast, Breakneck) and genre or "Surprise me". Books with unknown pacing are never picked here.
 - Series-aware picks, the Ex Libris card, and the 3D cover flip are kept from the 14.0-Studio build.
-- The focus timer was removed. The ambient rain toggle is still available.
-- Weak swipe signals and stronger read-rating signals update Reading DNA. Genre traits are transparent editorial heuristics, not psychological measurements. Strong positive ratings can introduce learned genres to recommendations.
+- The focus timer was removed. The rain sound has been replaced by **Jazz Café music**: an original lo-fi jazz loop generated on your phone, with no audio file bundled. The first time it plays, it takes a few seconds to warm up. You can also choose **My own track…** to loop any audio file from your device. Music is off on first launch and remembers your last choice afterwards. It pauses when the app goes to the background and resumes when you return.
+- **Taste Engine v2** learns from every signal: Hooked! (strong +), Worth It! (+), Want to Read / swipe right (mild +), Too Slow (mainly a pace −), Didn't Finish (strong −, stronger when early) and swipe left (mild −; one skip is a nudge, repeated skips of similar books add up). It learns smoothed affinities for genre, pace, length, mood, author, series and synopsis keywords, plus a contrastive trait profile (toward what you like, away from what you reject). Reading DNA now moves away from skipped and abandoned books too, and says what it was computed from (e.g. "12 likes, 9 skips and 2 DNFs"). Genre traits are transparent editorial heuristics, not psychological measurements.
+- **Turn-offs:** when the evidence is clear (e.g. 3+ skips in a genre you never like, 2 DNF/Too Slow in a genre, a DNF by an author, 2 skips of an author, a DNF in a series), that genre/author/series is muted from For You, Matchmaker and web discovery, and close copies of books you hated are hidden. The Reading DNA tab lists everything under **What I've learned** with one-tap **Unmute**; an unmute sticks unless much stronger new evidence arrives. Picking a muted genre yourself in the filters (3 or fewer genres) still shows it. **Bring Back Skipped** only makes skipped books visible again — what was learned from them is kept.
+- For You mixes in variety (no long runs of one genre or author) and a **Wildcard** card about 1 in 8 from a genre you haven't explored much.
 - For You has temporary genre/pace filters and pull-down refresh plus a refresh button. Unknown pacing remains included and explicitly labelled. Fresh remote batches use saved pagination and exclude books already in the profile by work identity, ISBN or normalized title/author.
-- **Bookshelf** lists the books you saved with Want to Read.
+- **Bookshelf** is now **The Library**: books you saved with Want to Read stand as spines on a bookcase crafted for each theme. Tap a spine to pull the book out and see its cover, details and actions (Pin as Up Next, Finished & Rate, Open in Play Books, Remove). Tap a shelf's brass plaque to open just that shelf.
+  - **Curate** filters by genre, pace, mood and length, and can sort by pinned, recently saved, shortest, longest, title or Reading-DNA match. You can arrange the shelves by genre, pace, mood or length.
+  - A toggle switches to the classic list view, which uses the same filters.
+  - Pinned books carry a silk ribbon.
 - Open Library search and manual add, plus public Google Play Books links. No Google Books API key is needed.
 - Five themes share one reading-room layout: Vintage Study (dark espresso and champagne gold), Clean & Modern, Botanical Conservatory, Midnight Lounge and **AMOLED Night Sky** (pure black with stars only, no moon).
 - The book screen shows a 3D cover on a halo, then a reading dossier: the spoiler-free story, your reading fit, and a ratings desk with reader ratings and notes from the catalogue or Google Books / Open Library. No critic reviews are shown. On an unfolded screen the dossier sits in a second column.
-- The round button at the top right opens the menu: theme, rain sound, Save backup and Restore backup.
+- The round button at the top right opens the menu: theme, music (Jazz Café on/off, or My own track…), Save backup and Restore backup.
 - Local autosave and JSON backup/restore.
 
 ## Local backup / restore
 
-Open the top-right menu and choose **Save backup** (also on the Reading DNA tab as **Save Local Backup**) to save a JSON file to a folder on your device. Choose **Restore backup** to load a saved file. The backup includes your books, reactions and ratings, selected genres, theme and Reading DNA baseline. Live DNA is recalculated on restore.
+Open the top-right menu and choose **Save backup** (also on the Reading DNA tab as **Save Local Backup**) to save a JSON file to a folder on your device. Choose **Restore backup** to load a saved file. The backup includes your books, reactions and ratings (including how often you skipped each book), selected genres, theme, Reading DNA baseline and any turn-offs you unmuted. Live DNA is recalculated on restore.
 
 Android automatic/cloud app backup is disabled. Backups saved by the V1 test build are not guaranteed to restore into V2.
 
@@ -85,9 +90,10 @@ Android automatic/cloud app backup is disabled. Backups saved by the V1 test bui
 3. Swipe each direction and use Already Read; rate with all four ratings.
 4. Open Matchmaker, change pace and genre, and tap **Show me another pick**.
 5. Tap the cover to flip it in 3D, and open the Ex Libris card.
-6. Open Bookshelf and check saved books appear.
-7. Save a JSON backup, change something, restore it and compare.
-8. Rotate the phone and, if you have one, unfold a foldable; check nothing is hidden behind controls.
+6. Open Bookshelf (The Library) and check saved books appear as spines. Tap a spine and a plaque, try Curate, and switch to the list view.
+7. Turn on Jazz Café music from the top-right menu: you should see "Warming up the jazz café…" and then hear the music. Leave the app and return. Then try My own track….
+8. Save a JSON backup, change something, restore it and compare.
+9. Rotate the phone and, if you have one, unfold a foldable; check nothing is hidden behind controls.
 
 ## Build configuration
 

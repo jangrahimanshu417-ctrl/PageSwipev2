@@ -4,9 +4,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.media.AudioFormat
-import android.media.AudioManager
-import android.media.AudioTrack
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -68,7 +65,14 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.LocalCafe
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -165,71 +169,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable
-fun AmbientRainSoundscapeEffect(enabled: Boolean) {
-    DisposableEffect(enabled) {
-        if (!enabled) {
-            onDispose { }
-        } else {
-            var running = true
-            val sampleRate = 16000
-            val minBuf = AudioTrack.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(2048)
-
-            val track = runCatching {
-                @Suppress("DEPRECATION")
-                AudioTrack(
-                    AudioManager.STREAM_MUSIC,
-                    sampleRate,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf,
-                    AudioTrack.MODE_STREAM
-                )
-            }.getOrNull()
-
-            val thread = Thread {
-                try {
-                    track?.play()
-                    val buffer = ShortArray(minBuf / 2)
-                    val rng = Random(42)
-                    var lowPass = 0.0
-                    var phase = 0.0
-                    while (running && track != null) {
-                        for (i in buffer.indices) {
-                            val white = rng.nextDouble(-1.0, 1.0)
-                            lowPass = 0.92 * lowPass + 0.08 * white
-                            phase += 2.0 * Math.PI * 174.0 / sampleRate
-                            val warmHum = sin(phase) * 0.035
-                            val sample = ((lowPass * 0.24 + warmHum) * Short.MAX_VALUE)
-                                .toInt()
-                                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                            buffer[i] = sample.toShort()
-                        }
-                        track.write(buffer, 0, buffer.size)
-                    }
-                } catch (_: Exception) {
-                }
-            }.apply {
-                isDaemon = true
-                start()
-            }
-
-            onDispose {
-                running = false
-                runCatching {
-                    track?.stop()
-                    track?.release()
-                }
-                runCatching { thread.interrupt() }
-            }
-        }
-    }
-}
-
 private fun shareExLibrisCardBitmap(
     context: android.content.Context,
     palette: ThemePalette,
@@ -301,7 +240,7 @@ private fun shareExLibrisCardBitmap(
         }
 
         canvas.drawLine(120f, 975f, width - 120f, 975f, borderPaint)
-        canvas.drawText("Calibrated across ${dna.sampleSize} rated books", 120f, 1050f, bodyText)
+        canvas.drawText("Calibrated from ${dna.sampleSize} reading signals", 120f, 1050f, bodyText)
         canvas.drawText("PageSwipe Clothbound Studio", 120f, 1210f, goldText)
 
         val shareDir = File(context.cacheDir, "shared_ex_libris").apply { mkdirs() }
@@ -335,20 +274,53 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
     var baselineDna by remember {
         mutableStateOf(initialBundle.baselineDna ?: ReadingDnaSnapshot.neutralBaseline)
     }
+    var tasteOverrides by remember { mutableStateOf(initialBundle.tasteOverrides) }
+    // Taste Engine v2: learned once per change of the shelf (likes, skips, DNFs) or of the reader's unmutes.
+    val tasteProfile = remember(books, tasteOverrides) { TasteEngine.buildProfile(books, tasteOverrides) }
 
     var activeTab by remember { mutableIntStateOf(0) }
     var discoveryCycle by remember { mutableIntStateOf(0) }
     var isRefreshingDeck by remember { mutableStateOf(false) }
-    var ambientAudioEnabled by remember { mutableStateOf(false) }
+    var musicSettings by remember { mutableStateOf(MusicPreferences.load(context)) }
+    var jazzWarmingUp by remember { mutableStateOf(false) }
+    val libraryCurate = remember { LibraryCurateState() }
     var alreadyReadDialogBook by remember { mutableStateOf<BookVolume?>(null) }
     var finishedWantBookPrompt by remember { mutableStateOf<BookVolume?>(null) }
     var statusToast by remember { mutableStateOf("") }
 
     val palette = remember(visualTheme) { paletteForTheme(visualTheme) }
 
-    AmbientRainSoundscapeEffect(enabled = ambientAudioEnabled)
+    LaunchedEffect(musicSettings) {
+        MusicPreferences.save(context, musicSettings)
+    }
 
-    LaunchedEffect(phase, visualTheme, selectedStyles, books, baselineDna) {
+    JazzCafeMusicEffect(
+        settings = musicSettings,
+        onCustomTrackFailed = {
+            musicSettings = musicSettings.copy(station = MusicStation.JAZZ_CAFE)
+            statusToast = "Couldn't play your track, so the Jazz Café is back on."
+        },
+        onJazzWarmup = { stage ->
+            when (stage) {
+                JazzWarmup.STARTED -> {
+                    jazzWarmingUp = true
+                    statusToast = "Warming up the jazz café…"
+                }
+                JazzWarmup.READY -> {
+                    jazzWarmingUp = false
+                    if (musicSettings.enabled) statusToast = "Jazz café playing"
+                }
+                JazzWarmup.FAILED -> {
+                    jazzWarmingUp = false
+                    musicSettings = musicSettings.copy(enabled = false)
+                    statusToast = "The jazz café couldn't start on this device. Music is off."
+                }
+                JazzWarmup.CANCELLED -> jazzWarmingUp = false
+            }
+        }
+    )
+
+    LaunchedEffect(phase, visualTheme, selectedStyles, books, baselineDna, tasteOverrides) {
         CompleteProfileVault.saveToDevice(
             context,
             CompleteProfileVault.AppStateBundle(
@@ -356,7 +328,8 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                 visualTheme = visualTheme,
                 selectedStyles = selectedStyles,
                 books = books,
-                baselineDna = baselineDna
+                baselineDna = baselineDna,
+                tasteOverrides = tasteOverrides
             )
         )
     }
@@ -380,11 +353,12 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
     fun loadMoreBooksFromWeb(targetPacing: PacingFilter = pacingFilter) {
         scope.launch {
             isRefreshingDeck = true
-            val styleList = selectedStyles.toList().ifEmpty { BookThemeStyle.entries }
-            val activeStyle = styleList[discoveryCycle % styleList.size]
+            // Discovery follows learned taste: liked genres more often, muted genres never (unless picked), some exploration.
+            val profile = TasteEngine.buildProfile(books, tasteOverrides)
+            val activeStyle = TasteEngine.pickDiscoveryStyle(profile, selectedStyles, discoveryCycle)
             val (queryStr, startOffset) = PublicBookSearchService.nextDiscoveryQuery(
                 style = activeStyle,
-                pacing = targetPacing,
+                pacing = TasteEngine.discoveryPacing(profile, targetPacing),
                 cycle = discoveryCycle
             )
             discoveryCycle += 1
@@ -395,7 +369,7 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                 startIndex = startOffset,
                 maxResults = 16
             )
-            val addedCount = mergeNewBooksAtTop(fetched)
+            val addedCount = mergeNewBooksAtTop(TasteEngine.dropAvoided(fetched, profile))
             isRefreshingDeck = false
             statusToast = if (addedCount > 0) {
                 "Loaded $addedCount fresh books ($queryStr) to top of deck!"
@@ -424,7 +398,8 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                         visualTheme = visualTheme,
                         selectedStyles = selectedStyles,
                         books = books,
-                        baselineDna = baselineDna
+                        baselineDna = baselineDna,
+                        tasteOverrides = tasteOverrides
                     )
                 )
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
@@ -449,6 +424,7 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                 selectedStyles = restored.selectedStyles
                 books = restored.books
                 baselineDna = restored.baselineDna ?: ReadingDnaSnapshot.neutralBaseline
+                tasteOverrides = restored.tasteOverrides
                 CompleteProfileVault.saveToDevice(context, restored)
                 statusToast = "Restored backup: ${restored.books.count { it.vibe != ShelfVibe.UNRATED }} rated books loaded."
             }.onFailure { err ->
@@ -483,13 +459,45 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
         Brush.verticalGradient(listOf(palette.pageSurface, lerp(palette.pageSurface, palette.pageSecondary, 0.45f)))
     }
 
-    fun toggleAmbientAudio() {
-        ambientAudioEnabled = !ambientAudioEnabled
-        statusToast = if (ambientAudioEnabled) {
-            "Ambient rain soundscape active"
-        } else {
-            "Ambient soundscape paused"
+    val musicPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val name = displayNameForAudioUri(context, uri)
+            musicSettings = musicSettings.copy(
+                enabled = true,
+                station = MusicStation.MY_TRACK,
+                customTrackUri = uri.toString(),
+                customTrackName = name
+            )
+            statusToast = if (name != null) "Now playing your track: $name" else "Now playing your own track"
         }
+    }
+
+    fun musicPlayingMessage(settings: MusicSettings): String =
+        if (settings.effectiveStation == MusicStation.MY_TRACK) {
+            "Your track is playing" + (settings.customTrackName?.let { ": $it" } ?: "")
+        } else {
+            "Jazz café playing"
+        }
+
+    fun toggleAmbientAudio() {
+        val next = musicSettings.copy(enabled = !musicSettings.enabled)
+        musicSettings = next
+        statusToast = if (next.enabled) musicPlayingMessage(next) else "Music paused"
+    }
+
+    fun selectMusicStation(station: MusicStation) {
+        if (station == MusicStation.MY_TRACK && musicSettings.customTrackUri.isNullOrBlank()) {
+            musicPickerLauncher.launch(arrayOf("audio/*"))
+            return
+        }
+        val next = musicSettings.copy(enabled = true, station = station)
+        musicSettings = next
+        statusToast = musicPlayingMessage(next)
     }
 
     MaterialTheme(colorScheme = colorScheme) {
@@ -523,23 +531,24 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
 
                 when (phase) {
                     AppPhase.MAIN_STUDIO -> {
-                        val recommendations = remember(books, selectedStyles, pacingFilter, moodFilter, baselineDna, discoveryCycle) {
+                        val recommendations = remember(books, selectedStyles, pacingFilter, moodFilter, baselineDna, discoveryCycle, tasteProfile) {
                             ReadingDnaEngine.rankRecommendations(
                                 allBooks = books,
                                 preferredStyles = selectedStyles,
                                 pacingFilter = pacingFilter,
                                 moodFilter = moodFilter,
                                 baselineDna = baselineDna,
-                                discoverySeed = discoveryCycle
+                                discoverySeed = discoveryCycle,
+                                tasteProfile = tasteProfile
                             )
                         }
                         val liveDna = remember(books, baselineDna) {
                             ReadingDnaEngine.computeDna(books, baselineDna)
                         }
                         val personality = remember(liveDna) { ReadingDnaEngine.derivePersonality(liveDna) }
+                        // Shelf order is kept here; the Library tab applies its own curate sort.
                         val wantList = remember(books) {
                             books.filter { it.vibe == ShelfVibe.WANT_TO_READ }
-                                .sortedByDescending { it.isPinnedPriority }
                         }
 
                         Column(modifier = Modifier.fillMaxSize()) {
@@ -548,10 +557,15 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                                 isUnfolded = isUnfolded,
                                 visualTheme = visualTheme,
                                 savedCount = wantList.size,
-                                ambientAudioEnabled = ambientAudioEnabled,
+                                ambientAudioEnabled = musicSettings.enabled,
+                                musicStation = musicSettings.effectiveStation,
+                                customTrackName = musicSettings.customTrackName,
+                                hasCustomTrack = !musicSettings.customTrackUri.isNullOrBlank(),
                                 statusMessage = statusToast,
                                 onClearStatus = { statusToast = "" },
                                 onToggleAmbientAudio = { toggleAmbientAudio() },
+                                onSelectMusicStation = { selectMusicStation(it) },
+                                onPickCustomTrack = { musicPickerLauncher.launch(arrayOf("audio/*")) },
                                 onSelectTheme = { chosen -> visualTheme = chosen },
                                 onSaveBackup = {
                                     exportBackupLauncher.launch("PageSwipe-ReadingProfile-Backup.json")
@@ -588,20 +602,26 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                                         onWantToRead = { book ->
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             books = books.map {
-                                                if (it.id == book.id) it.copy(vibe = ShelfVibe.WANT_TO_READ) else it
+                                                if (it.id == book.id) it.copy(vibe = ShelfVibe.WANT_TO_READ, savedAt = System.currentTimeMillis()) else it
                                             }
                                         },
                                         onNotInterested = { book ->
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val now = System.currentTimeMillis()
                                             books = books.map {
-                                                if (it.id == book.id) it.copy(isDismissed = true) else it
+                                                if (it.id == book.id) {
+                                                    it.copy(isDismissed = true, skipCount = it.skipCount + 1, dismissedAt = now)
+                                                } else {
+                                                    it
+                                                }
                                             }
                                         },
                                         onAlreadyRead = { book ->
                                             alreadyReadDialogBook = book
                                         },
                                         onResetDismissed = {
-                                            books = books.map { it.copy(isDismissed = false) }
+                                            // Skipped books become visible again, but their skipCount (the learning) is kept.
+                                            books = books.map { if (it.isDismissed) it.copy(isDismissed = false) else it }
                                             discoveryCycle += 1
                                         }
                                     )
@@ -615,6 +635,15 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                                         liveDna = liveDna,
                                         personality = personality,
                                         ratedBooks = books.filter { it.vibe != ShelfVibe.UNRATED },
+                                        tasteProfile = tasteProfile,
+                                        onUnmute = { mute ->
+                                            tasteOverrides = tasteOverrides.withUnmute(mute.kind, mute.key, mute.evidence)
+                                            statusToast = "Unmuted ${mute.label} — it can show up again."
+                                        },
+                                        onRemute = { mute ->
+                                            tasteOverrides = tasteOverrides.withoutUnmute(mute.kind, mute.key)
+                                            statusToast = "Back to learning automatically for ${mute.label}."
+                                        },
                                         onShareExLibris = {
                                             shareExLibrisCardBitmap(context, palette, personality, liveDna)
                                         },
@@ -628,16 +657,22 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                                         palette = palette,
                                         isUnfolded = isUnfolded,
                                         books = books,
+                                        tasteProfile = tasteProfile,
                                         onWantToRead = { book ->
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             books = books.map {
-                                                if (it.id == book.id) it.copy(vibe = ShelfVibe.WANT_TO_READ) else it
+                                                if (it.id == book.id) it.copy(vibe = ShelfVibe.WANT_TO_READ, savedAt = System.currentTimeMillis()) else it
                                             }
                                         },
                                         onNotInterested = { book ->
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val now = System.currentTimeMillis()
                                             books = books.map {
-                                                if (it.id == book.id) it.copy(isDismissed = true) else it
+                                                if (it.id == book.id) {
+                                                    it.copy(isDismissed = true, skipCount = it.skipCount + 1, dismissedAt = now)
+                                                } else {
+                                                    it
+                                                }
                                             }
                                         },
                                         onAlreadyRead = { book ->
@@ -670,7 +705,11 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
 
                                     4 -> WantToReadShelfTab(
                                         palette = palette,
+                                        visualTheme = visualTheme,
+                                        isUnfolded = isUnfolded,
                                         wantBooks = wantList,
+                                        liveDna = liveDna,
+                                        curate = libraryCurate,
                                         onTogglePinPriority = { id ->
                                             books = books.map {
                                                 if (it.id == id) it.copy(isPinnedPriority = !it.isPinnedPriority) else it
@@ -702,7 +741,9 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                                 forYouCount = recommendations.size,
                                 shelfCount = wantList.size,
                                 visualTheme = visualTheme,
-                                ambientAudioEnabled = ambientAudioEnabled,
+                                ambientAudioEnabled = musicSettings.enabled,
+                                musicStation = musicSettings.effectiveStation,
+                                musicWarmingUp = jazzWarmingUp && musicSettings.enabled,
                                 onToggleAmbientAudio = { toggleAmbientAudio() }
                             )
                         }
@@ -716,6 +757,7 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                 palette = palette,
                 headline = "Already Read / Tried: ${target.title}",
                 subtitle = "How was it? This immediately updates your Reading DNA & suggestions:",
+                book = target,
                 onDismiss = { alreadyReadDialogBook = null },
                 onSelectVibe = { chosenVibe, dnfPct ->
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -733,6 +775,7 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                 palette = palette,
                 headline = "Finished ${target.title}!",
                 subtitle = "Rate how it felt so your Reading DNA evolves with every finished book:",
+                book = target,
                 onDismiss = { finishedWantBookPrompt = null },
                 onSelectVibe = { chosenVibe, dnfPct ->
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -754,9 +797,14 @@ fun StudioTopBar(
     visualTheme: AppVisualTheme,
     savedCount: Int,
     ambientAudioEnabled: Boolean,
+    musicStation: MusicStation,
+    customTrackName: String?,
+    hasCustomTrack: Boolean,
     statusMessage: String,
     onClearStatus: () -> Unit,
     onToggleAmbientAudio: () -> Unit,
+    onSelectMusicStation: (MusicStation) -> Unit,
+    onPickCustomTrack: () -> Unit,
     onSelectTheme: (AppVisualTheme) -> Unit,
     onSaveBackup: () -> Unit,
     onLoadBackup: () -> Unit
@@ -817,7 +865,12 @@ fun StudioTopBar(
                         visualTheme = visualTheme,
                         savedCount = savedCount,
                         ambientAudioEnabled = ambientAudioEnabled,
+                        musicStation = musicStation,
+                        customTrackName = customTrackName,
+                        hasCustomTrack = hasCustomTrack,
                         onToggleAmbientAudio = onToggleAmbientAudio,
+                        onSelectMusicStation = onSelectMusicStation,
+                        onPickCustomTrack = onPickCustomTrack,
                         onSelectTheme = onSelectTheme,
                         onSaveBackup = onSaveBackup,
                         onLoadBackup = onLoadBackup
@@ -829,7 +882,12 @@ fun StudioTopBar(
                     visualTheme = visualTheme,
                     savedCount = savedCount,
                     ambientAudioEnabled = ambientAudioEnabled,
+                    musicStation = musicStation,
+                    customTrackName = customTrackName,
+                    hasCustomTrack = hasCustomTrack,
                     onToggleAmbientAudio = onToggleAmbientAudio,
+                    onSelectMusicStation = onSelectMusicStation,
+                    onPickCustomTrack = onPickCustomTrack,
                     onSelectTheme = onSelectTheme,
                     onSaveBackup = onSaveBackup,
                     onLoadBackup = onLoadBackup
@@ -881,7 +939,12 @@ private fun TopBarActions(
     visualTheme: AppVisualTheme,
     savedCount: Int,
     ambientAudioEnabled: Boolean,
+    musicStation: MusicStation,
+    customTrackName: String?,
+    hasCustomTrack: Boolean,
     onToggleAmbientAudio: () -> Unit,
+    onSelectMusicStation: (MusicStation) -> Unit,
+    onPickCustomTrack: () -> Unit,
     onSelectTheme: (AppVisualTheme) -> Unit,
     onSaveBackup: () -> Unit,
     onLoadBackup: () -> Unit
@@ -902,7 +965,7 @@ private fun TopBarActions(
             ) {
                 Icon(
                     Icons.Rounded.Tune,
-                    contentDescription = "Settings: theme, rain sound, backup",
+                    contentDescription = "Settings: theme, music, backup",
                     tint = palette.accentGold,
                     modifier = Modifier.size(20.dp)
                 )
@@ -947,12 +1010,21 @@ private fun TopBarActions(
                     modifier = Modifier.padding(vertical = 4.dp)
                 )
 
+                SectionLabel(
+                    "Music",
+                    palette,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp)
+                )
                 DropdownMenuItem(
                     text = {
                         Column {
-                            Text("Rain sound", fontSize = 14.sp, color = palette.primaryText)
                             Text(
-                                if (ambientAudioEnabled) "On" else "Off",
+                                if (musicStation == MusicStation.MY_TRACK) "My track music" else "Jazz Café music",
+                                fontSize = 14.sp,
+                                color = palette.primaryText
+                            )
+                            Text(
+                                if (ambientAudioEnabled) "Playing" else "Off",
                                 fontSize = 11.sp,
                                 color = palette.secondaryText
                             )
@@ -965,6 +1037,65 @@ private fun TopBarActions(
                     trailingIcon = {
                         Switch(checked = ambientAudioEnabled, onCheckedChange = null)
                     }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text("☕ Jazz Café", fontSize = 14.sp, color = palette.primaryText)
+                            Text("Original lo-fi loop, made on your phone", fontSize = 11.sp, color = palette.secondaryText)
+                        }
+                    },
+                    onClick = { onSelectMusicStation(MusicStation.JAZZ_CAFE) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.LocalCafe, contentDescription = null, tint = palette.accentGold)
+                    },
+                    trailingIcon = {
+                        if (musicStation == MusicStation.JAZZ_CAFE) {
+                            Icon(Icons.Rounded.Check, contentDescription = "Current station", tint = palette.accentGold)
+                        }
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text("My own track…", fontSize = 14.sp, color = palette.primaryText)
+                            Text(
+                                if (hasCustomTrack) (customTrackName ?: "Your chosen audio file") else "Pick an audio file",
+                                fontSize = 11.sp,
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    },
+                    onClick = {
+                        if (!hasCustomTrack) menuOpen = false
+                        onSelectMusicStation(MusicStation.MY_TRACK)
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = palette.accentGold)
+                    },
+                    trailingIcon = {
+                        if (musicStation == MusicStation.MY_TRACK) {
+                            Icon(Icons.Rounded.Check, contentDescription = "Current station", tint = palette.accentGold)
+                        }
+                    }
+                )
+                if (hasCustomTrack) {
+                    DropdownMenuItem(
+                        text = { Text("Choose a different file…", fontSize = 13.sp, color = palette.secondaryText) },
+                        onClick = {
+                            menuOpen = false
+                            onPickCustomTrack()
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = palette.secondaryText)
+                        }
+                    )
+                }
+                HorizontalDivider(
+                    color = palette.hairline(0.25f),
+                    modifier = Modifier.padding(vertical = 4.dp)
                 )
                 DropdownMenuItem(
                     text = { Text("Save backup", fontSize = 14.sp, color = palette.primaryText) },
@@ -1001,6 +1132,8 @@ fun StudioBottomBar(
     shelfCount: Int,
     visualTheme: AppVisualTheme,
     ambientAudioEnabled: Boolean,
+    musicStation: MusicStation,
+    musicWarmingUp: Boolean,
     onToggleAmbientAudio: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1016,16 +1149,20 @@ fun StudioBottomBar(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable(role = Role.Switch, onClickLabel = "Toggle rain sound", onClick = onToggleAmbientAudio)
+                        .clickable(role = Role.Switch, onClickLabel = "Toggle music", onClick = onToggleAmbientAudio)
                         .padding(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    RingMark(palette = palette, active = ambientAudioEnabled)
+                    MusicEqualizerMark(palette = palette, active = ambientAudioEnabled && !musicWarmingUp)
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text("The quiet reading room", fontSize = 12.sp, color = palette.primaryText, maxLines = 1)
+                        Text("The reading-room café", fontSize = 12.sp, color = palette.primaryText, maxLines = 1)
                         Text(
-                            if (ambientAudioEnabled) "RAIN SOUND ON" else "RAIN SOUND OFF",
+                            when {
+                                musicWarmingUp -> "♪ WARMING UP…"
+                                ambientAudioEnabled -> "♪ ${musicStation.footerLabel} ON"
+                                else -> "♪ ${musicStation.footerLabel} OFF"
+                            },
                             fontSize = 9.sp,
                             letterSpacing = 1.5.sp,
                             color = palette.accentGold,
@@ -1332,15 +1469,16 @@ fun MatchmakerTab(
     books: List<BookVolume>,
     onWantToRead: (BookVolume) -> Unit,
     onNotInterested: (BookVolume) -> Unit,
-    onAlreadyRead: (BookVolume) -> Unit
+    onAlreadyRead: (BookVolume) -> Unit,
+    tasteProfile: TasteProfile? = null
 ) {
     val paces = listOf(PacingFilter.SLOW_BURN, PacingFilter.FAST, PacingFilter.BREAKNECK)
     var pace by remember { mutableStateOf(PacingFilter.FAST) }
     var genre by remember { mutableStateOf<BookThemeStyle?>(null) }
     var shuffleSeed by remember { mutableIntStateOf(0) }
 
-    val pool = remember(books, pace, genre) { OnePickMatchmaker.eligible(books, pace, genre) }
-    val pick = remember(pool, shuffleSeed) { pool.randomOrNull() }
+    val pool = remember(books, pace, genre, tasteProfile) { OnePickMatchmaker.eligible(books, pace, genre, tasteProfile) }
+    val pick = remember(pool, shuffleSeed) { OnePickMatchmaker.choose(pool, tasteProfile) }
 
     if (pick == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -1380,7 +1518,7 @@ fun MatchmakerTab(
             book = pick,
             nextBook = pool.firstOrNull { it.id != pick.id },
             matchLabel = "One pick • ${pick.pacingCategory().shortTag}",
-            reason = OnePickMatchmaker.reason(pick, pace),
+            reason = OnePickMatchmaker.reason(pick, pace, tasteProfile),
             isNextInSeries = false,
             onWantToRead = { onWantToRead(pick) },
             onNotInterested = { onNotInterested(pick) },
@@ -2395,7 +2533,10 @@ fun ReadingDnaAndPersonalityTab(
     ratedBooks: List<BookVolume>,
     onShareExLibris: () -> Unit,
     onSaveBackup: () -> Unit,
-    onGoToRecommendations: () -> Unit
+    onGoToRecommendations: () -> Unit,
+    tasteProfile: TasteProfile? = null,
+    onUnmute: (TasteMute) -> Unit = {},
+    onRemute: (TasteMute) -> Unit = {}
 ) {
     val shelfBooks = remember(ratedBooks) {
         ratedBooks.filter { it.vibe == ShelfVibe.LOVED || it.vibe == ShelfVibe.GOOD }
@@ -2450,11 +2591,22 @@ fun ReadingDnaAndPersonalityTab(
                 }
             }
 
+            if (tasteProfile != null) {
+                item {
+                    TasteTurnOffsCard(
+                        palette = palette,
+                        profile = tasteProfile,
+                        onUnmute = onUnmute,
+                        onRemute = onRemute
+                    )
+                }
+            }
+
             // Visual mini-spine bookshelf of loved & liked books
             if (shelfBooks.isNotEmpty()) {
                 item {
                     DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
-                        SectionLabel("02 / Your clothbound bookshelf • ${shelfBooks.size} favourites", palette)
+                        SectionLabel("03 / Your clothbound bookshelf • ${shelfBooks.size} favourites", palette)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2496,7 +2648,7 @@ fun ReadingDnaAndPersonalityTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            SectionLabel("03 / Baseline DNA controls", palette)
+                            SectionLabel("04 / Baseline DNA controls", palette)
                             Text(
                                 "Adjust baseline sliders to shift DNA & For You rankings live",
                                 fontSize = 12.sp,
@@ -2542,15 +2694,23 @@ fun ReadingDnaAndPersonalityTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            SectionLabel("04 / Reading DNA • baseline vs live", palette)
+                            SectionLabel("05 / Reading DNA • baseline vs live", palette)
                             Text(
-                                "Calculated across all ${liveDna.sampleSize} rated books",
+                                if (liveDna.sampleSize > 0) {
+                                    "Computed from ${ReadingDnaEngine.signalSummary(liveDna)}"
+                                } else {
+                                    "No reading signals yet — showing your baseline"
+                                },
                                 fontSize = 12.sp,
                                 color = palette.secondaryText
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        PillChip(label = "${liveDna.sampleSize} Rated", palette = palette, selected = true)
+                        PillChip(
+                            label = if (liveDna.sampleSize == 1) "1 signal" else "${liveDna.sampleSize} signals",
+                            palette = palette,
+                            selected = true
+                        )
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -2640,7 +2800,7 @@ fun ReadingDnaAndPersonalityTab(
 
             if (ratedBooks.isNotEmpty()) {
                 item {
-                    SectionLabel("05 / All rated & saved books • ${ratedBooks.size}", palette)
+                    SectionLabel("06 / All rated & saved books • ${ratedBooks.size}", palette)
                 }
                 items(ratedBooks, key = { it.id }) { b ->
                     val shape = RoundedCornerShape(14.dp)
@@ -2683,6 +2843,131 @@ fun ReadingDnaAndPersonalityTab(
             }
         }
     }
+}
+
+/** "What I've learned": signals used, leanings, and every auto-mute with a one-tap Unmute. */
+@Composable
+private fun TasteTurnOffsCard(
+    palette: ThemePalette,
+    profile: TasteProfile,
+    onUnmute: (TasteMute) -> Unit,
+    onRemute: (TasteMute) -> Unit
+) {
+    val signals = profile.signalPhrase()
+    val genres = profile.mutes.filter { it.kind == TasteMuteKind.GENRE }
+    val authors = profile.mutes.filter { it.kind == TasteMuteKind.AUTHOR }
+    val series = profile.mutes.filter { it.kind == TasteMuteKind.SERIES }
+    val themes = profile.turnOffThemes
+    val nothingMuted = profile.mutes.isEmpty() && themes.isEmpty()
+
+    DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
+        SectionLabel("02 / What I've learned • turn-offs", palette)
+        SerifHeading(
+            if (nothingMuted) "Nothing muted yet" else "Kept out of your deck",
+            palette,
+            fontSize = 20
+        )
+        Text(
+            if (signals.isNotEmpty()) {
+                "Learning from $signals. Left swipes count too: one skip is a gentle nudge, repeated skips of similar books add up."
+            } else {
+                "No signals yet. Swipe right on books you want and left on ones that aren't for you — both teach your Reading DNA."
+            },
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            color = palette.secondaryText
+        )
+        if (profile.leanings.isNotEmpty()) {
+            TasteChipGroup(title = "Drawn to", palette = palette) {
+                profile.leanings.forEach { PillChip(label = it, palette = palette, selected = true, fontSize = 10) }
+            }
+        }
+        if (profile.avoidances.isNotEmpty()) {
+            Text(
+                "Ranked lower: " + profile.avoidances.joinToString(" · "),
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = palette.primaryText.copy(alpha = 0.85f)
+            )
+        }
+        if (nothingMuted) {
+            Text(
+                "When the evidence is clear — e.g. 3 skips in a genre you never like, or a DNF by an author — " +
+                    "I'll stop recommending that kind of book and list it here so you can undo it.",
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = palette.secondaryText
+            )
+        } else {
+            Text(
+                "Muted items never appear in For You, Matchmaker or new web finds — unless you pick that genre yourself. Tap a chip to unmute.",
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                color = palette.secondaryText
+            )
+        }
+        if (genres.isNotEmpty()) {
+            TasteChipGroup(title = "Muted genres", palette = palette) {
+                genres.forEach { m -> MuteChip(mute = m, palette = palette, onClick = { onUnmute(m) }) }
+            }
+        }
+        if (authors.isNotEmpty()) {
+            TasteChipGroup(title = "Muted authors", palette = palette) {
+                authors.forEach { m -> MuteChip(mute = m, palette = palette, onClick = { onUnmute(m) }) }
+            }
+        }
+        if (series.isNotEmpty()) {
+            TasteChipGroup(title = "Muted series", palette = palette) {
+                series.forEach { m -> MuteChip(mute = m, palette = palette, onClick = { onUnmute(m) }) }
+            }
+        }
+        if (themes.isNotEmpty()) {
+            TasteChipGroup(title = "Themes you keep passing on (ranked lower)", palette = palette) {
+                themes.forEach { m -> MuteChip(mute = m, palette = palette, onClick = { onUnmute(m) }) }
+            }
+        }
+        if (profile.unmutedByUser.isNotEmpty()) {
+            TasteChipGroup(title = "Unmuted by you • tap to let me learn again", palette = palette) {
+                profile.unmutedByUser.take(12).forEach { m ->
+                    PillChip(
+                        label = "↺ ${m.label}",
+                        palette = palette,
+                        onClick = { onRemute(m) },
+                        fontSize = 10
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TasteChipGroup(
+    title: String,
+    palette: ThemePalette,
+    content: @Composable () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            title,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.primaryText
+        )
+        WrapRow(content = content)
+    }
+}
+
+@Composable
+private fun MuteChip(mute: TasteMute, palette: ThemePalette, onClick: () -> Unit) {
+    val detail = if (mute.why.isNotBlank()) " · ${mute.why}" else ""
+    PillChip(
+        label = "✕ ${mute.label}$detail · Unmute",
+        palette = palette,
+        selected = true,
+        onClick = onClick,
+        fontSize = 10
+    )
 }
 
 @Composable
@@ -2935,12 +3220,7 @@ fun PostCalibrationSearchAndAddTab(
                                 )
                             }
                             if (book.vibe != ShelfVibe.UNRATED) {
-                                Text(
-                                    "Current rating: ${book.vibe.shortBadge}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.positiveGreen
-                                )
+                                VerdictSealChip(vibe = book.vibe, palette = palette, modifier = Modifier.padding(top = 2.dp))
                             }
                         }
                         GoldButton(
@@ -2961,6 +3241,7 @@ fun PostCalibrationSearchAndAddTab(
             palette = palette,
             headline = "Rate ${target.title}",
             subtitle = "Adding this rating updates your Reading DNA & recommendations:",
+            book = target,
             onDismiss = { bookToRate = null },
             onSelectVibe = { chosenVibe, dnfPct ->
                 onAddAndRateBook(target, chosenVibe, dnfPct)
@@ -2970,236 +3251,40 @@ fun PostCalibrationSearchAndAddTab(
     }
 }
 
+/** Footer mark: the concentric ring when quiet, softly dancing equaliser bars while music plays. */
 @Composable
-fun WantToReadShelfTab(
-    palette: ThemePalette,
-    wantBooks: List<BookVolume>,
-    onTogglePinPriority: (String) -> Unit,
-    onMarkFinishedAndRate: (BookVolume) -> Unit,
-    onRemoveFromWant: (String) -> Unit,
-    onOpenInPlayBooks: (BookVolume) -> Unit
-) {
-    if (wantBooks.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            DossierCard(palette = palette, modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
-                SectionLabel("Your bookshelf", palette)
-                SerifHeading("Your shelf is waiting.", palette, fontSize = 22)
-                Text(
-                    "Swipe right (Want to Read) on any book in the deck or For You to save it here.",
-                    color = palette.secondaryText,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp
-                )
-            }
-        }
+private fun MusicEqualizerMark(palette: ThemePalette, active: Boolean) {
+    if (!active) {
+        RingMark(palette = palette, active = false)
         return
     }
-
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(
-            modifier = Modifier
-                .widthIn(max = 760.dp)
-                .fillMaxWidth()
-                .fillMaxHeight(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SectionLabel("Your bookshelf / Want to read", palette)
-                        SerifHeading("Up next on your shelf", palette, fontSize = 24)
-                    }
-                    Text("${wantBooks.size} saved", fontSize = 12.sp, color = palette.secondaryText)
-                }
-            }
-            items(wantBooks, key = { it.id }) { b ->
-                val estHours = "%.1f".format((b.pages / 48.0).coerceAtLeast(1.0))
-                DossierCard(
-                    palette = palette,
-                    modifier = Modifier.fillMaxWidth(),
-                    highlighted = b.isPinnedPriority,
-                    contentPadding = 14.dp
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Book3DCover(b, Modifier.width(58.dp).height(86.dp))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (b.isPinnedPriority) {
-                                SectionLabel("Up next • pinned", palette)
-                            }
-                            Text(
-                                b.title,
-                                fontFamily = FontFamily.Serif,
-                                fontSize = 17.sp,
-                                lineHeight = 22.sp,
-                                color = palette.primaryText,
-                                textDecoration = if (b.completed) TextDecoration.LineThrough else null,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                "${b.author} • ${b.pages}p (~${estHours}h) • ${b.pacingCategory().label}",
-                                fontSize = 11.sp,
-                                color = palette.secondaryText
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            WrapRow(horizontalSpacing = 8.dp) {
-                                GoldButton(
-                                    text = "Finished & Rate",
-                                    onClick = { onMarkFinishedAndRate(b) },
-                                    palette = palette,
-                                    height = 34.dp,
-                                    fontSize = 11
-                                )
-                                OutlineButton(
-                                    text = "Find Book",
-                                    onClick = { onOpenInPlayBooks(b) },
-                                    palette = palette,
-                                    height = 34.dp,
-                                    fontSize = 11
-                                )
-                            }
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            IconButton(onClick = { onTogglePinPriority(b.id) }, modifier = Modifier.size(38.dp)) {
-                                Icon(
-                                    Icons.Rounded.PushPin,
-                                    contentDescription = if (b.isPinnedPriority) "Unpin from Up Next" else "Pin Up Next",
-                                    tint = if (b.isPinnedPriority) palette.accentGold else palette.secondaryText,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                            IconButton(onClick = { onRemoveFromWant(b.id) }, modifier = Modifier.size(38.dp)) {
-                                Icon(
-                                    Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Remove from Want to Read",
-                                    tint = palette.secondaryText,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+    val transition = rememberInfiniteTransition(label = "equalizer")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
+        label = "equalizerPhase"
+    )
+    val gold = palette.accentGold
+    Canvas(modifier = Modifier.size(30.dp)) {
+        val r = size.minDimension / 2f
+        drawCircle(color = gold.copy(alpha = 0.85f), radius = r * 0.95f, style = Stroke(width = 1.dp.toPx()))
+        val bars = 4
+        val barW = r * 0.16f
+        val gap = r * 0.12f
+        val total = bars * barW + (bars - 1) * gap
+        val startX = center.x - total / 2f
+        val baseY = center.y + r * 0.42f
+        for (i in 0 until bars) {
+            val t = (phase * 2f * Math.PI.toFloat()) + i * 1.3f
+            val h = r * (0.28f + 0.5f * (0.5f + 0.5f * sin(t * (1f + i * 0.25f))))
+            val x = startX + i * (barW + gap)
+            drawRoundRect(
+                color = gold,
+                topLeft = Offset(x, baseY - h),
+                size = androidx.compose.ui.geometry.Size(barW, h),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW / 2f, barW / 2f)
+            )
         }
     }
-}
-
-@Composable
-fun RateBookVibeDialog(
-    palette: ThemePalette,
-    headline: String,
-    subtitle: String,
-    onDismiss: () -> Unit,
-    onSelectVibe: (ShelfVibe, Int?) -> Unit
-) {
-    var showDnfSlider by remember { mutableStateOf(false) }
-    var dnfPercent by remember { mutableIntStateOf(30) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = palette.elevatedSurface,
-        shape = RoundedCornerShape(22.dp),
-        title = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SectionLabel("Rate this read", palette)
-                Text(
-                    headline,
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 21.sp,
-                    lineHeight = 26.sp,
-                    color = palette.primaryText
-                )
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(subtitle, fontSize = 12.sp, lineHeight = 17.sp, color = palette.secondaryText)
-                listOf(
-                    ShelfVibe.LOVED to "🔥 Hooked! — couldn't put it down",
-                    ShelfVibe.GOOD to "☕ Worth It! — solid read",
-                    ShelfVibe.TOO_SLOW to "🐢 Too Slow for Me!"
-                ).forEach { (vibe, label) ->
-                    OutlineButton(
-                        text = label,
-                        onClick = { onSelectVibe(vibe, null) },
-                        palette = palette,
-                        modifier = Modifier.fillMaxWidth(),
-                        height = 46.dp,
-                        fontSize = 13
-                    )
-                }
-
-                OutlineButton(
-                    text = "🛑 Stopped Midway (Log DNF %)",
-                    onClick = { showDnfSlider = !showDnfSlider },
-                    palette = palette,
-                    modifier = Modifier.fillMaxWidth(),
-                    height = 46.dp,
-                    fontSize = 13,
-                    contentColor = palette.negativeCrimson,
-                    borderColor = palette.negativeCrimson.copy(alpha = 0.7f)
-                )
-
-                if (showDnfSlider) {
-                    val shape = RoundedCornerShape(14.dp)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(shape)
-                            .background(palette.cardSurface)
-                            .border(1.dp, palette.hairline(0.3f), shape)
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            "Stopped reading around $dnfPercent%:",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.primaryText
-                        )
-                        Slider(
-                            value = dnfPercent.toFloat(),
-                            onValueChange = { dnfPercent = it.toInt() },
-                            valueRange = 5f..85f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = palette.negativeCrimson,
-                                activeTrackColor = palette.negativeCrimson,
-                                inactiveTrackColor = palette.negativeCrimson.copy(alpha = 0.2f)
-                            )
-                        )
-                        OutlineButton(
-                            text = "Save DNF @ $dnfPercent%",
-                            onClick = { onSelectVibe(ShelfVibe.DNF, dnfPercent) },
-                            palette = palette,
-                            modifier = Modifier.fillMaxWidth(),
-                            height = 42.dp,
-                            fontSize = 12,
-                            contentColor = palette.negativeCrimson,
-                            borderColor = palette.negativeCrimson
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = palette.secondaryText)
-            }
-        }
-    )
 }

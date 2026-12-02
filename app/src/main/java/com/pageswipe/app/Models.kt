@@ -12,6 +12,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.sign
 
 enum class BookThemeStyle(val label: String, val subtitle: String, val emoji: String) {
     FICTION_MAGIC("Fantasy & Magic", "Wizarding worlds, fantasy quests & wonder", "✨"),
@@ -87,7 +90,13 @@ data class BookVolume(
     val isPinnedPriority: Boolean = false,
     val isDismissed: Boolean = false,
     val completed: Boolean = false,
-    val isUserAdded: Boolean = false
+    val isUserAdded: Boolean = false,
+    /** When the book was saved to Want to Read (epoch millis); 0 = unknown (older backups). */
+    val savedAt: Long = 0L,
+    /** How many times the reader swiped this book away. Kept when skipped books are brought back. */
+    val skipCount: Int = 0,
+    /** When the book was last swiped away (epoch millis); 0 = never / unknown. */
+    val dismissedAt: Long = 0L
 ) {
     fun resolvedCoverUrl(): String? {
         if (!customCoverUrl.isNullOrBlank()) return customCoverUrl.replace("http://", "https://")
@@ -193,7 +202,11 @@ data class ReadingDnaSnapshot(
     val narrativeTransportation: Int,
     val socialCognition: Int,
     val pacingMomentum: Int,
-    val sampleSize: Int
+    val sampleSize: Int,
+    val likedSignals: Int = 0,
+    val skippedSignals: Int = 0,
+    val dnfSignals: Int = 0,
+    val tooSlowSignals: Int = 0
 ) {
     companion object {
         val neutralBaseline = ReadingDnaSnapshot(
@@ -1166,7 +1179,7 @@ object Top100Catalog {
 }
 
 object ReadingDnaEngine {
-    // Computes DNA across ALL rated books in the user's profile (including DNF % drop-offs)
+    // Computes DNA across ALL rated books (including DNF % drop-offs) and pushes it away from what the reader rejects.
     fun computeDna(
         books: List<BookVolume>,
         baselineDna: ReadingDnaSnapshot = ReadingDnaSnapshot.neutralBaseline
@@ -1178,70 +1191,160 @@ object ReadingDnaEngine {
                 it.vibe == ShelfVibe.TOO_SLOW ||
                 it.vibe == ShelfVibe.DNF
         }
-        if (rated.isEmpty()) {
-            return baselineDna.copy(sampleSize = 0)
+        val skipped = books.filter { it.vibe == ShelfVibe.UNRATED && TasteEngine.effectiveSkips(it) > 0 }
+        if (rated.isEmpty() && skipped.isEmpty()) {
+            return baselineDna.copy(
+                sampleSize = 0,
+                likedSignals = 0,
+                skippedSignals = 0,
+                dnfSignals = 0,
+                tooSlowSignals = 0
+            )
         }
 
-        var openSum = baselineDna.openness * 2.0
-        var cogSum = baselineDna.needForCognition * 2.0
-        var transSum = baselineDna.narrativeTransportation * 2.0
-        var socSum = baselineDna.socialCognition * 2.0
-        var momSum = baselineDna.pacingMomentum * 2.0
-        var totalWeight = 2.0
+        // Per-trait weighted means seeded with the baseline (weight 2). Likes pull every trait toward the book;
+        // Too Slow / DNF are direct pace verdicts (momentum only) — their other traits enter via the dislike push.
+        val sums = doubleArrayOf(
+            baselineDna.openness * 2.0,
+            baselineDna.needForCognition * 2.0,
+            baselineDna.narrativeTransportation * 2.0,
+            baselineDna.socialCognition * 2.0,
+            baselineDna.pacingMomentum * 2.0
+        )
+        val weights = doubleArrayOf(2.0, 2.0, 2.0, 2.0, 2.0)
 
         for (b in rated) {
             when (b.vibe) {
-                ShelfVibe.LOVED -> {
-                    val w = 1.35
-                    openSum += b.opennessTrait * w
-                    cogSum += b.cognitionTrait * w
-                    transSum += b.transportationTrait * w
-                    socSum += b.socialEmpathyTrait * w
-                    momSum += b.momentumTrait * w
-                    totalWeight += w
-                }
-                ShelfVibe.GOOD, ShelfVibe.WANT_TO_READ -> {
-                    val w = 0.75
-                    openSum += b.opennessTrait * w
-                    cogSum += b.cognitionTrait * w
-                    transSum += b.transportationTrait * w
-                    socSum += b.socialEmpathyTrait * w
-                    momSum += b.momentumTrait * w
-                    totalWeight += w
+                ShelfVibe.LOVED, ShelfVibe.GOOD, ShelfVibe.WANT_TO_READ -> {
+                    val w = if (b.vibe == ShelfVibe.LOVED) 1.35 else 0.75
+                    sums[0] += b.opennessTrait * w
+                    sums[1] += b.cognitionTrait * w
+                    sums[2] += b.transportationTrait * w
+                    sums[3] += b.socialEmpathyTrait * w
+                    sums[4] += b.momentumTrait * w
+                    for (d in 0 until 5) weights[d] += w
                 }
                 ShelfVibe.TOO_SLOW -> {
                     val w = 0.95
-                    openSum += (100 - b.opennessTrait) * 0.35 * w
-                    cogSum += (100 - b.cognitionTrait) * 0.35 * w
-                    transSum += 65.0 * w
-                    socSum += 65.0 * w
-                    momSum += (100 - b.momentumTrait + 45).coerceIn(65, 98) * w
-                    totalWeight += w
+                    sums[4] += (100 - b.momentumTrait + 45).coerceIn(65, 98) * w
+                    weights[4] += w
                 }
                 ShelfVibe.DNF -> {
                     // Early DNF (<35%) signals strong dislike of slow hooks; late DNF (40-60%) signals mid-book pacing drag
                     val pct = (b.dnfPercent ?: 35).coerceIn(5, 95)
                     val w = if (pct <= 35) 1.25 else 0.95
-                    openSum += (100 - b.opennessTrait) * 0.30 * w
-                    cogSum += (100 - b.cognitionTrait) * 0.30 * w
-                    transSum += 62.0 * w
-                    socSum += 64.0 * w
                     val targetMomentum = if (pct <= 35) 92.0 else 85.0
-                    momSum += targetMomentum * w
-                    totalWeight += w
+                    sums[4] += targetMomentum * w
+                    weights[4] += w
                 }
                 else -> {}
             }
         }
 
+        val push = dislikePush(books, rated, skipped)
+
         return ReadingDnaSnapshot(
-            openness = (openSum / totalWeight).toInt().coerceIn(25, 98),
-            needForCognition = (cogSum / totalWeight).toInt().coerceIn(25, 98),
-            narrativeTransportation = (transSum / totalWeight).toInt().coerceIn(25, 98),
-            socialCognition = (socSum / totalWeight).toInt().coerceIn(25, 98),
-            pacingMomentum = (momSum / totalWeight).toInt().coerceIn(25, 98),
-            sampleSize = rated.size
+            openness = (sums[0] / weights[0] + push[0]).toInt().coerceIn(25, 98),
+            needForCognition = (sums[1] / weights[1] + push[1]).toInt().coerceIn(25, 98),
+            narrativeTransportation = (sums[2] / weights[2] + push[2]).toInt().coerceIn(25, 98),
+            socialCognition = (sums[3] / weights[3] + push[3]).toInt().coerceIn(25, 98),
+            pacingMomentum = (sums[4] / weights[4] + push[4]).toInt().coerceIn(25, 98),
+            sampleSize = rated.size + skipped.size,
+            likedSignals = rated.count {
+                it.vibe == ShelfVibe.LOVED || it.vibe == ShelfVibe.GOOD || it.vibe == ShelfVibe.WANT_TO_READ
+            },
+            skippedSignals = skipped.size,
+            dnfSignals = rated.count { it.vibe == ShelfVibe.DNF },
+            tooSlowSignals = rated.count { it.vibe == ShelfVibe.TOO_SLOW }
         )
+    }
+
+    /**
+     * Contrastive push (bounded ±12 per trait): away from the centroid of skipped / hated books on the traits
+     * where it clearly differs from what the reader likes (or, with no likes yet, from the catalogue average).
+     */
+    private fun dislikePush(
+        books: List<BookVolume>,
+        rated: List<BookVolume>,
+        skipped: List<BookVolume>
+    ): DoubleArray {
+        val push = DoubleArray(5)
+        val likedSum = DoubleArray(5)
+        var likedW = 0.0
+        val dislikedSum = DoubleArray(5)
+        var dislikedW = 0.0
+
+        fun add(b: BookVolume, weight: Double) {
+            val factor = if (TasteEngine.hasDefaultTraits(b)) 0.3 else 1.0
+            val w = abs(weight) * factor
+            if (w <= 0.0) return
+            val t = doubleArrayOf(
+                b.opennessTrait.toDouble(),
+                b.cognitionTrait.toDouble(),
+                b.transportationTrait.toDouble(),
+                b.socialEmpathyTrait.toDouble(),
+                b.momentumTrait.toDouble()
+            )
+            if (weight > 0.0) {
+                for (d in 0 until 5) likedSum[d] += t[d] * w
+                likedW += w
+            } else {
+                for (d in 0 until 5) dislikedSum[d] += t[d] * w
+                dislikedW += w
+            }
+        }
+
+        for (b in rated) {
+            val w = when (b.vibe) {
+                ShelfVibe.LOVED -> 1.35
+                ShelfVibe.GOOD, ShelfVibe.WANT_TO_READ -> 0.75
+                ShelfVibe.TOO_SLOW -> -0.95
+                ShelfVibe.DNF -> if ((b.dnfPercent ?: 35) <= 35) -1.25 else -0.95
+                else -> 0.0
+            }
+            add(b, w)
+        }
+        for (b in skipped) {
+            val n = TasteEngine.effectiveSkips(b).coerceAtLeast(1)
+            add(b, -0.35 * minOf(2.0, 1.0 + ln(n.toDouble())))
+        }
+        if (dislikedW <= 0.0) return push
+
+        val confidence = dislikedW / (dislikedW + 2.5)
+        val population = DoubleArray(5)
+        if (books.isNotEmpty()) {
+            for (b in books) {
+                population[0] += b.opennessTrait.toDouble()
+                population[1] += b.cognitionTrait.toDouble()
+                population[2] += b.transportationTrait.toDouble()
+                population[3] += b.socialEmpathyTrait.toDouble()
+                population[4] += b.momentumTrait.toDouble()
+            }
+            for (d in 0 until 5) population[d] = population[d] / books.size.toDouble()
+        }
+        for (d in 0 until 5) {
+            val disliked = dislikedSum[d] / dislikedW
+            var p = 0.0
+            if (likedW > 0.0) {
+                val sep = likedSum[d] / likedW - disliked
+                if (abs(sep) >= 6.0) p = sign(sep) * minOf(abs(sep) - 4.0, 26.0) * 0.45 * confidence
+            } else {
+                val dev = population[d] - disliked
+                if (abs(dev) >= 4.0) p = sign(dev) * minOf(abs(dev), 26.0) * 0.5 * confidence
+            }
+            push[d] = p.coerceIn(-12.0, 12.0)
+        }
+        return push
+    }
+
+    /** "12 likes, 9 skips and 2 DNFs" — the honest list of signals behind a DNA snapshot. */
+    fun signalSummary(dna: ReadingDnaSnapshot): String {
+        val phrase = TasteEngine.countPhrase(dna.likedSignals, 0, dna.skippedSignals, dna.dnfSignals, dna.tooSlowSignals)
+        return when {
+            phrase.isNotEmpty() -> phrase
+            dna.sampleSize > 0 -> "${dna.sampleSize} reading signals"
+            else -> "no reading signals yet"
+        }
     }
 
     fun derivePersonality(dna: ReadingDnaSnapshot): ReadingPersonalityProfile {
@@ -1269,7 +1372,12 @@ object ReadingDnaEngine {
                 "High Openness to Experience (${dna.openness}%): You enjoy imaginative worlds, bold premises, and fresh perspectives across genres."
         }
 
-        val insight = "Blend: $top × $second. Grounded in Big Five Openness, Need for Cognition, Narrative Transportation, and Social Cognition research—computed across all ${dna.sampleSize} rated books."
+        val source = if (dna.sampleSize > 0) {
+            "computed from ${signalSummary(dna)} (what you skip and abandon counts too)."
+        } else {
+            "no reading signals yet, so this mirrors your baseline."
+        }
+        val insight = "Blend: $top × $second. Grounded in Big Five Openness, Need for Cognition, Narrative Transportation, and Social Cognition research—$source"
 
         return ReadingPersonalityProfile(
             archetypeTitle = top,
@@ -1283,8 +1391,21 @@ object ReadingDnaEngine {
         val book: BookVolume,
         val matchPercent: Int,
         val reason: String,
-        val isNextInSeries: Boolean = false
+        val isNextInSeries: Boolean = false,
+        val isWildcard: Boolean = false
     )
+
+    private class ScoredCandidate(
+        val book: BookVolume,
+        val raw: Double,
+        val sortKey: Double,
+        val taste: TasteEngine.TasteScore,
+        val isNextInSeries: Boolean,
+        val genreExplicit: Boolean
+    )
+
+    private const val DIVERSE_SLOTS = 24
+    private const val DIVERSE_WINDOW = 48
 
     fun rankRecommendations(
         allBooks: List<BookVolume>,
@@ -1292,28 +1413,13 @@ object ReadingDnaEngine {
         pacingFilter: PacingFilter = PacingFilter.ALL,
         moodFilter: MoodContextFilter = MoodContextFilter.ALL,
         baselineDna: ReadingDnaSnapshot = ReadingDnaSnapshot.neutralBaseline,
-        discoverySeed: Int = 0
+        discoverySeed: Int = 0,
+        tasteProfile: TasteProfile? = null
     ): List<RankedBook> {
+        val profile = tasteProfile ?: TasteEngine.buildProfile(allBooks)
         val dna = computeDna(allBooks, baselineDna)
-        val styleScores = mutableMapOf<BookThemeStyle, Int>()
-        val recentLovedTitles = mutableListOf<String>()
-        val lovedSeriesRoots = mutableSetOf<String>()
-        val dislikedSeriesRoots = mutableSetOf<String>()
-        val dislikedSlow = allBooks.any {
-            (it.vibe == ShelfVibe.TOO_SLOW || it.vibe == ShelfVibe.DNF) && it.momentumTrait < 68
-        }
-
-        for (b in allBooks) {
-            styleScores[b.style] = (styleScores[b.style] ?: 0) + b.vibe.weight
-            if (b.vibe == ShelfVibe.LOVED || b.vibe == ShelfVibe.GOOD) {
-                recentLovedTitles.add(b.title)
-                if (b.isPartOfNamedSeries()) lovedSeriesRoots.add(b.seriesRootKey())
-            } else if (b.vibe == ShelfVibe.TOO_SLOW || b.vibe == ShelfVibe.DNF) {
-                if (b.isPartOfNamedSeries()) dislikedSeriesRoots.add(b.seriesRootKey())
-            }
-        }
-
-        val seriesCounts = mutableMapOf<String, Int>()
+        val explicitGenres = TasteEngine.explicitGenres(preferredStyles)
+        val paceExplicit = pacingFilter != PacingFilter.ALL
 
         val filtered = allBooks.filter { book ->
             val unratedActive = book.vibe == ShelfVibe.UNRATED && !book.isDismissed
@@ -1325,20 +1431,29 @@ object ReadingDnaEngine {
                 PacingFilter.BREAKNECK -> book.pacingCategory() == PacingFilter.BREAKNECK
             }
             val moodOk = book.matchesMood(moodFilter)
-            unratedActive && styleOk && pacingOk && moodOk
+            unratedActive && styleOk && pacingOk && moodOk &&
+                !TasteEngine.isHardAvoided(book, profile, book.style in explicitGenres)
         }
 
-        return filtered.map { book ->
+        val baselineDeltaPull = (
+            (baselineDna.openness - 50) * 0.08 +
+                (baselineDna.needForCognition - 50) * 0.08 +
+                (baselineDna.narrativeTransportation - 50) * 0.08 +
+                (baselineDna.socialCognition - 50) * 0.08 +
+                (baselineDna.pacingMomentum - 50) * 0.10
+            )
+        val seriesCounts = mutableMapOf<String, Int>()
+
+        val scored = filtered.map { book ->
             val seriesKey = book.seriesRootKey()
             val seenSeries = seriesCounts[seriesKey] ?: 0
             seriesCounts[seriesKey] = seenSeries + 1
 
-            val isNextInSeries = book.isPartOfNamedSeries() && seriesKey in lovedSeriesRoots
-            val isSuppressedSeries = book.isPartOfNamedSeries() && seriesKey in dislikedSeriesRoots
+            val learnedSeries = TasteEngine.seriesKey(book)
+            val isNextInSeries = learnedSeries.isNotEmpty() && learnedSeries in profile.lovedSeriesRoots
+            val isSuppressedSeries = learnedSeries.isNotEmpty() && learnedSeries in profile.dislikedSeriesRoots
 
-            val rawStyleScore = (styleScores[book.style] ?: 0).coerceIn(-12, 20)
             val styleBoost = if (preferredStyles.isEmpty() || book.style in preferredStyles) 5 else 0
-            val slowPenalty = if (dislikedSlow && book.momentumTrait < 68) -18 else 0
             val seriesContinuityAdjustment = when {
                 isSuppressedSeries -> -22
                 isNextInSeries && seenSeries == 0 -> 11
@@ -1346,14 +1461,6 @@ object ReadingDnaEngine {
                 else -> 0
             }
             val freshDiscoveryBoost = if (discoverySeed > 0 && book.isUserAdded) 6 else 0
-
-            val baselineDeltaPull = (
-                (baselineDna.openness - 50) * 0.08 +
-                    (baselineDna.needForCognition - 50) * 0.08 +
-                    (baselineDna.narrativeTransportation - 50) * 0.08 +
-                    (baselineDna.socialCognition - 50) * 0.08 +
-                    (baselineDna.pacingMomentum - 50) * 0.10
-                )
 
             val dnaAlignment = (
                 100 - (
@@ -1367,28 +1474,106 @@ object ReadingDnaEngine {
 
             val jitter = if (discoverySeed != 0) ((book.id.hashCode() + discoverySeed * 31) % 7) - 3 else 0
 
-            val percent = (
-                (dnaAlignment * 0.60) + 26 + rawStyleScore * 1.4 + styleBoost +
-                    slowPenalty + seriesContinuityAdjustment + freshDiscoveryBoost +
-                    baselineDeltaPull * 0.25 + jitter
-                )
-                .toInt()
-                .coerceIn(58, 99)
+            val genreExplicit = book.style in explicitGenres
+            val taste = TasteEngine.score(book, profile, genreExplicit, paceExplicit)
 
-            val highlights = recentLovedTitles.takeLast(2).joinToString(" & ")
-            val reason = when {
-                isNextInSeries ->
-                    "$percent% Match — Next in Series! Continues a universe you already loved."
-                slowPenalty < 0 ->
-                    "$percent% Match — Slower pace (${book.pacing}) than your recent 'Too Slow/DNF' feedback; shown because it matches ${book.style.label}."
-                highlights.isNotEmpty() ->
-                    "$percent% Match — Tuned to your DNA (momentum ${dna.pacingMomentum}%) and picks like $highlights."
-                else ->
-                    "$percent% Match — ${book.whyMatch}"
+            val raw = (dnaAlignment * 0.60) + 26 + styleBoost + seriesContinuityAdjustment +
+                freshDiscoveryBoost + baselineDeltaPull * 0.25 + jitter + 16.0 * taste.learned
+            // With no signals yet, keep the original ordering (by the displayed, clamped percent).
+            val sortKey = if (profile.hasSignals) raw else raw.toInt().coerceIn(58, 99).toDouble()
+            ScoredCandidate(book, raw, sortKey, taste, isNextInSeries, genreExplicit)
+        }.sortedByDescending { it.sortKey }
+
+        // Diversity re-rank of the top slots (aware of the last few swipes) plus a ~1-in-8 wildcard slot.
+        val remaining = scored.toMutableList()
+        val ordered = ArrayList<ScoredCandidate>()
+        val wildcardIds = HashSet<String>()
+        if (profile.hasSignals) {
+            val historyStyles = profile.recentHistory.map { it.style }
+            val historyAuthors = profile.recentHistory.map { TasteEngine.authorKey(it.author) }
+            val wildcardOn = profile.totalEvents >= 3
+            var slot = 0
+            while (remaining.isNotEmpty() && slot < DIVERSE_SLOTS) {
+                val seqStyles = historyStyles + ordered.map { it.book.style }
+                val seqAuthors = historyAuthors + ordered.map { TasteEngine.authorKey(it.book.author) }
+                val lastStyles = seqStyles.takeLast(3)
+                val lastAuthors = seqAuthors.takeLast(6)
+                var pickIdx = -1
+                if (wildcardOn && (profile.totalEvents + slot) % 8 == 7) {
+                    pickIdx = wildcardIndex(remaining, profile, lastStyles.lastOrNull())
+                    if (pickIdx >= 0) wildcardIds.add(remaining[pickIdx].book.id)
+                }
+                if (pickIdx < 0) {
+                    var best = Double.NEGATIVE_INFINITY
+                    val window = minOf(remaining.size, DIVERSE_WINDOW)
+                    for (i in 0 until window) {
+                        val c = remaining[i]
+                        val sameGenre = lastStyles.count { it == c.book.style }
+                        val aKey = TasteEngine.authorKey(c.book.author)
+                        val sameAuthor = if (aKey.isEmpty()) 0 else lastAuthors.count { it == aKey }
+                        val adjusted = c.raw - 2.0 * sameGenre * sameGenre - 6.0 * sameAuthor
+                        if (adjusted > best) {
+                            best = adjusted
+                            pickIdx = i
+                        }
+                    }
+                }
+                ordered.add(remaining.removeAt(pickIdx))
+                slot += 1
             }
+        }
+        ordered.addAll(remaining)
 
-            RankedBook(book = book, matchPercent = percent, reason = reason, isNextInSeries = isNextInSeries)
-        }.sortedByDescending { it.matchPercent }
+        return ordered.mapIndexed { idx, c ->
+            // Learned scores are squashed into a readable 52–98% band; cold start keeps the original formula.
+            val percent = if (profile.hasSignals) {
+                (52.0 + 46.0 / (1.0 + exp(-(c.raw - 88.0) / 9.0)) + 0.5).toInt().coerceIn(50, 99)
+            } else {
+                c.raw.toInt().coerceIn(58, 99)
+            }
+            val isWildcard = c.book.id in wildcardIds
+            val reason = when {
+                c.isNextInSeries ->
+                    "$percent% Match — Next in Series! Continues a universe you already loved."
+                isWildcard -> TasteEngine.wildcardReason(c.book, profile, percent)
+                !profile.hasSignals -> "$percent% Match — ${c.book.whyMatch}"
+                idx < 30 -> TasteEngine.reasonFor(c.book, c.taste, profile, dna, percent, c.genreExplicit)
+                else -> "$percent% Match — Tuned to your Reading DNA (momentum ${dna.pacingMomentum}%)."
+            }
+            RankedBook(
+                book = c.book,
+                matchPercent = percent,
+                reason = reason,
+                isNextInSeries = c.isNextInSeries,
+                isWildcard = isWildcard
+            )
+        }
+    }
+
+    /** Best non-muted candidate from the least-explored genre that differs from the previous card. */
+    private fun wildcardIndex(
+        remaining: List<ScoredCandidate>,
+        profile: TasteProfile,
+        previousStyle: BookThemeStyle?
+    ): Int {
+        var bestIdx = -1
+        var bestEvidence = Int.MAX_VALUE
+        var bestRaw = Double.NEGATIVE_INFINITY
+        for (i in remaining.indices) {
+            val c = remaining[i]
+            val style = c.book.style
+            if (style == previousStyle || style in profile.mutedGenres) continue
+            if ((profile.genreAffinity[style] ?: 0.0) <= -0.2) continue
+            if (c.taste.nearDuplicate != null || c.taste.learned < -0.5) continue
+            if (TasteEngine.effectiveSkips(c.book) > 0 || c.isNextInSeries) continue
+            val ev = profile.genreEvidence[style] ?: 0
+            if (ev < bestEvidence || (ev == bestEvidence && c.raw > bestRaw)) {
+                bestIdx = i
+                bestEvidence = ev
+                bestRaw = c.raw
+            }
+        }
+        return bestIdx
     }
 }
 
@@ -1424,6 +1609,30 @@ object PublicBookSearchService {
             "parallel universe time loop sci fi",
             "hugo award science fiction bestseller",
             "space survival hard sci fi"
+        ),
+        BookThemeStyle.FICTION to listOf(
+            "contemporary literary fiction bestseller",
+            "character driven novel book club",
+            "modern fiction family novel",
+            "debut novel literary prize"
+        ),
+        BookThemeStyle.SELF_HELP to listOf(
+            "self help habits bestseller",
+            "personal growth productivity book",
+            "mindfulness everyday change",
+            "motivation self improvement guide"
+        ),
+        BookThemeStyle.PSYCHOLOGY to listOf(
+            "popular psychology human behavior",
+            "cognitive bias decision psychology",
+            "social psychology bestseller",
+            "neuroscience of the mind popular science"
+        ),
+        BookThemeStyle.MENTALISM to listOf(
+            "mentalism mind reading magic",
+            "art of persuasion influence psychology",
+            "magicians misdirection memoir",
+            "body language reading people"
         )
     )
 
@@ -1904,14 +2113,49 @@ object OnePickMatchmaker {
 
     fun hasKnownPacing(book: BookVolume): Boolean = book.pacing !in inferredPacingLabels
 
-    fun eligible(books: List<BookVolume>, pace: PacingFilter, genre: BookThemeStyle?): List<BookVolume> =
-        books.filter {
+    /**
+     * Unrated, non-skipped books of this pace (and genre). With a taste profile, muted genres (unless this genre
+     * was picked explicitly), muted authors/series and near-copies of hated reads are left out, and the pool is
+     * ordered best-fit first.
+     */
+    fun eligible(
+        books: List<BookVolume>,
+        pace: PacingFilter,
+        genre: BookThemeStyle?,
+        profile: TasteProfile? = null
+    ): List<BookVolume> {
+        val base = books.filter {
             it.vibe == ShelfVibe.UNRATED && !it.isDismissed && hasKnownPacing(it) &&
                 it.pacingCategory() == pace && (genre == null || it.style == genre)
         }
+        if (profile == null || !profile.hasSignals) return base
+        return base
+            .filter { !TasteEngine.isHardAvoided(it, profile, genreExplicit = genre != null && it.style == genre) }
+            .map { it to TasteEngine.score(it, profile, genreExplicit = genre != null, paceExplicit = true).learned }
+            .sortedByDescending { it.second }
+            .map { it.first }
+    }
 
-    fun reason(book: BookVolume, pace: PacingFilter): String =
-        "An unrated ${book.style.label.lowercase()} pick with ${pace.label.lowercase()} pacing."
+    /** A random pick from the best-fitting third of the pool (the whole pool when there are no signals). */
+    fun choose(pool: List<BookVolume>, profile: TasteProfile? = null): BookVolume? {
+        if (pool.isEmpty()) return null
+        if (profile == null || !profile.hasSignals) return pool.randomOrNull()
+        val shortlist = pool.take(maxOf(3, pool.size / 3))
+        return shortlist.randomOrNull()
+    }
+
+    fun reason(book: BookVolume, pace: PacingFilter, profile: TasteProfile? = null): String {
+        val base = "An unrated ${book.style.label.lowercase()} pick with ${pace.label.lowercase()} pacing."
+        if (profile == null || !profile.hasSignals) return base
+        val extras = ArrayList<String>()
+        val liked = profile.genreLikes[book.style] ?: 0
+        if (liked > 0) extras.add("You've liked or saved $liked ${book.style.label} book${if (liked == 1) "" else "s"}.")
+        val slowAff = profile.paceAffinity[PacingFilter.SLOW_BURN] ?: 0.0
+        if (slowAff <= -0.15 && pace != PacingFilter.SLOW_BURN) {
+            extras.add("Unlike the slow burns you ${profile.slowRejectVerb}.")
+        }
+        return if (extras.isEmpty()) base else base + " " + extras.joinToString(" ")
+    }
 }
 
 object CompleteProfileVault {
@@ -1924,8 +2168,26 @@ object CompleteProfileVault {
         val visualTheme: AppVisualTheme = AppVisualTheme.MIDNIGHT,
         val selectedStyles: Set<BookThemeStyle> = BookThemeStyle.entries.toSet(),
         val books: List<BookVolume> = Top100Catalog.allTop100Books,
-        val baselineDna: ReadingDnaSnapshot? = null
+        val baselineDna: ReadingDnaSnapshot? = null,
+        val tasteOverrides: TasteOverrides = TasteOverrides()
     )
+
+    private fun mapToJson(map: Map<String, Int>): JSONObject {
+        val o = JSONObject()
+        map.forEach { (k, v) -> o.put(k, v) }
+        return o
+    }
+
+    private fun jsonToMap(o: JSONObject?): Map<String, Int> {
+        if (o == null) return emptyMap()
+        val out = LinkedHashMap<String, Int>()
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k.isNotBlank()) out[k] = o.optInt(k, 0).coerceAtLeast(0)
+        }
+        return out
+    }
 
     fun serializeToJson(state: AppStateBundle): String {
         val root = JSONObject()
@@ -1958,7 +2220,21 @@ object CompleteProfileVault {
             put("socialCognition", liveDna.socialCognition)
             put("pacingMomentum", liveDna.pacingMomentum)
             put("ratedBooksCount", liveDna.sampleSize)
+            put("likedSignals", liveDna.likedSignals)
+            put("skippedSignals", liveDna.skippedSignals)
+            put("dnfSignals", liveDna.dnfSignals)
+            put("tooSlowSignals", liveDna.tooSlowSignals)
         })
+
+        val overrides = state.tasteOverrides
+        if (!overrides.isEmpty()) {
+            root.put("tasteOverrides", JSONObject().apply {
+                put("unmutedGenres", mapToJson(overrides.unmutedGenres))
+                put("unmutedAuthors", mapToJson(overrides.unmutedAuthors))
+                put("unmutedSeries", mapToJson(overrides.unmutedSeries))
+                put("unmutedThemes", mapToJson(overrides.unmutedThemes))
+            })
+        }
 
         val booksArr = JSONArray()
         state.books.forEach { b ->
@@ -1987,6 +2263,9 @@ object CompleteProfileVault {
                 put("isDismissed", b.isDismissed)
                 put("completed", b.completed)
                 put("isUserAdded", b.isUserAdded)
+                if (b.savedAt > 0L) put("savedAt", b.savedAt)
+                if (b.skipCount > 0) put("skipCount", b.skipCount)
+                if (b.dismissedAt > 0L) put("dismissedAt", b.dismissedAt)
             })
         }
         root.put("books", booksArr)
@@ -2074,11 +2353,22 @@ object CompleteProfileVault {
                             isPinnedPriority = o.optBoolean("isPinnedPriority", false),
                             isDismissed = o.optBoolean("isDismissed", false),
                             completed = o.optBoolean("completed", false),
-                            isUserAdded = o.optBoolean("isUserAdded", false)
+                            isUserAdded = o.optBoolean("isUserAdded", false),
+                            savedAt = o.optLong("savedAt", 0L).coerceAtLeast(0L),
+                            skipCount = o.optInt("skipCount", 0).coerceIn(0, 999),
+                            dismissedAt = o.optLong("dismissedAt", 0L).coerceAtLeast(0L)
                         )
                     )
                 }
             }
+
+            val overridesJson = root.optJSONObject("tasteOverrides")
+            val tasteOverrides = TasteOverrides(
+                unmutedGenres = jsonToMap(overridesJson?.optJSONObject("unmutedGenres")),
+                unmutedAuthors = jsonToMap(overridesJson?.optJSONObject("unmutedAuthors")),
+                unmutedSeries = jsonToMap(overridesJson?.optJSONObject("unmutedSeries")),
+                unmutedThemes = jsonToMap(overridesJson?.optJSONObject("unmutedThemes"))
+            )
 
             val parsedIds = parsedBooks.map { it.id }.toSet()
             val mergedBooks = parsedBooks + Top100Catalog.allTop100Books.filter { it.id !in parsedIds }
@@ -2088,7 +2378,8 @@ object CompleteProfileVault {
                 visualTheme = visualTheme,
                 selectedStyles = styles,
                 books = if (mergedBooks.isNotEmpty()) mergedBooks else Top100Catalog.allTop100Books,
-                baselineDna = baseline
+                baselineDna = baseline,
+                tasteOverrides = tasteOverrides
             )
         }.getOrNull()
     }

@@ -11,9 +11,23 @@ android {
         applicationId = "com.pageswipe.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "2.2.0"
+        versionCode = 6
+        versionName = "2.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    // One permanent signing key for every build, so new APKs install over the old app (no uninstall).
+    // The key file lives next to this file. Keep the GitHub repository PRIVATE.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("pageswipe-signing.p12")
+            storePassword = "n2hX0SFAM4bNsSBwB5brxx79"
+            keyAlias = "pageswipe"
+            keyPassword = "n2hX0SFAM4bNsSBwB5brxx79"
+            storeType = "PKCS12"
+        }
+    }
+    buildTypes {
+        getByName("debug") { signingConfig = signingConfigs.getByName("debug") }
     }
     buildFeatures { compose = true }
     compileOptions {
