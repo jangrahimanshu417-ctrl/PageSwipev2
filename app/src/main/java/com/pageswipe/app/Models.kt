@@ -43,9 +43,9 @@ enum class MoodContextFilter(val label: String, val badge: String) {
 enum class AppVisualTheme(val label: String, val description: String) {
     VINTAGE_STUDY("Vintage Study", "Aged gray vellum, brass lamp & vinyl record vibes"),
     CLEAN_MODERN("Clean & Modern", "Minimalist crisp book paper & calm contrast"),
-    BOTANICAL("Botanical", "Soft greens, paper textures and garden calm"),
+    BOTANICAL("Botanical Conservatory", "Soft greens, paper textures and garden calm"),
     MIDNIGHT("Midnight Lounge", "Deep navy reading room with warm lamp light"),
-    AMOLED_STARS("AMOLED Stars", "Pure black page with a field of stars")
+    AMOLED_STARS("AMOLED Night Sky", "Pure black page with a field of stars")
 }
 
 enum class ShelfVibe(val label: String, val shortBadge: String, val weight: Int) {

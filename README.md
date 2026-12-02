@@ -60,12 +60,14 @@ This APK is debug-signed for personal testing, not a Play Store release. GitHub 
 - For You has temporary genre/pace filters and pull-down refresh plus a refresh button. Unknown pacing remains included and explicitly labelled. Fresh remote batches use saved pagination and exclude books already in the profile by work identity, ISBN or normalized title/author.
 - **Bookshelf** lists the books you saved with Want to Read.
 - Open Library search and manual add, plus public Google Play Books links. No Google Books API key is needed.
-- Five themes: Vintage Study, Clean & Modern, Botanical Conservatory, Midnight Lounge and **AMOLED Stars**. AMOLED is a pure-black background with stars only, with no moon.
+- Five themes share one reading-room layout: Vintage Study (dark espresso and champagne gold), Clean & Modern, Botanical Conservatory, Midnight Lounge and **AMOLED Night Sky** (pure black with stars only, no moon).
+- The book screen shows a 3D cover on a halo, then a reading dossier: the spoiler-free story, your reading fit, and a ratings desk with reader ratings and notes from the catalogue or Google Books / Open Library. No critic reviews are shown. On an unfolded screen the dossier sits in a second column.
+- The round button at the top right opens the menu: theme, rain sound, Save backup and Restore backup.
 - Local autosave and JSON backup/restore.
 
 ## Local backup / restore
 
-Use the **Save Local Backup** button to save a JSON file to a folder on your device. Use **Restore Backup** to load a saved file. The backup includes your books, reactions and ratings, selected genres, theme and Reading DNA baseline. Live DNA is recalculated on restore.
+Open the top-right menu and choose **Save backup** (also on the Reading DNA tab as **Save Local Backup**) to save a JSON file to a folder on your device. Choose **Restore backup** to load a saved file. The backup includes your books, reactions and ratings, selected genres, theme and Reading DNA baseline. Live DNA is recalculated on restore.
 
 Android automatic/cloud app backup is disabled. Backups saved by the V1 test build are not guaranteed to restore into V2.
 
@@ -79,7 +81,7 @@ Android automatic/cloud app backup is disabled. Backups saved by the V1 test bui
 ## First-device test checklist
 
 1. Check the first screen opens to the deck quickly, with no list-style setup screen.
-2. Try all five themes, including AMOLED Stars (stars only, no moon).
+2. Try all five themes from the top-right menu, including AMOLED Night Sky (stars only, no moon).
 3. Swipe each direction and use Already Read; rate with all four ratings.
 4. Open Matchmaker, change pace and genre, and tap **Show me another pick**.
 5. Tap the cover to flip it in 3D, and open the Ex Libris card.
