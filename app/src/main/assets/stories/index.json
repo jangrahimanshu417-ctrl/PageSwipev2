@@ -1,0 +1,482 @@
+[
+ {
+  "file": "01.txt",
+  "title": "The Gift of the Magi",
+  "author": "O. Henry",
+  "source": "The Four Million",
+  "year": 1906,
+  "words": 2061,
+  "minutes": 8,
+  "gutenberg": 2776
+ },
+ {
+  "file": "02.txt",
+  "title": "The Cop and the Anthem",
+  "author": "O. Henry",
+  "source": "The Four Million",
+  "year": 1906,
+  "words": 2264,
+  "minutes": 9,
+  "gutenberg": 2776
+ },
+ {
+  "file": "03.txt",
+  "title": "After Twenty Years",
+  "author": "O. Henry",
+  "source": "The Four Million",
+  "year": 1906,
+  "words": 1261,
+  "minutes": 5,
+  "gutenberg": 2776
+ },
+ {
+  "file": "04.txt",
+  "title": "The Furnished Room",
+  "author": "O. Henry",
+  "source": "The Four Million",
+  "year": 1906,
+  "words": 2451,
+  "minutes": 10,
+  "gutenberg": 2776
+ },
+ {
+  "file": "05.txt",
+  "title": "The Victory",
+  "author": "Rabindranath Tagore",
+  "source": "The Hungry Stones and Other Stories (tr. C. F. Andrews and others)",
+  "year": 1916,
+  "words": 2485,
+  "minutes": 10,
+  "gutenberg": 2518
+ },
+ {
+  "file": "06.txt",
+  "title": "Once There Was a King",
+  "author": "Rabindranath Tagore",
+  "source": "The Hungry Stones and Other Stories (tr. C. F. Andrews and others)",
+  "year": 1916,
+  "words": 2833,
+  "minutes": 11,
+  "gutenberg": 2518
+ },
+ {
+  "file": "07.txt",
+  "title": "The Home-coming",
+  "author": "Rabindranath Tagore",
+  "source": "The Hungry Stones and Other Stories (tr. C. F. Andrews and others)",
+  "year": 1916,
+  "words": 2453,
+  "minutes": 10,
+  "gutenberg": 2518
+ },
+ {
+  "file": "08.txt",
+  "title": "My Lord, the Baby",
+  "author": "Rabindranath Tagore",
+  "source": "The Hungry Stones and Other Stories (tr. C. F. Andrews and others)",
+  "year": 1916,
+  "words": 2984,
+  "minutes": 12,
+  "gutenberg": 2518
+ },
+ {
+  "file": "09.txt",
+  "title": "The Kingdom of Cards",
+  "author": "Rabindranath Tagore",
+  "source": "The Hungry Stones and Other Stories (tr. C. F. Andrews and others)",
+  "year": 1916,
+  "words": 3124,
+  "minutes": 12,
+  "gutenberg": 2518
+ },
+ {
+  "file": "10.txt",
+  "title": "The Cabuliwallah",
+  "author": "Rabindranath Tagore",
+  "source": "The Hungry Stones and Other Stories (tr. C. F. Andrews and others)",
+  "year": 1916,
+  "words": 3005,
+  "minutes": 12,
+  "gutenberg": 2518
+ },
+ {
+  "file": "11.txt",
+  "title": "The Skeleton",
+  "author": "Rabindranath Tagore",
+  "source": "Mashi and Other Stories (tr. various)",
+  "year": 1918,
+  "words": 2959,
+  "minutes": 12,
+  "gutenberg": 34757
+ },
+ {
+  "file": "12.txt",
+  "title": "The Supreme Night",
+  "author": "Rabindranath Tagore",
+  "source": "Mashi and Other Stories (tr. various)",
+  "year": 1918,
+  "words": 2579,
+  "minutes": 10,
+  "gutenberg": 34757
+ },
+ {
+  "file": "13.txt",
+  "title": "Raja and Rani",
+  "author": "Rabindranath Tagore",
+  "source": "Mashi and Other Stories (tr. various)",
+  "year": 1918,
+  "words": 1286,
+  "minutes": 5,
+  "gutenberg": 34757
+ },
+ {
+  "file": "14.txt",
+  "title": "Subha",
+  "author": "Rabindranath Tagore",
+  "source": "Mashi and Other Stories (tr. various)",
+  "year": 1918,
+  "words": 2261,
+  "minutes": 9,
+  "gutenberg": 34757
+ },
+ {
+  "file": "15.txt",
+  "title": "The Postmaster",
+  "author": "Rabindranath Tagore",
+  "source": "Mashi and Other Stories (tr. various)",
+  "year": 1918,
+  "words": 2116,
+  "minutes": 8,
+  "gutenberg": 34757
+ },
+ {
+  "file": "16.txt",
+  "title": "The River Stairs",
+  "author": "Rabindranath Tagore",
+  "source": "Mashi and Other Stories (tr. various)",
+  "year": 1918,
+  "words": 1748,
+  "minutes": 7,
+  "gutenberg": 34757
+ },
+ {
+  "file": "17.txt",
+  "title": "The Ghost-Brahman",
+  "author": "Lal Behari Day",
+  "source": "Folk-Tales of Bengal",
+  "year": 1883,
+  "words": 1191,
+  "minutes": 5,
+  "gutenberg": 38488
+ },
+ {
+  "file": "18.txt",
+  "title": "The Indigent Brahman",
+  "author": "Lal Behari Day",
+  "source": "Folk-Tales of Bengal",
+  "year": 1883,
+  "words": 2598,
+  "minutes": 10,
+  "gutenberg": 38488
+ },
+ {
+  "file": "19.txt",
+  "title": "The Origin of Rubies",
+  "author": "Lal Behari Day",
+  "source": "Folk-Tales of Bengal",
+  "year": 1883,
+  "words": 1564,
+  "minutes": 6,
+  "gutenberg": 38488
+ },
+ {
+  "file": "20.txt",
+  "title": "Sleepy",
+  "author": "Anton Chekhov",
+  "source": "The Cook's Wedding and Other Stories (tr. Constance Garnett)",
+  "year": 1922,
+  "words": 2313,
+  "minutes": 9,
+  "gutenberg": 13417
+ },
+ {
+  "file": "21.txt",
+  "title": "Oysters",
+  "author": "Anton Chekhov",
+  "source": "The Cook's Wedding and Other Stories (tr. Constance Garnett)",
+  "year": 1922,
+  "words": 1563,
+  "minutes": 6,
+  "gutenberg": 13417
+ },
+ {
+  "file": "22.txt",
+  "title": "Vanka",
+  "author": "Anton Chekhov",
+  "source": "The Cook's Wedding and Other Stories (tr. Constance Garnett)",
+  "year": 1922,
+  "words": 1655,
+  "minutes": 7,
+  "gutenberg": 13417
+ },
+ {
+  "file": "23.txt",
+  "title": "A Chameleon",
+  "author": "Anton Chekhov",
+  "source": "The Cook's Wedding and Other Stories (tr. Constance Garnett)",
+  "year": 1922,
+  "words": 1390,
+  "minutes": 6,
+  "gutenberg": 13417
+ },
+ {
+  "file": "24.txt",
+  "title": "Misery",
+  "author": "Anton Chekhov",
+  "source": "The Schoolmistress and Other Stories (tr. Constance Garnett)",
+  "year": 1920,
+  "words": 2090,
+  "minutes": 8,
+  "gutenberg": 1732
+ },
+ {
+  "file": "25.txt",
+  "title": "The Bet",
+  "author": "Anton Chekhov",
+  "source": "The Schoolmistress and Other Stories (tr. Constance Garnett)",
+  "year": 1920,
+  "words": 2827,
+  "minutes": 11,
+  "gutenberg": 1732
+ },
+ {
+  "file": "26.txt",
+  "title": "The Black Cat",
+  "author": "Edgar Allan Poe",
+  "source": "The Works of Edgar Allan Poe, Raven Edition, Vol. 2",
+  "year": 1843,
+  "words": 3853,
+  "minutes": 15,
+  "gutenberg": 2148
+ },
+ {
+  "file": "27.txt",
+  "title": "The Masque of the Red Death",
+  "author": "Edgar Allan Poe",
+  "source": "The Works of Edgar Allan Poe, Raven Edition, Vol. 2",
+  "year": 1842,
+  "words": 2393,
+  "minutes": 10,
+  "gutenberg": 2148
+ },
+ {
+  "file": "28.txt",
+  "title": "The Cask of Amontillado",
+  "author": "Edgar Allan Poe",
+  "source": "The Works of Edgar Allan Poe, Raven Edition, Vol. 2",
+  "year": 1846,
+  "words": 2308,
+  "minutes": 9,
+  "gutenberg": 2148
+ },
+ {
+  "file": "29.txt",
+  "title": "The Voyage",
+  "author": "Katherine Mansfield",
+  "source": "The Garden Party and Other Stories",
+  "year": 1922,
+  "words": 3131,
+  "minutes": 13,
+  "gutenberg": 1429
+ },
+ {
+  "file": "30.txt",
+  "title": "Miss Brill",
+  "author": "Katherine Mansfield",
+  "source": "The Garden Party and Other Stories",
+  "year": 1922,
+  "words": 1929,
+  "minutes": 8,
+  "gutenberg": 1429
+ },
+ {
+  "file": "31.txt",
+  "title": "Her First Ball",
+  "author": "Katherine Mansfield",
+  "source": "The Garden Party and Other Stories",
+  "year": 1922,
+  "words": 2556,
+  "minutes": 10,
+  "gutenberg": 1429
+ },
+ {
+  "file": "32.txt",
+  "title": "The Singing Lesson",
+  "author": "Katherine Mansfield",
+  "source": "The Garden Party and Other Stories",
+  "year": 1922,
+  "words": 2073,
+  "minutes": 8,
+  "gutenberg": 1429
+ },
+ {
+  "file": "33.txt",
+  "title": "An Occurrence at Owl Creek Bridge",
+  "author": "Ambrose Bierce",
+  "source": "In the Midst of Life (Collected Works, Vol. 2)",
+  "year": 1890,
+  "words": 3717,
+  "minutes": 15,
+  "gutenberg": 13334
+ },
+ {
+  "file": "34.txt",
+  "title": "Chickamauga",
+  "author": "Ambrose Bierce",
+  "source": "In the Midst of Life (Collected Works, Vol. 2)",
+  "year": 1889,
+  "words": 2506,
+  "minutes": 10,
+  "gutenberg": 13334
+ },
+ {
+  "file": "35.txt",
+  "title": "The Open Window",
+  "author": "Saki",
+  "source": "Beasts and Super-Beasts",
+  "year": 1914,
+  "words": 1208,
+  "minutes": 5,
+  "gutenberg": 269
+ },
+ {
+  "file": "36.txt",
+  "title": "The Story-Teller",
+  "author": "Saki",
+  "source": "Beasts and Super-Beasts",
+  "year": 1914,
+  "words": 1961,
+  "minutes": 8,
+  "gutenberg": 269
+ },
+ {
+  "file": "37.txt",
+  "title": "The Schartz-Metterklume Method",
+  "author": "Saki",
+  "source": "Beasts and Super-Beasts",
+  "year": 1914,
+  "words": 1786,
+  "minutes": 7,
+  "gutenberg": 269
+ },
+ {
+  "file": "38.txt",
+  "title": "Tobermory",
+  "author": "Saki",
+  "source": "The Chronicles of Clovis",
+  "year": 1911,
+  "words": 2717,
+  "minutes": 11,
+  "gutenberg": 3688
+ },
+ {
+  "file": "39.txt",
+  "title": "Sredni Vashtar",
+  "author": "Saki",
+  "source": "The Chronicles of Clovis",
+  "year": 1911,
+  "words": 1784,
+  "minutes": 7,
+  "gutenberg": 3688
+ },
+ {
+  "file": "40.txt",
+  "title": "The Happy Prince",
+  "author": "Oscar Wilde",
+  "source": "The Happy Prince and Other Tales",
+  "year": 1888,
+  "words": 3471,
+  "minutes": 14,
+  "gutenberg": 902
+ },
+ {
+  "file": "41.txt",
+  "title": "The Nightingale and the Rose",
+  "author": "Oscar Wilde",
+  "source": "The Happy Prince and Other Tales",
+  "year": 1888,
+  "words": 2323,
+  "minutes": 9,
+  "gutenberg": 902
+ },
+ {
+  "file": "42.txt",
+  "title": "The Selfish Giant",
+  "author": "Oscar Wilde",
+  "source": "The Happy Prince and Other Tales",
+  "year": 1888,
+  "words": 1652,
+  "minutes": 7,
+  "gutenberg": 902
+ },
+ {
+  "file": "43.txt",
+  "title": "The Monkey's Paw",
+  "author": "W. W. Jacobs",
+  "source": "The Lady of the Barge",
+  "year": 1902,
+  "words": 3936,
+  "minutes": 16,
+  "gutenberg": 12133
+ },
+ {
+  "file": "44.txt",
+  "title": "The Law of Life",
+  "author": "Jack London",
+  "source": "Children of the Frost",
+  "year": 1902,
+  "words": 2796,
+  "minutes": 11,
+  "gutenberg": 10736
+ },
+ {
+  "file": "45.txt",
+  "title": "David Swan",
+  "author": "Nathaniel Hawthorne",
+  "source": "Twice-Told Tales",
+  "year": 1837,
+  "words": 2251,
+  "minutes": 9,
+  "gutenberg": 13707
+ },
+ {
+  "file": "46.txt",
+  "title": "My Financial Career",
+  "author": "Stephen Leacock",
+  "source": "Literary Lapses",
+  "year": 1910,
+  "words": 893,
+  "minutes": 4,
+  "gutenberg": 6340
+ },
+ {
+  "file": "47.txt",
+  "title": "The Awful Fate of Melpomenus Jones",
+  "author": "Stephen Leacock",
+  "source": "Literary Lapses",
+  "year": 1910,
+  "words": 907,
+  "minutes": 4,
+  "gutenberg": 6340
+ },
+ {
+  "file": "48.txt",
+  "title": "Two Friends",
+  "author": "Guy de Maupassant",
+  "source": "Original Short Stories, Vol. 1 (tr. A. E. Henderson, Mme Quesada and others)",
+  "year": 1903,
+  "words": 2187,
+  "minutes": 9,
+  "gutenberg": 3077
+ }
+]
