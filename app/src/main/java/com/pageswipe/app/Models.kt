@@ -130,7 +130,9 @@ data class BookVolume(
     /** The reader's own saved lines from this book (never generated). */
     val highlights: List<BookHighlight> = emptyList(),
     /** When the reader marked this book as read in PageSwipe (epoch millis); 0 = unknown / older data. */
-    val finishedAt: Long = 0L
+    val finishedAt: Long = 0L,
+    /** v2.7 "Read page one": Google Books preview page when Google reports a viewable preview; "" = none known. */
+    val googlePreviewUrl: String = ""
 ) {
     /** On the Reading Desk: started, still on the Want-to-Read shelf and not finished. */
     fun isCurrentlyReading(): Boolean =
@@ -242,7 +244,9 @@ data class ReadingLogEntry(
     val day: Long,
     val pages: Int,
     val timedPages: Int = 0,
-    val minutes: Int = 0
+    val minutes: Int = 0,
+    /** v2.7: minutes from Focus Sessions with this book (counted for the streak even when no page was noted). */
+    val focusMinutes: Int = 0
 )
 
 /** A line the reader saved themselves. [page] 0 = no page given. */
@@ -1820,6 +1824,17 @@ object PublicBookSearchService {
                     }
                 }
 
+                // v2.7 Try Before You Swipe: keep a preview link only when Google says pages are viewable.
+                val viewability = vol.optJSONObject("accessInfo")?.optString("viewability", "")?.trim().orEmpty()
+                val previewUrl = if (
+                    (viewability == "PARTIAL" || viewability == "ALL_PAGES") &&
+                    volId.isNotBlank() && volId.all { it.isLetterOrDigit() || it == '_' || it == '-' }
+                ) {
+                    "https://books.google.com/books?id=$volId&printsec=frontcover"
+                } else {
+                    ""
+                }
+
                 val cats = info.optJSONArray("categories")?.optString(0) ?: ""
                 val inferredStyle = inferStyleFromSubjects("$cats $title", defaultStyle)
                 val pacingLabel = when {
@@ -1869,7 +1884,8 @@ object PublicBookSearchService {
                         whyMatch = "Discovered via live online book search.",
                         reviewHighlights = reviews,
                         ratingSummary = ratingNote,
-                        isUserAdded = true
+                        isUserAdded = true,
+                        googlePreviewUrl = previewUrl
                     )
                 )
             }
@@ -2248,7 +2264,8 @@ object CompleteProfileVault {
         return out
     }
 
-    fun serializeToJson(state: AppStateBundle): String {
+    /** [morningContent]: v2.7 MorningContent.exportJson, written only into backup files. */
+    fun serializeToJson(state: AppStateBundle, morningContent: JSONObject? = null): String {
         val root = JSONObject()
         root.put("version", 14)
         root.put("phase", state.phase.name)
@@ -2296,6 +2313,7 @@ object CompleteProfileVault {
         }
 
         state.extras?.let { ex -> ReaderExtrasJson.toJson(ex)?.let { root.put("readerExtras", it) } }
+        if (morningContent != null && morningContent.length() > 0) root.put("morningContent", morningContent)
 
         val booksArr = JSONArray()
         state.books.forEach { b ->
@@ -2331,6 +2349,7 @@ object CompleteProfileVault {
                 if (b.currentPage > 0) put("currentPage", b.currentPage)
                 if (b.lastReadAt > 0L) put("lastReadAt", b.lastReadAt)
                 if (b.finishedAt > 0L) put("finishedAt", b.finishedAt)
+                if (b.googlePreviewUrl.isNotBlank()) put("googlePreviewUrl", b.googlePreviewUrl)
                 if (b.readingLog.isNotEmpty()) {
                     val logArr = JSONArray()
                     b.readingLog.forEach { e ->
@@ -2339,6 +2358,7 @@ object CompleteProfileVault {
                             put(e.pages)
                             put(e.timedPages)
                             put(e.minutes)
+                            if (e.focusMinutes > 0) put(e.focusMinutes)
                         })
                     }
                     put("readingLog", logArr)
@@ -2425,7 +2445,8 @@ object CompleteProfileVault {
                                     day = day,
                                     pages = row.optInt(1, 0).coerceIn(0, 100000),
                                     timedPages = row.optInt(2, 0).coerceIn(0, 100000),
-                                    minutes = row.optInt(3, 0).coerceIn(0, 100000)
+                                    minutes = row.optInt(3, 0).coerceIn(0, 100000),
+                                    focusMinutes = row.optInt(4, 0).coerceIn(0, 100000)
                                 )
                             )
                         }
@@ -2484,7 +2505,10 @@ object CompleteProfileVault {
                             lastReadAt = o.optLong("lastReadAt", 0L).coerceAtLeast(0L),
                             readingLog = logList,
                             highlights = highlightList,
-                            finishedAt = o.optLong("finishedAt", 0L).coerceAtLeast(0L)
+                            finishedAt = o.optLong("finishedAt", 0L).coerceAtLeast(0L),
+                            googlePreviewUrl = o.optString("googlePreviewUrl", "").trim()
+                                .takeIf { it.startsWith("https://books.google.") }
+                                ?: ""
                         )
                     )
                 }
@@ -2512,6 +2536,10 @@ object CompleteProfileVault {
             )
         }.getOrNull()
     }
+
+    /** v2.7: the Morning Edition's own saved state inside a backup file, or null (older backups). */
+    fun morningContentOf(raw: String): JSONObject? =
+        runCatching { JSONObject(raw.trim()).optJSONObject("morningContent") }.getOrNull()
 
     fun saveToDevice(context: Context, state: AppStateBundle) {
         val json = serializeToJson(state)

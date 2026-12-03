@@ -4,6 +4,10 @@
     <!-- v2.5: the optional daily reading reminder (asked for only when the reader turns it on). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- v2.7 Focus Session: optional Do Not Disturb while reading (the reader grants access in Android's settings). -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- v2.7 Lock Screen Line: optional; sets only the lock-screen wallpaper. -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
@@ -15,6 +19,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:resizeableActivity="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -49,6 +54,23 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- v2.7 Lock Screen Line: its own quiet daily alarm (no notification). -->
+        <receiver
+            android:name=".LockScreenLineReceiver"
+            android:exported="false" />
+
+        <!-- v2.7 Scroll Swap: the "3 min read" Quick Settings tile. -->
+        <service
+            android:name=".ScrollSwapTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_book"
+            android:label="@string/tile_quick_read_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

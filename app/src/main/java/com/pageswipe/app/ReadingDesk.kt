@@ -150,6 +150,45 @@ object ReadingDeskLogic {
         return book.copy(currentPage = newPage, lastReadAt = now, readingLog = trimmed)
     }
 
+    /**
+     * v2.7 Focus Session: [minutes] of reading with this book, plus the [pagesRead] the reader noted (0 = not
+     * noted). Minutes always count for the day; noted pages move the bookmark and, at a believable speed,
+     * feed the pace as a timed sitting.
+     */
+    fun logFocusSession(book: BookVolume, minutes: Int, pagesRead: Int, now: Long): BookVolume {
+        if (minutes <= 0 && pagesRead <= 0) return book
+        val newPage = (book.currentPage + pagesRead.coerceAtLeast(0)).coerceIn(0, maxPage(book))
+        val delta = (newPage - book.currentPage).coerceAtLeast(0)
+        val timed = delta > 0 && minutes >= 3 && delta.toDouble() / minutes.toDouble() <= 4.0
+        val day = today()
+        val log = book.readingLog.toMutableList()
+        val last = log.lastOrNull()
+        if (last != null && last.day == day) {
+            log[log.lastIndex] = last.copy(
+                pages = last.pages + delta,
+                timedPages = last.timedPages + (if (timed) delta else 0),
+                minutes = last.minutes + (if (timed) minutes else 0),
+                focusMinutes = last.focusMinutes + minutes.coerceAtLeast(0)
+            )
+        } else {
+            log.add(
+                ReadingLogEntry(
+                    day = day,
+                    pages = delta,
+                    timedPages = if (timed) delta else 0,
+                    minutes = if (timed) minutes else 0,
+                    focusMinutes = minutes.coerceAtLeast(0)
+                )
+            )
+        }
+        val trimmed = if (log.size > MAX_LOG_ENTRIES) log.takeLast(MAX_LOG_ENTRIES) else log.toList()
+        return if (delta > 0) {
+            book.copy(currentPage = newPage, lastReadAt = now, readingLog = trimmed)
+        } else {
+            book.copy(readingLog = trimmed)
+        }
+    }
+
     fun pace(allBooks: List<BookVolume>): ReadingPace {
         var pages = 0L
         var minutes = 0L
@@ -166,7 +205,7 @@ object ReadingDeskLogic {
 
     fun readDays(allBooks: List<BookVolume>): Set<Long> {
         val out = HashSet<Long>()
-        allBooks.forEach { b -> b.readingLog.forEach { if (it.pages > 0) out.add(it.day) } }
+        allBooks.forEach { b -> b.readingLog.forEach { if (it.pages > 0 || it.focusMinutes > 0) out.add(it.day) } }
         return out
     }
 

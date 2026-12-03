@@ -439,6 +439,8 @@ fun RowBookDetailDialog(
                         if (book.pages > 0) PillChip(label = "${book.pages} pages", palette = palette)
                         PillChip(label = book.pacingCategory().label, palette = palette)
                     }
+                    // v2.7 Your Time on Cards.
+                    TimeForYouLine(book = book, palette = palette)
                     Text(
                         item.reason,
                         fontSize = 13.sp,

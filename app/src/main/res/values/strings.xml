@@ -7,4 +7,5 @@
     <string name="widget_tonight_placeholder_title">Your next book is waiting</string>
     <string name="widget_tonight_placeholder_why">Open PageSwipe and tonight\'s pick will appear here.</string>
     <string name="widget_tonight_open">Open PageSwipe →</string>
+    <string name="tile_quick_read_label">3 min read</string>
 </resources>

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +34,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -110,9 +114,17 @@ fun openInGooglePlayBooks(context: Context, book: BookVolume) = openStoreUrl(con
 
 fun openOnAmazon(context: Context, book: BookVolume) = openStoreUrl(context, amazonBooksUrl(book))
 
+/** v2.7 Try Before You Swipe: the free Google Books preview, when Google said one exists. */
+fun hasPagePreview(book: BookVolume): Boolean = book.googlePreviewUrl.startsWith("https://books.google.")
+
+fun openPagePreview(context: Context, book: BookVolume) {
+    if (hasPagePreview(book)) openStoreUrl(context, book.googlePreviewUrl)
+}
+
 /**
  * "Get this book" pair: Play Books for the eBook, Amazon for the paperback.
  * Kept under its old name so every screen that showed the Play Books button now shows both.
+ * v2.7: a quiet "Read page one" beneath them when Google Books has a free preview.
  */
 @Composable
 fun FindOnPlayBooksButton(
@@ -123,51 +135,71 @@ fun FindOnPlayBooksButton(
     accent: Color = palette.accentGold
 ) {
     val context = LocalContext.current
-    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        StoreButton(
-            title = "Play Books",
-            subtitle = "EBOOK",
-            clickLabel = "Find ${book.title} on Google Play Books",
-            palette = palette,
-            accent = accent,
-            height = height,
-            modifier = Modifier.weight(1f),
-            mark = { tint ->
-                val p = Path().apply {
-                    moveTo(size.width * 0.18f, size.height * 0.08f)
-                    lineTo(size.width * 0.92f, size.height * 0.5f)
-                    lineTo(size.width * 0.18f, size.height * 0.92f)
-                    close()
-                }
-                drawPath(p, color = tint)
-            },
-            onClick = { openInGooglePlayBooks(context, book) }
-        )
-        StoreButton(
-            title = "Amazon",
-            subtitle = "PAPERBACK",
-            clickLabel = "Find ${book.title} on Amazon",
-            palette = palette,
-            accent = accent,
-            height = height,
-            modifier = Modifier.weight(1f),
-            mark = { tint ->
-                // A small closed book: cover, spine line and page edge.
-                val w = size.width
-                val h = size.height
-                val stroke = Stroke(width = w * 0.13f)
-                val cover = Path().apply {
-                    moveTo(w * 0.16f, h * 0.06f)
-                    lineTo(w * 0.86f, h * 0.06f)
-                    lineTo(w * 0.86f, h * 0.94f)
-                    lineTo(w * 0.16f, h * 0.94f)
-                    close()
-                }
-                drawPath(cover, color = tint, style = stroke)
-                drawLine(tint, androidx.compose.ui.geometry.Offset(w * 0.32f, h * 0.06f), androidx.compose.ui.geometry.Offset(w * 0.32f, h * 0.94f), strokeWidth = w * 0.11f)
-            },
-            onClick = { openOnAmazon(context, book) }
-        )
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StoreButton(
+                title = "Play Books",
+                subtitle = "EBOOK",
+                clickLabel = "Find ${book.title} on Google Play Books",
+                palette = palette,
+                accent = accent,
+                height = height,
+                modifier = Modifier.weight(1f),
+                mark = { tint ->
+                    val p = Path().apply {
+                        moveTo(size.width * 0.18f, size.height * 0.08f)
+                        lineTo(size.width * 0.92f, size.height * 0.5f)
+                        lineTo(size.width * 0.18f, size.height * 0.92f)
+                        close()
+                    }
+                    drawPath(p, color = tint)
+                },
+                onClick = { openInGooglePlayBooks(context, book) }
+            )
+            StoreButton(
+                title = "Amazon",
+                subtitle = "PAPERBACK",
+                clickLabel = "Find ${book.title} on Amazon",
+                palette = palette,
+                accent = accent,
+                height = height,
+                modifier = Modifier.weight(1f),
+                mark = { tint ->
+                    // A small closed book: cover, spine line and page edge.
+                    val w = size.width
+                    val h = size.height
+                    val stroke = Stroke(width = w * 0.13f)
+                    val cover = Path().apply {
+                        moveTo(w * 0.16f, h * 0.06f)
+                        lineTo(w * 0.86f, h * 0.06f)
+                        lineTo(w * 0.86f, h * 0.94f)
+                        lineTo(w * 0.16f, h * 0.94f)
+                        close()
+                    }
+                    drawPath(cover, color = tint, style = stroke)
+                    drawLine(tint, androidx.compose.ui.geometry.Offset(w * 0.32f, h * 0.06f), androidx.compose.ui.geometry.Offset(w * 0.32f, h * 0.94f), strokeWidth = w * 0.11f)
+                },
+                onClick = { openOnAmazon(context, book) }
+            )
+        }
+        if (hasPagePreview(book)) {
+            TextButton(onClick = { openPagePreview(context, book) }) {
+                Text(
+                    "Read page one",
+                    fontFamily = FontFamily.Serif,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 13.sp,
+                    color = accent
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "FREE PREVIEW",
+                    fontSize = 8.sp,
+                    letterSpacing = 1.sp,
+                    color = palette.secondaryText
+                )
+            }
+        }
     }
 }
 

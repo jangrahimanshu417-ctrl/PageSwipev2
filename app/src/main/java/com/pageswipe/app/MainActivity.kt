@@ -73,6 +73,9 @@ import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.LocalCafe
+import androidx.compose.material.icons.rounded.LocalLibrary
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -149,8 +152,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
@@ -159,17 +164,46 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        /** v2.7 Scroll Swap: the Quick Settings tile opens a three-minute passage. */
+        const val EXTRA_QUICK_READ = "pageswipe.quickread"
+        /** v2.7: the daily reminder opens the Morning Edition. */
+        const val EXTRA_OPEN_MORNING = "pageswipe.morning"
+    }
+
+    // Bumped by launches that carry an extra (onCreate and onNewIntent); the UI opens the matching screen.
+    private val quickReadSignal = mutableIntStateOf(0)
+    private val morningSignal = mutableIntStateOf(0)
+
+    private fun handleLaunchExtras(launch: Intent?) {
+        if (launch == null) return
+        if ((launch.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        if (launch.getBooleanExtra(EXTRA_QUICK_READ, false)) quickReadSignal.intValue += 1
+        if (launch.getBooleanExtra(EXTRA_OPEN_MORNING, false)) morningSignal.intValue += 1
+    }
+
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         ReadingReminder.ensureChannel(this)
-        // Quote of the Open advances once per real app open; rotation / fold / restore keep the same quote.
-        val quoteOfTheOpen: BookQuote? = if (savedInstanceState == null) {
-            QuoteOfTheOpen.advance(this)
-        } else {
-            QuoteOfTheOpen.current(this)
+        val freshOpen = savedInstanceState == null
+        if (freshOpen) {
+            // A focus session cut short by the system must never leave Do Not Disturb on.
+            FocusDnd.restoreIfLeftOn(this)
+            handleLaunchExtras(intent)
         }
+        // Quote of the Open advances once per real app open; rotation / fold / restore keep the same quote.
+        // v2.7: if Lock Screen Line's overnight alarm already chose today's quote, the first open shows that one.
+        val quoteOfTheOpen: BookQuote? = if (!freshOpen) {
+            QuoteOfTheOpen.current(this)
+        } else if (LockScreenLine.takeAlarmQuoteForOpen(this)) {
+            QuoteOfTheOpen.current(this) ?: QuoteOfTheOpen.advance(this)
+        } else {
+            QuoteOfTheOpen.advance(this)
+        }
+        // v2.7 Morning Edition: the first real open of each local day (a tile tap goes straight to its passage).
+        val firstOpenToday = freshOpen && quickReadSignal.intValue == 0 && MorningEditionDay.consumeFirstOpenToday(this)
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             val config = LocalConfiguration.current
@@ -184,8 +218,20 @@ class MainActivity : ComponentActivity() {
                 config.screenWidthDp >= 600 ||
                 foldingFeature?.isSeparating == true
 
-            PageSwipeV14App(isUnfolded = isUnfolded, quoteOfTheOpen = quoteOfTheOpen)
+            PageSwipeV14App(
+                isUnfolded = isUnfolded,
+                quoteOfTheOpen = quoteOfTheOpen,
+                firstOpenToday = firstOpenToday,
+                morningSignal = morningSignal.intValue,
+                quickReadSignal = quickReadSignal.intValue
+            )
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        this.setIntent(intent)
+        handleLaunchExtras(intent)
     }
 }
 
@@ -279,7 +325,13 @@ private fun shareExLibrisCardBitmap(
 }
 
 @Composable
-fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
+fun PageSwipeV14App(
+    isUnfolded: Boolean,
+    quoteOfTheOpen: BookQuote? = null,
+    firstOpenToday: Boolean = false,
+    morningSignal: Int = 0,
+    quickReadSignal: Int = 0
+) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -308,7 +360,11 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
 
     // v2.4 session state: quote card, daily mood check-in, blind dates and the reading desk.
     var quoteCardOpen by remember { mutableStateOf(false) }
-    var quoteHiddenForSession by rememberSaveable { mutableStateOf(false) }
+    // v2.7: on the day's first open the quote is the Morning Edition's masthead, so it isn't shown twice.
+    var quoteInMasthead by rememberSaveable { mutableStateOf(firstOpenToday && (initialBundle.extras?.morningEditionOnOpen ?: true)) }
+    var quoteHiddenForSession by rememberSaveable { mutableStateOf(quoteInMasthead) }
+    // The day's quote: this open's Quote of the Open, renewed if the app is brought back on a new day.
+    var dayQuote by remember(quoteOfTheOpen) { mutableStateOf(quoteOfTheOpen) }
     var moodCheckInVisible by rememberSaveable { mutableStateOf(MoodCheckIn.consumeIfDue(context)) }
     var heartfeltBoost by rememberSaveable { mutableStateOf(false) }
     var blindDateAll by rememberSaveable { mutableStateOf(false) }
@@ -326,11 +382,61 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
     var plateReveal by remember { mutableStateOf<List<String>>(emptyList()) }
     val yearStats = remember(books) { YearInBooksEngine.compute(books) }
 
+    // v2.7 Morning Edition, Focus Session and Scroll Swap's three-minute passage.
+    var morningOpen by rememberSaveable { mutableStateOf(quoteInMasthead) }
+    var focusOpen by rememberSaveable { mutableStateOf(false) }
+    var quickReadOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(morningSignal) {
+        if (morningSignal > 0) {
+            quickReadOpen = false
+            morningOpen = true
+        }
+    }
+    LaunchedEffect(quickReadSignal) {
+        if (quickReadSignal > 0) {
+            morningOpen = false
+            quickReadOpen = true
+        }
+    }
+    // The app was left open overnight and brought back: that is the day's first open too.
+    val appLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(appLifecycleOwner) {
+        var catchUpStartSeen = false
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                if (!catchUpStartSeen) {
+                    // The first ON_START is the launch itself, already handled in onCreate.
+                    catchUpStartSeen = true
+                } else if (MorningEditionDay.consumeFirstOpenToday(context)) {
+                    val fresh = if (LockScreenLine.takeAlarmQuoteForOpen(context)) {
+                        QuoteOfTheOpen.current(context) ?: QuoteOfTheOpen.advance(context)
+                    } else {
+                        QuoteOfTheOpen.advance(context)
+                    }
+                    if (fresh != null) dayQuote = fresh
+                    if (extras.morningEditionOnOpen) {
+                        quoteInMasthead = true
+                        quoteHiddenForSession = true
+                        morningOpen = true
+                    } else {
+                        quoteInMasthead = false
+                        quoteHiddenForSession = false
+                    }
+                }
+            }
+        }
+        appLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { appLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val readingBooks = remember(books) {
         books.filter { it.isCurrentlyReading() }.sortedByDescending { maxOf(it.lastReadAt, it.readingStartedAt) }
     }
     val readingPace = remember(books) { ReadingDeskLogic.pace(books) }
-    val readDays = remember(books) { ReadingDeskLogic.readDays(books) }
+    // v2.7: Focus Session minutes with no book on the desk still count as reading days.
+    val readDays = remember(books, extras.focusLog) {
+        ReadingDeskLogic.readDays(books) + extras.focusLog.filterValues { it > 0 }.keys
+    }
 
     LaunchedEffect(readingBooks.isEmpty()) {
         if (readingBooks.isEmpty()) deskOpen = false
@@ -343,6 +449,79 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
     /** First time a book is rated as read (Hooked / Worth it / Too slow) its date is kept for Year in Books. */
     fun readDateFor(vibe: ShelfVibe, existing: Long, now: Long): Long =
         if ((vibe == ShelfVibe.LOVED || vibe == ShelfVibe.GOOD || vibe == ShelfVibe.TOO_SLOW) && existing <= 0L) now else existing
+
+    /** v2.7: a finished Morning Edition / Quick Read session teaches the reading speed. */
+    fun learnReadingSpeed(words: Int, activeMillis: Long) {
+        extras = ReadingSpeed.learn(extras, words, activeMillis)
+    }
+
+    /** v2.7 Book Pharmacy: "for later" goes onto the Want-to-read shelf (an existing copy is reused). */
+    fun saveForLater(title: String, author: String) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        val cleanAuthor = author.trim()
+        val now = System.currentTimeMillis()
+        val existing = books.firstOrNull {
+            it.title.trim().equals(cleanTitle, ignoreCase = true) &&
+                (cleanAuthor.isEmpty() || it.author.contains(cleanAuthor.substringAfterLast(' '), ignoreCase = true))
+        }
+        if (existing != null) {
+            if (existing.vibe == ShelfVibe.UNRATED) {
+                updateBook(existing.id) { it.copy(vibe = ShelfVibe.WANT_TO_READ, savedAt = now, isDismissed = false) }
+                statusToast = "${existing.title} is on your Want-to-read shelf."
+            } else {
+                statusToast = "${existing.title} is already on your shelves."
+            }
+            return
+        }
+        val id = "pharmacy_" + (cleanTitle.lowercase() + "|" + cleanAuthor.lowercase()).hashCode().toString(16).replace('-', 'n')
+        val book = BookVolume(
+            id = id,
+            title = cleanTitle,
+            author = cleanAuthor.ifEmpty { "Unknown author" },
+            style = BookThemeStyle.FICTION,
+            pacing = "Classic",
+            pages = 0,
+            synopsis = "Saved from the Book Pharmacy in the Morning Edition.",
+            vibe = ShelfVibe.WANT_TO_READ,
+            isUserAdded = true,
+            savedAt = now
+        )
+        books = listOf(book) + books.filterNot { it.id == id }
+        statusToast = "$cleanTitle is on your Want-to-read shelf."
+    }
+
+    /** v2.7 Focus Session: minutes (and any noted pages) go to the book on the desk, else to the reading days. */
+    fun logFocusSession(minutes: Int, pages: Int) {
+        val book = readingBooks.firstOrNull()
+        val now = System.currentTimeMillis()
+        if (book != null) {
+            updateBook(book.id) { ReadingDeskLogic.logFocusSession(it, minutes, pages, now) }
+        } else if (minutes > 0) {
+            extras = extras.withFocusMinutes(ReadingDeskLogic.today(), minutes)
+        }
+        if (pages > 0) extras = ReadingSpeed.learnFromPages(extras, pages, minutes)
+        statusToast = buildString {
+            append("$minutes minute")
+            if (minutes != 1) append("s")
+            append(" of reading logged")
+            if (book != null) append(" for ${book.title}")
+            if (pages > 0) append(", $pages page${if (pages == 1) "" else "s"}")
+            append(".")
+        }
+    }
+
+    fun scheduleReadingTime() {
+        val title = readingBooks.firstOrNull()?.title
+        scope.launch {
+            val headline = withContext(Dispatchers.IO) { runCatching { MorningContent.todayHeadline(context) }.getOrNull() }
+            statusToast = if (ReadingAppointment.open(context, title, headline)) {
+                "Pick a calendar and save: 20 minutes from ${ReadingAppointment.timeLabel()}."
+            } else {
+                "No calendar app on this phone could take the reading slot."
+            }
+        }
+    }
 
     fun toggleBlindDate() {
         blindDateAll = !blindDateAll
@@ -446,6 +625,34 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
 
     val palette = remember(visualTheme, roomNight) { paletteForTheme(visualTheme, roomNight) }
 
+    // v2.7 Lock Screen Line: today's quote on the lock screen in this room's colours (drawn and set off the main thread).
+    LaunchedEffect(extras.lockScreenLine, visualTheme, roomNight, dayQuote) {
+        LockScreenLine.configure(context, extras.lockScreenLine, visualTheme, roomNight)
+        if (!extras.lockScreenLine) return@LaunchedEffect
+        delay(900L)
+        val result = LockScreenLine.refresh(context, dayQuote, visualTheme, roomNight)
+        if (result == false && !extras.lockScreenNoticeShown) {
+            extras = extras.copy(lockScreenNoticeShown = true)
+            statusToast = "Sorry, this phone doesn't let apps change the lock screen, so Lock Screen Line can't appear here."
+        }
+    }
+
+    fun toggleLockScreenLine() {
+        val on = !extras.lockScreenLine
+        extras = extras.copy(lockScreenLine = on)
+        if (on) {
+            statusToast = "Lock Screen Line is on: today's quote goes on your lock screen, in this room's colours, once a day."
+        } else {
+            statusToast = "Lock Screen Line is off. Your lock screen goes back to your home-screen wallpaper."
+            scope.launch { LockScreenLine.turnOff(context) }
+        }
+    }
+
+    fun addQuickReadTile() {
+        val asked = ScrollSwapTile.requestAdd(context) { message -> statusToast = message }
+        if (!asked) statusToast = ScrollSwapTile.manualHint()
+    }
+
     LaunchedEffect(phase, visualTheme, selectedStyles, books, baselineDna, tasteOverrides, extras) {
         CompleteProfileVault.saveToDevice(
             context,
@@ -528,7 +735,8 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                         baselineDna = baselineDna,
                         tasteOverrides = tasteOverrides,
                         extras = extras
-                    )
+                    ),
+                    morningContent = runCatching { MorningContent.exportJson(context) }.getOrNull()
                 )
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
                 statusToast = "Saved complete Reading Profile & DNA backup!"
@@ -556,6 +764,8 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                 // Older backups have no extras: keep this device's bookplates, friends and settings.
                 val mergedExtras = restored.extras?.mergedOnto(extras) ?: extras
                 extras = mergedExtras
+                // v2.7: the Morning Edition's serial place, story and pharmacy history and text size.
+                CompleteProfileVault.morningContentOf(raw)?.let { m -> runCatching { MorningContent.importJson(context, m) } }
                 CompleteProfileVault.saveToDevice(context, restored.copy(extras = mergedExtras))
                 statusToast = "Restored backup: ${restored.books.count { it.vibe != ShelfVibe.UNRATED }} rated books loaded."
             }.onFailure { err ->
@@ -603,7 +813,8 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
     CompositionLocalProvider(
         LocalSwipeLanding provides swipeLanding,
         LocalRoomEffects provides roomEffects,
-        LocalTilt provides tiltOrNull
+        LocalTilt provides tiltOrNull,
+        LocalReadingWpm provides ReadingSpeed.wpm(extras)
     ) {
     MaterialTheme(colorScheme = colorScheme) {
         Box(
@@ -772,6 +983,20 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                             "Festival and season decorations are off."
                                         }
                                     },
+                                    onMorningEdition = { morningOpen = true },
+                                    morningOnOpen = extras.morningEditionOnOpen,
+                                    onToggleMorningOnOpen = {
+                                        extras = extras.copy(morningEditionOnOpen = !extras.morningEditionOnOpen)
+                                        statusToast = if (extras.morningEditionOnOpen) {
+                                            "The Morning Edition will greet you on your first visit each day."
+                                        } else {
+                                            "PageSwipe will open straight to your library. The Morning Edition stays in this menu."
+                                        }
+                                    },
+                                    onFocusSession = { focusOpen = true },
+                                    lockLineOn = extras.lockScreenLine,
+                                    onToggleLockLine = { toggleLockScreenLine() },
+                                    onAddQuickTile = { addQuickReadTile() },
                                     calmMotionOn = extras.calmMotion,
                                     systemCalm = systemAnimOff,
                                     onToggleCalmMotion = {
@@ -815,7 +1040,7 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                         tasteProfile = tasteProfile,
                                         baselineDna = baselineDna,
                                         pageCurl = pageCurl,
-                                        quote = if (!isUnfolded && !quoteHiddenForSession && !moodCheckInVisible) quoteOfTheOpen else null,
+                                        quote = if (!isUnfolded && !quoteHiddenForSession && !moodCheckInVisible) dayQuote else null,
                                         onOpenQuote = { quoteCardOpen = true },
                                         onHideQuote = { quoteHiddenForSession = true },
                                         continueBook = readingBooks.firstOrNull(),
@@ -863,7 +1088,8 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                             // Skipped books become visible again, but their skipCount (the learning) is kept.
                                             books = books.map { if (it.isDismissed) it.copy(isDismissed = false) else it }
                                             discoveryCycle += 1
-                                        }
+                                        },
+                                        onOpenMorning = { morningOpen = true }
                                     )
 
                                     1 -> ReadingDnaAndPersonalityTab(
@@ -1098,7 +1324,7 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                 forYouCount = recommendations.size,
                                 shelfCount = wantList.size,
                                 visualTheme = visualTheme,
-                                quote = quoteOfTheOpen,
+                                quote = if (quoteInMasthead) null else dayQuote,
                                 onOpenQuote = { quoteCardOpen = true }
                             )
                         }
@@ -1175,7 +1401,8 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
         val revealId = plateReveal.lastOrNull()
         val revealDef = revealId?.let { Bookplates.byId(it) }
         if (revealDef != null && !yearOpen && !platesOpen && !tasteMatchOpen && !reminderOpen &&
-            alreadyReadDialogBook == null && finishedWantBookPrompt == null && !quoteCardOpen
+            alreadyReadDialogBook == null && finishedWantBookPrompt == null && !quoteCardOpen &&
+            !morningOpen && !focusOpen && !quickReadOpen
         ) {
             BookplateRevealDialog(
                 palette = palette,
@@ -1249,11 +1476,54 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
             )
         }
 
-        if (quoteCardOpen && quoteOfTheOpen != null) {
+        val cardQuote = dayQuote
+        if (quoteCardOpen && cardQuote != null) {
             QuoteCardDialog(
-                quote = quoteOfTheOpen,
+                quote = cardQuote,
                 palette = palette,
                 onDismiss = { quoteCardOpen = false }
+            )
+        }
+
+        // v2.7 Morning Edition: the day's front page, over the room.
+        if (morningOpen) {
+            MorningEditionDialog(
+                palette = palette,
+                calmMotion = calmMotion,
+                quote = dayQuote,
+                speedLine = ReadingSpeed.speedLine(extras),
+                onReadingLogged = { words, millis -> learnReadingSpeed(words, millis) },
+                onSaveForLater = { title, author -> saveForLater(title, author) },
+                onStartFocus = {
+                    morningOpen = false
+                    focusOpen = true
+                },
+                onSchedule = { scheduleReadingTime() },
+                onDismiss = { morningOpen = false }
+            )
+        }
+
+        if (focusOpen) {
+            FocusSessionDialog(
+                palette = palette,
+                calmMotion = calmMotion,
+                bookTitle = readingBooks.firstOrNull()?.title,
+                dndAsked = extras.dndAccessAsked,
+                onDndAsked = { if (!extras.dndAccessAsked) extras = extras.copy(dndAccessAsked = true) },
+                onSave = { minutes, pages ->
+                    focusOpen = false
+                    logFocusSession(minutes, pages)
+                },
+                onDismiss = { focusOpen = false }
+            )
+        }
+
+        // v2.7 Scroll Swap: the Quick Settings tile's three-minute passage.
+        if (quickReadOpen) {
+            QuickReadDialog(
+                palette = palette,
+                onReadingLogged = { words, millis -> learnReadingSpeed(words, millis) },
+                onDismiss = { quickReadOpen = false }
             )
         }
     }
@@ -1409,7 +1679,15 @@ class ReadingRoomMenu(
     val onToggleFestivals: () -> Unit = {},
     val calmMotionOn: Boolean = false,
     val systemCalm: Boolean = false,
-    val onToggleCalmMotion: () -> Unit = {}
+    val onToggleCalmMotion: () -> Unit = {},
+    // v2.7 Morning Edition
+    val onMorningEdition: (() -> Unit)? = null,
+    val morningOnOpen: Boolean = true,
+    val onToggleMorningOnOpen: () -> Unit = {},
+    val onFocusSession: () -> Unit = {},
+    val lockLineOn: Boolean = false,
+    val onToggleLockLine: () -> Unit = {},
+    val onAddQuickTile: () -> Unit = {}
 )
 
 @Composable
@@ -1519,6 +1797,87 @@ private fun TopBarActions(
                     color = palette.hairline(0.25f),
                     modifier = Modifier.padding(vertical = 4.dp)
                 )
+
+                val openMorning = roomMenu?.onMorningEdition
+                if (roomMenu != null && openMorning != null) {
+                    // v2.7: the daily habit, in one place.
+                    SectionLabel(
+                        "Morning Edition",
+                        palette,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Morning Edition", fontSize = 14.sp, color = palette.primaryText, fontWeight = FontWeight.SemiBold) },
+                        onClick = {
+                            menuOpen = false
+                            openMorning()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.LocalCafe, contentDescription = null, tint = palette.accentGold) },
+                        trailingIcon = { Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.accentGold) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Open with the Morning Edition", fontSize = 14.sp, color = palette.primaryText) },
+                        onClick = {
+                            menuOpen = false
+                            roomMenu.onToggleMorningOnOpen()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.WbSunny, contentDescription = null, tint = palette.accentGold) },
+                        trailingIcon = {
+                            if (roomMenu.morningOnOpen) Icon(Icons.Rounded.Check, contentDescription = "On", tint = palette.accentGold)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Focus session", fontSize = 14.sp, color = palette.primaryText) },
+                        onClick = {
+                            menuOpen = false
+                            roomMenu.onFocusSession()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.LocalLibrary, contentDescription = null, tint = palette.accentGold) }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("Lock Screen Line", fontSize = 14.sp, color = palette.primaryText)
+                                Text(
+                                    "Today's quote on your lock screen, in your room's colours",
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    color = palette.secondaryText
+                                )
+                            }
+                        },
+                        onClick = {
+                            menuOpen = false
+                            roomMenu.onToggleLockLine()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = palette.accentGold) },
+                        trailingIcon = {
+                            if (roomMenu.lockLineOn) Icon(Icons.Rounded.Check, contentDescription = "On", tint = palette.accentGold)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("Add '3 min read' to quick settings", fontSize = 14.sp, color = palette.primaryText)
+                                Text(
+                                    "One tap from the top of your phone to a short passage",
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    color = palette.secondaryText
+                                )
+                            }
+                        },
+                        onClick = {
+                            menuOpen = false
+                            roomMenu.onAddQuickTile()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.accentGold) }
+                    )
+                    HorizontalDivider(
+                        color = palette.hairline(0.25f),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
 
                 if (roomMenu != null) {
                     SectionLabel(
@@ -2156,7 +2515,8 @@ fun ForYouRecommendationsTab(
     onNotInterested: (BookVolume) -> Unit,
     onAlreadyRead: (BookVolume) -> Unit,
     onResetDismissed: () -> Unit,
-    calmMotion: Boolean = false
+    calmMotion: Boolean = false,
+    onOpenMorning: (() -> Unit)? = null
 ) {
     val top = recommendations.firstOrNull()
     val next = recommendations.getOrNull(1)
@@ -2192,6 +2552,10 @@ fun ForYouRecommendationsTab(
     }
 
     val header: @Composable ColumnScope.() -> Unit = {
+        // v2.7: a slim way back into today's Morning Edition.
+        if (onOpenMorning != null) {
+            MorningEditionEntryCard(palette = palette, onOpen = onOpenMorning)
+        }
         if (quote != null || continueBook != null) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (quote != null) {
@@ -2202,8 +2566,7 @@ fun ForYouRecommendationsTab(
                 }
             }
         }
-        // v2.5: Blind Date gets its own gift-wrapped card (the small chip used to hide beside Filters).
-        BlindDateRibbonCard(palette = palette, on = blindDateAll, onToggle = onToggleBlindDate)
+        // v2.6.1: Blind Date is a masquerade-mask toggle in the Filters row (the big card took too much room).
         DiscoveryFilterPanel(
             palette = palette,
             selectedStyles = selectedStyles,
@@ -2216,7 +2579,7 @@ fun ForYouRecommendationsTab(
             expanded = filtersOpen,
             onToggleExpanded = { filtersOpen = !filtersOpen },
             blindDateAll = blindDateAll,
-            onToggleBlindDate = null,
+            onToggleBlindDate = onToggleBlindDate,
             heartfeltBoost = heartfeltBoost,
             onClearHeartfeltBoost = onClearHeartfeltBoost
         )
@@ -2371,12 +2734,7 @@ private fun DiscoveryFilterPanel(
                 onClick = onToggleExpanded
             )
             if (onToggleBlindDate != null) {
-                PillChip(
-                    label = if (blindDateAll) "🎁 Blind Date · on" else "🎁 Blind Date",
-                    palette = palette,
-                    selected = blindDateAll,
-                    onClick = onToggleBlindDate
-                )
+                BlindDateMaskButton(palette = palette, on = blindDateAll, onToggle = onToggleBlindDate)
             }
             if (heartfeltBoost) {
                 PillChip(label = "💔 Heartfelt first  ✕", palette = palette, selected = true, onClick = onClearHeartfeltBoost)
@@ -3037,12 +3395,14 @@ fun SwipeableBookHero(
 
                 WrapRow {
                     PillChip(label = book.style.label, palette = palette)
-                    PillChip(label = "${book.pages} pages", palette = palette)
+                    if (book.pages > 0) PillChip(label = "${book.pages} pages", palette = palette)
                     PillChip(label = pacingText, palette = palette)
                     if (isNextInSeries) {
                         PillChip(label = "Next in series", palette = palette, selected = true)
                     }
                 }
+                // v2.7 Your Time on Cards: this reader's own estimate.
+                TimeForYouLine(book = book, palette = palette)
 
                 if (pitch.isNotBlank()) {
                     Row(

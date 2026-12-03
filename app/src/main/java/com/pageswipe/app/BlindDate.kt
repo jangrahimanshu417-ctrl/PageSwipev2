@@ -55,6 +55,12 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 
 // ---------------------------------------------------------------------------
 // Blind Date with a Book: cards wrapped in kraft paper that tear open.
@@ -500,6 +506,62 @@ fun BlindDateRibbonCard(palette: ThemePalette, on: Boolean, onToggle: () -> Unit
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.sp,
                 color = if (on) palette.onAccent else palette.primaryText
+            )
+        }
+    }
+}
+
+/**
+ * v2.6.1: Blind Date as a compact masquerade-mask toggle that sits in the Filters row.
+ * Off: the mask rests quietly. On: a thin gold ring, a small gold dot and a gentle tilt. No glow or shimmer.
+ */
+@Composable
+fun BlindDateMaskButton(palette: ThemePalette, on: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(50)
+    val wiggle = remember { Animatable(0f) }
+    LaunchedEffect(on) {
+        if (on) {
+            wiggle.snapTo(0f)
+            wiggle.animateTo(1f, tween(durationMillis = 650, easing = FastOutSlowInEasing))
+        }
+    }
+    val gold = palette.accentGold
+    val fill = if (on) lerp(palette.cardSurface, gold, if (palette.isDarkTheme) 0.22f else 0.16f) else palette.elevatedSurface
+    Box(
+        modifier = modifier
+            .height(32.dp)
+            .width(54.dp)
+            .clip(shape)
+            .background(fill)
+            .border(if (on) 1.5.dp else 1.dp, if (on) gold else palette.hairline(0.45f), shape)
+            .clickable(
+                role = Role.Switch,
+                onClickLabel = if (on) "Turn Blind Date off" else "Turn Blind Date on",
+                onClick = onToggle
+            )
+            .semantics { contentDescription = if (on) "Blind Date is on" else "Blind Date is off" },
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.blind_date_mask),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            alpha = if (on) 1f else 0.82f,
+            modifier = Modifier
+                .size(width = 44.dp, height = 28.dp)
+                .graphicsLayer {
+                    val t = wiggle.value
+                    rotationZ = if (t in 0.001f..0.999f) sin(t * 3f * PI.toFloat()) * 6f * (1f - t) else 0f
+                }
+        )
+        if (on) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 4.dp, end = 6.dp)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(gold)
             )
         }
     }

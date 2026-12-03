@@ -2274,6 +2274,8 @@ private fun LibraryBookDetail(
             }
 
             LibraryFactLedger(book = book, palette = palette)
+            // v2.7 Your Time on Cards: this reader's own estimate (hidden when the page count is unknown).
+            TimeForYouLine(book = book, palette = palette)
 
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 SectionLabel("Mood & feel", palette)

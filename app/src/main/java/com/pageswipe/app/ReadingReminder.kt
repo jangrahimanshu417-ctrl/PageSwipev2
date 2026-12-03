@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +57,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -62,6 +66,8 @@ import java.util.Locale
 
 // ---------------------------------------------------------------------------
 // Gentle daily reading reminder: one notification a day at the reader's chosen time.
+// v2.7: it is still PageSwipe's only notification; it now carries today's Morning
+// Edition headline when there is one, and tapping it opens the Morning Edition.
 // Inexact repeating alarm (no exact-alarm permission), a channel created at app start,
 // rescheduled after reboot. Settings live in the vault/backup; a small mirror in
 // SharedPreferences lets the receivers work without loading the whole library.
@@ -188,6 +194,13 @@ object ReadingReminder {
     fun previewFor(book: BookVolume?, variant: Int = LocalDate.now().dayOfYear): String =
         message(book?.title, book?.currentPage ?: 0, book?.pages ?: 0, variant)
 
+    /** v2.7: "Today's edition: …" from the Morning Edition, or null when it has nothing for today. */
+    fun morningLine(context: Context): String? =
+        runCatching { MorningContent.todayHeadline(context) }.getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { "Today's edition: $it" }
+
     fun post(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_ENABLED, false)) return
@@ -195,7 +208,7 @@ object ReadingReminder {
         if (prefs.getLong(KEY_LAST_DAY, -1L) == today) return
         if (!hasPermission(context)) return
         ensureChannel(context)
-        val text = message(
+        val text = morningLine(context) ?: message(
             prefs.getString(KEY_TITLE, null),
             prefs.getInt(KEY_PAGE, 0),
             prefs.getInt(KEY_PAGES, 0),
@@ -203,6 +216,7 @@ object ReadingReminder {
         )
         val open = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_OPEN_MORNING, true)
         }
         val contentIntent = PendingIntent.getActivity(
             context,
@@ -249,6 +263,8 @@ class ReadingReminderBootReceiver : BroadcastReceiver() {
         val action = intent.action ?: return
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             ReadingReminder.rescheduleFromPrefs(context)
+            // v2.7: Lock Screen Line's quiet daily alarm (only when the reader turned it on).
+            LockScreenLine.rescheduleFromPrefs(context)
         }
     }
 }
@@ -266,7 +282,11 @@ fun ReadingReminderDialog(
 ) {
     var on by remember { mutableStateOf(enabled) }
     val timeState = rememberTimePickerState(initialHour = hour, initialMinute = minute, is24Hour = false)
-    val preview = remember(readingBook) { ReadingReminder.previewFor(readingBook) }
+    val context = LocalContext.current
+    var preview by remember(readingBook) { mutableStateOf(ReadingReminder.previewFor(readingBook)) }
+    LaunchedEffect(readingBook) {
+        withContext(Dispatchers.IO) { ReadingReminder.morningLine(context) }?.let { preview = it }
+    }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(

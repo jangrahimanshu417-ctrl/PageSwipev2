@@ -6,7 +6,8 @@ import org.json.JSONObject
 // ---------------------------------------------------------------------------
 // v2.5 reader extras: earned bookplates, saved friends' taste codes, the daily
 // reminder, time-of-day lighting. v2.6 adds room lighting, festival decorations,
-// calm motion and the one-time Corridor hint. Stored inside the complete profile vault and
+// calm motion and the one-time Corridor hint. v2.7 adds the Morning Edition, the learned reading
+// speed, Lock Screen Line, Focus Session minutes and the one-time Do Not Disturb ask. Stored inside the complete profile vault and
 // the backup file; only non-default values are written so old data keeps loading.
 // ---------------------------------------------------------------------------
 
@@ -34,7 +35,21 @@ data class ReaderExtras(
     /** v2.6: static light, no particles, sway or foil motion. */
     val calmMotion: Boolean = false,
     /** v2.6: the one-time "New rooms are open" banner has been seen or dismissed. */
-    val corridorHintSeen: Boolean = false
+    val corridorHintSeen: Boolean = false,
+    /** v2.7: show the Morning Edition on the first open of each local day. */
+    val morningEditionOnOpen: Boolean = true,
+    /** v2.7: learned reading speed in words a minute; 0 = not learned yet (see [ReadingSpeed]). */
+    val readingWpm: Int = 0,
+    /** v2.7: how many reading sessions have shaped [readingWpm]. */
+    val readingSpeedSamples: Int = 0,
+    /** v2.7: today's quote as the lock-screen wallpaper (off by default). */
+    val lockScreenLine: Boolean = false,
+    /** v2.7: the "this phone doesn't allow it" note for Lock Screen Line has been shown. */
+    val lockScreenNoticeShown: Boolean = false,
+    /** v2.7: Focus Session has asked once for Do Not Disturb access. */
+    val dndAccessAsked: Boolean = false,
+    /** v2.7: Focus Session minutes with no book on the desk, by LocalDate.toEpochDay(). */
+    val focusLog: Map<Long, Int> = emptyMap()
 ) {
     fun withPlates(ids: Collection<String>, at: Long): ReaderExtras {
         val fresh = ids.filter { it !in bookplates }
@@ -61,12 +76,37 @@ data class ReaderExtras(
             bookplates = plates,
             friends = mergedFriends,
             blindDatesUnwrapped = maxOf(blindDatesUnwrapped, current.blindDatesUnwrapped),
-            corridorHintSeen = corridorHintSeen || current.corridorHintSeen
+            corridorHintSeen = corridorHintSeen || current.corridorHintSeen,
+            lockScreenNoticeShown = lockScreenNoticeShown || current.lockScreenNoticeShown,
+            dndAccessAsked = dndAccessAsked || current.dndAccessAsked,
+            focusLog = mergedFocusLog(focusLog, current.focusLog)
         )
+    }
+
+    /** Adds Focus Session minutes (no book on the desk) to today's entry; keeps the newest [MAX_FOCUS_DAYS] days. */
+    fun withFocusMinutes(day: Long, minutes: Int): ReaderExtras {
+        if (minutes <= 0) return this
+        val next = LinkedHashMap<Long, Int>(focusLog)
+        next[day] = ((next[day] ?: 0) + minutes).coerceAtMost(24 * 60)
+        val trimmed = if (next.size > MAX_FOCUS_DAYS) {
+            next.entries.sortedByDescending { it.key }.take(MAX_FOCUS_DAYS).associate { it.key to it.value }
+        } else {
+            next
+        }
+        return copy(focusLog = trimmed)
     }
 
     companion object {
         const val MAX_FRIENDS = 8
+        const val MAX_FOCUS_DAYS = 400
+
+        fun mergedFocusLog(a: Map<Long, Int>, b: Map<Long, Int>): Map<Long, Int> {
+            if (a.isEmpty()) return b
+            if (b.isEmpty()) return a
+            val out = LinkedHashMap<Long, Int>(b)
+            a.forEach { (day, min) -> out[day] = maxOf(min, out[day] ?: 0) }
+            return out
+        }
     }
 }
 
@@ -101,6 +141,17 @@ object ReaderExtrasJson {
         if (!e.festivalDecorations) o.put("festivalDecorations", false)
         if (e.calmMotion) o.put("calmMotion", true)
         if (e.corridorHintSeen) o.put("corridorHintSeen", true)
+        if (!e.morningEditionOnOpen) o.put("morningEditionOnOpen", false)
+        if (e.readingWpm > 0) o.put("readingWpm", e.readingWpm)
+        if (e.readingSpeedSamples > 0) o.put("readingSpeedSamples", e.readingSpeedSamples)
+        if (e.lockScreenLine) o.put("lockScreenLine", true)
+        if (e.lockScreenNoticeShown) o.put("lockScreenNoticeShown", true)
+        if (e.dndAccessAsked) o.put("dndAccessAsked", true)
+        if (e.focusLog.isNotEmpty()) {
+            val focus = JSONObject()
+            e.focusLog.forEach { (day, min) -> focus.put(day.toString(), min) }
+            o.put("focusLog", focus)
+        }
         return o
     }
 
@@ -130,6 +181,16 @@ object ReaderExtrasJson {
                     )
                 }
             }
+            val focus = LinkedHashMap<Long, Int>()
+            o.optJSONObject("focusLog")?.let { f ->
+                val keys = f.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val day = k.toLongOrNull() ?: continue
+                    val min = f.optInt(k, 0)
+                    if (day >= 0L && min > 0) focus[day] = min.coerceAtMost(24 * 60)
+                }
+            }
             ReaderExtras(
                 bookplates = plates,
                 friends = friends.distinctBy { it.code }.take(ReaderExtras.MAX_FRIENDS),
@@ -141,7 +202,14 @@ object ReaderExtrasJson {
                 roomLighting = RoomLighting.fromName(o.optString("roomLighting", "AUTO")).name,
                 festivalDecorations = o.optBoolean("festivalDecorations", true),
                 calmMotion = o.optBoolean("calmMotion", false),
-                corridorHintSeen = o.optBoolean("corridorHintSeen", false)
+                corridorHintSeen = o.optBoolean("corridorHintSeen", false),
+                morningEditionOnOpen = o.optBoolean("morningEditionOnOpen", true),
+                readingWpm = o.optInt("readingWpm", 0).let { if (it in ReadingSpeed.MIN_WPM..ReadingSpeed.MAX_WPM) it else 0 },
+                readingSpeedSamples = o.optInt("readingSpeedSamples", 0).coerceIn(0, 100000),
+                lockScreenLine = o.optBoolean("lockScreenLine", false),
+                lockScreenNoticeShown = o.optBoolean("lockScreenNoticeShown", false),
+                dndAccessAsked = o.optBoolean("dndAccessAsked", false),
+                focusLog = focus
             )
         }.getOrDefault(ReaderExtras())
     }

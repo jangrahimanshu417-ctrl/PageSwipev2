@@ -1,0 +1,135 @@
+package com.pageswipe.app
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+
+/**
+ * v2.7 "Morning Edition" library content: Daily Serial, Short Story a Day, Book Pharmacy and Quick Read.
+ * Everything persists in its own SharedPreferences file ("pageswipe_morning"); [exportJson]/[importJson]
+ * carry all of it in the profile backup.
+ */
+object MorningContent {
+    internal const val PREFS = "pageswipe_morning"
+    private const val EXPORT_VERSION = 1
+
+    /** One short line for the single daily notification. Never throws; may return null. */
+    fun todayHeadline(context: Context): String? {
+        return try {
+            serialHeadline(context) ?: storyHeadline(context)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun serialHeadline(context: Context): String? {
+        val prefs = morningPrefs(context)
+        val bookId = prefs.getInt(SerialKeys.BOOK, 0)
+        if (bookId <= 0) return null
+        val book = SerialShelf.byId(bookId) ?: return null
+        if (!SerialStore.isDownloaded(context, bookId)) return null
+        val total = SerialStore.cachedPartCount(context, bookId)
+        val progress = SerialProgress.load(prefs, bookId).effective(morningToday())
+        if (total > 0 && progress.part >= total) return null
+        if (progress.done) return null
+        return "Part ${progress.part + 1} of ${book.title} is waiting."
+    }
+
+    private fun storyHeadline(context: Context): String? {
+        val stories = StoryLibrary.loadIndex(context)
+        if (stories.isEmpty()) return null
+        val story = StoryLibrary.peekToday(context, stories) ?: return null
+        return "Today's story: ${story.title} by ${story.author}"
+    }
+
+    /** Everything Morning content persists (serial choice, part index, last-read day, story history, pharmacy history, text size). */
+    fun exportJson(context: Context): JSONObject {
+        val out = JSONObject()
+        try {
+            out.put("version", EXPORT_VERSION)
+            val values = JSONObject()
+            for ((key, value) in morningPrefs(context).all) {
+                val entry = JSONObject()
+                when (value) {
+                    is Boolean -> entry.put("t", "b").put("v", value)
+                    is Int -> entry.put("t", "i").put("v", value)
+                    is Long -> entry.put("t", "l").put("v", value)
+                    is Float -> entry.put("t", "f").put("v", value.toDouble())
+                    is String -> entry.put("t", "s").put("v", value)
+                    is Set<*> -> {
+                        val arr = JSONArray()
+                        for (item in value) if (item is String) arr.put(item)
+                        entry.put("t", "ss").put("v", arr)
+                    }
+                    else -> continue
+                }
+                values.put(key, entry)
+            }
+            out.put("prefs", values)
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    fun importJson(context: Context, json: JSONObject) {
+        try {
+            val values = json.optJSONObject("prefs") ?: return
+            val editor = morningPrefs(context).edit()
+            editor.clear()
+            val keys = values.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val entry = values.optJSONObject(key) ?: continue
+                when (entry.optString("t")) {
+                    "b" -> editor.putBoolean(key, entry.optBoolean("v"))
+                    "i" -> editor.putInt(key, entry.optInt("v"))
+                    "l" -> editor.putLong(key, entry.optLong("v"))
+                    "f" -> editor.putFloat(key, entry.optDouble("v", 0.0).toFloat())
+                    "s" -> editor.putString(key, entry.optString("v"))
+                    "ss" -> {
+                        val arr = entry.optJSONArray("v") ?: JSONArray()
+                        val set = HashSet<String>()
+                        for (i in 0 until arr.length()) set.add(arr.optString(i))
+                        editor.putStringSet(key, set)
+                    }
+                }
+            }
+            editor.apply()
+        } catch (_: Exception) {
+        }
+    }
+}
+
+internal fun morningPrefs(context: Context): SharedPreferences =
+    context.applicationContext.getSharedPreferences(MorningContent.PREFS, Context.MODE_PRIVATE)
+
+/** Local calendar day number; a new day starts at local midnight. */
+internal fun morningToday(): Long = LocalDate.now().toEpochDay()
+
+/** Reading speed used for all "about N min" labels. */
+internal const val MORNING_WPM = 250
+
+internal fun morningMinutes(words: Int): Int = ((words + MORNING_WPM / 2) / MORNING_WPM).coerceAtLeast(1)
+
+internal fun morningWordCount(text: String): Int {
+    var count = 0
+    var inWord = false
+    for (ch in text) {
+        if (ch.isWhitespace()) {
+            inWord = false
+        } else if (!inWord) {
+            inWord = true
+            count++
+        }
+    }
+    return count
+}
+
+/** Reads a small text asset off the main thread (callers use Dispatchers.IO). */
+internal fun morningReadAsset(context: Context, path: String): String? = try {
+    context.assets.open(path).bufferedReader().use { it.readText() }
+} catch (_: Exception) {
+    null
+}

@@ -107,6 +107,18 @@ This APK is debug-signed for personal testing, not a Play Store release. GitHub 
 - Backups include the new settings: room lighting, festival decorations, calm motion and the Corridor hint.
 - The swipe card does a real page curl in every painted room, and a swiped book lands on the Bookshelf.
 
+## New in v2.7 — The Morning Edition
+
+- **The Morning Edition:** the first time you open PageSwipe each day, a calm front page appears: the masthead with today's date and the day's quote (it still never repeats), **Today's serial** (a five-minute instalment of a public-domain classic), **Today's story** (a complete public-domain short story), the **Book Pharmacy**, **Start a focus session**, **Schedule 20 minutes** and your reading speed. **Open my library** or Back closes it. You can open it again from the menu or from the slim card at the top of For You. To turn the daily greeting off, untick menu → **Open with the Morning Edition** (it's on by default).
+- **Focus Session** (menu, or the Morning Edition): a quiet full-screen timer for 15, 25 or 45 minutes, or open-ended. It keeps the screen on. If you want Do Not Disturb, PageSwipe asks once for Android's Do Not Disturb access. Your usual setting always returns when the session ends. At the end, the minutes go into the Reading Desk log for the book you're reading, and you can note the pages you read. With no book on the desk, the minutes still count as a reading day.
+- **Read page one:** when Google Books has a free preview of a book, a quiet **Read page one** link appears under the Play Books and Amazon buttons. Only books found through Google Books search can show it.
+- **Your time on cards:** a book with a known page count shows an estimate like "≈ 7 h 40 m for you · 16 evenings of 30 min". The estimate starts from an average speed of 238 words a minute. It then learns your speed from Morning Edition reading and from focus sessions where you noted pages.
+- **Lock Screen Line** (menu, off by default): puts the day's quote on your lock screen, drawn in your room's colours. It updates on your first open of the day and from a quiet daily alarm that sends no notification. Some phones don't let apps change the lock screen; if yours doesn't, PageSwipe tells you once. Turning it off makes the lock screen match your home-screen wallpaper again.
+- **3 min read tile:** menu → **Add '3 min read' to quick settings**. On Android 13 and later, the phone asks you to confirm; on older phones, you add it in the quick settings editor. Tap the tile to open a three-minute passage.
+- **Reading appointment:** **Schedule 20 minutes** opens your calendar app with a 20-minute "Reading time · PageSwipe" slot at the next half hour. PageSwipe doesn't need calendar permission.
+- **One notification a day:** the daily reminder (off by default) is still PageSwipe's only notification. It now carries today's edition headline, and tapping it opens the Morning Edition.
+- Backups now include the Morning Edition settings, your learned reading speed, Lock Screen Line, focus minutes and the Morning Edition's own progress (serial place and story and pharmacy history).
+
 ## Local backup / restore
 
 Open the top-right menu and choose **Save backup** (also on the Reading DNA tab as **Save Local Backup**) to save a JSON file to a folder on your device. Choose **Restore backup** to load a saved file. The backup includes your books, reactions and ratings (including how often you skipped each book), what you are reading (page, reading log and highlights), finish dates, bookplates, saved friends' taste codes, reminder and lighting settings, selected genres, theme, Reading DNA baseline and any turn-offs you unmuted. Live DNA is recalculated on restore.
