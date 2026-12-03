@@ -57,6 +57,8 @@ import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.HourglassBottom
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FlipToBack
 import androidx.compose.material.icons.rounded.PushPin
@@ -81,7 +83,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -90,10 +91,12 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -111,12 +114,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -124,6 +125,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -414,7 +418,33 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
         activeTab = 0
     }
 
-    val palette = remember(visualTheme) { paletteForTheme(visualTheme) }
+    // v2.6 painted rooms: day / night lighting, calm motion, festivals, the Corridor and the living room clock.
+    var corridorOpen by rememberSaveable { mutableStateOf(false) }
+    val systemAnimOff = rememberSystemAnimationsOff()
+    val calmMotion = extras.calmMotion || systemAnimOff
+    val roomLighting = RoomLighting.fromName(extras.roomLighting)
+    val clockNight = rememberClockNight()
+    val roomNight = visualTheme.isRoomTheme && roomLighting.isNight(clockNight)
+    val lightWash = rememberLightWashState()
+    val seasonDecor = rememberSeasonDecor(extras.festivalDecorations)
+    val tilt = rememberTiltState(enabled = !calmMotion)
+    val roomCovered = corridorOpen || yearOpen || platesOpen || tasteMatchOpen
+    val lifeClock = rememberLifeClock(
+        running = !calmMotion && !roomCovered && (visualTheme.isRoomTheme || seasonDecor?.animated == true)
+    )
+    val roomEffects = remember(visualTheme, roomNight, calmMotion) { RoomEffects(visualTheme, roomNight, calmMotion) }
+
+    /** The brass lamp's chain: a wash of light spreads from the lamp and the room turns day ↔ night under it. */
+    fun pullLampChain(origin: Offset) {
+        val toNight = !roomNight
+        scope.launch {
+            lightWash.play(origin, toNight, calmMotion) {
+                extras = extras.copy(roomLighting = if (toNight) RoomLighting.NIGHT.name else RoomLighting.DAY.name)
+            }
+        }
+    }
+
+    val palette = remember(visualTheme, roomNight) { paletteForTheme(visualTheme, roomNight) }
 
     LaunchedEffect(phase, visualTheme, selectedStyles, books, baselineDna, tasteOverrides, extras) {
         CompleteProfileVault.saveToDevice(
@@ -556,10 +586,25 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
     }
 
     val colorScheme = remember(palette) { colorSchemeFor(palette) }
-    val containerBrush = remember(palette) {
-        Brush.verticalGradient(listOf(palette.pageSurface, lerp(palette.pageSurface, palette.pageSecondary, 0.45f)))
+    val containerBrush = remember(palette, visualTheme) {
+        if (visualTheme.isRoomTheme) {
+            // Translucent over the living painted room; cards keep their own opaque surfaces.
+            livingContainerBrush(palette)
+        } else {
+            Brush.verticalGradient(listOf(palette.pageSurface, lerp(palette.pageSurface, palette.pageSecondary, 0.45f)))
+        }
     }
 
+    val tiltOrNull: TiltState? = if (calmMotion) null else tilt
+
+    // v2.6 swipes that land somewhere: one overlay at the root, shared with the swipe card and the bottom bar.
+    val swipeLanding = remember { SwipeLandingState() }
+
+    CompositionLocalProvider(
+        LocalSwipeLanding provides swipeLanding,
+        LocalRoomEffects provides roomEffects,
+        LocalTilt provides tiltOrNull
+    ) {
     MaterialTheme(colorScheme = colorScheme) {
         Box(
             modifier = Modifier
@@ -569,6 +614,14 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
             if (visualTheme == AppVisualTheme.AMOLED_STARS) {
                 StarFieldOverlay()
             }
+            // v2.6: the painted room, breathing, with its own moving life (RoomLife.kt).
+            LivingRoom(
+                theme = visualTheme,
+                night = roomNight,
+                palette = palette,
+                calmMotion = calmMotion,
+                clock = lifeClock
+            )
 
             val frameShape = RoundedCornerShape(if (isUnfolded) 26.dp else 22.dp)
             Box(
@@ -581,13 +634,12 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                     .background(containerBrush)
                     .border(1.dp, palette.hairline(0.38f), frameShape)
             ) {
-                if (visualTheme == AppVisualTheme.VINTAGE_STUDY) {
-                    VintageStudyAtmosphereOverlay()
-                }
                 if (visualTheme == AppVisualTheme.AMOLED_STARS) {
                     // Night sky stays visible inside the reading room, behind the content.
                     StarFieldOverlay()
                 }
+                // Festivals & seasons behind the content (powder, confetti, rain on glass, leaves, lanterns…).
+                SeasonalDecorations(decor = seasonDecor, front = false, calmMotion = calmMotion, clock = lifeClock)
 
                 when (phase) {
                     AppPhase.MAIN_STUDIO -> {
@@ -606,7 +658,7 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                         val deckRecommendations = remember(recommendations, heartfeltBoost) {
                             if (heartfeltBoost) MoodCheckIn.boostHeartfelt(recommendations) else recommendations
                         }
-                        val pageCurl = visualTheme == AppVisualTheme.VINTAGE_STUDY || visualTheme == AppVisualTheme.BOTANICAL
+                        val pageCurl = visualTheme.isRoomTheme
                         val liveDna = remember(books, baselineDna) {
                             ReadingDnaEngine.computeDna(books, baselineDna)
                         }
@@ -639,6 +691,15 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                         }
 
+                        // v2.6: the pull-chain brass lamp hangs by the menu in painted rooms.
+                        val brassLamp: @Composable () -> Unit = {
+                            PullChainLamp(
+                                night = roomNight,
+                                calmMotion = calmMotion,
+                                onPull = { origin -> pullLampChain(origin) },
+                                onPositioned = { centre -> lightWash.lampOrigin = centre }
+                            )
+                        }
                         Column(modifier = Modifier.fillMaxSize()) {
                             StudioTopBar(
                                 palette = palette,
@@ -677,8 +738,54 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                     } else {
                                         "Off"
                                     },
-                                    onReminder = { reminderOpen = true }
-                                )
+                                    onReminder = { reminderOpen = true },
+                                    onChangeRoom = {
+                                        if (!extras.corridorHintSeen) extras = extras.copy(corridorHintSeen = true)
+                                        corridorOpen = true
+                                    },
+                                    isRoom = visualTheme.isRoomTheme,
+                                    followTimeOfDay = roomLighting == RoomLighting.AUTO,
+                                    onFollowTimeOfDay = {
+                                        if (roomLighting == RoomLighting.AUTO) {
+                                            statusToast = "The room already follows the time of day: lamps on from 7 pm to 6 am."
+                                        } else {
+                                            val goingNight = RoomClock.isNightNow()
+                                            if (goingNight != roomNight) {
+                                                scope.launch {
+                                                    lightWash.play(lightWash.lampOrigin, goingNight, calmMotion) {
+                                                        extras = extras.copy(roomLighting = RoomLighting.AUTO.name)
+                                                    }
+                                                }
+                                            } else {
+                                                extras = extras.copy(roomLighting = RoomLighting.AUTO.name)
+                                            }
+                                            statusToast = "The room follows the time of day again: lamps on from 7 pm to 6 am."
+                                        }
+                                    },
+                                    festivalsOn = extras.festivalDecorations,
+                                    festivalLabel = FestivalCalendar.today()?.label,
+                                    onToggleFestivals = {
+                                        extras = extras.copy(festivalDecorations = !extras.festivalDecorations)
+                                        statusToast = if (extras.festivalDecorations) {
+                                            "Festival and season decorations are on."
+                                        } else {
+                                            "Festival and season decorations are off."
+                                        }
+                                    },
+                                    calmMotionOn = extras.calmMotion,
+                                    systemCalm = systemAnimOff,
+                                    onToggleCalmMotion = {
+                                        extras = extras.copy(calmMotion = !extras.calmMotion)
+                                        statusToast = if (extras.calmMotion) {
+                                            "Calm motion on: still light, no drifting particles or sway."
+                                        } else if (systemAnimOff) {
+                                            "Calm motion off here, but Android's animations are off, so the room stays still."
+                                        } else {
+                                            "Calm motion off: the room comes alive again."
+                                        }
+                                    }
+                                ),
+                                lamp = if (visualTheme.isRoomTheme) brassLamp else null
                             )
 
                             Box(
@@ -688,6 +795,7 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                             ) {
                                 when (activeTab) {
                                     0 -> ForYouRecommendationsTab(
+                                        calmMotion = calmMotion,
                                         palette = palette,
                                         isUnfolded = isUnfolded,
                                         selectedStyles = selectedStyles,
@@ -802,6 +910,7 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                     )
 
                                     2 -> MatchmakerTab(
+                                        calmMotion = calmMotion,
                                         palette = palette,
                                         isUnfolded = isUnfolded,
                                         pageCurl = pageCurl,
@@ -940,6 +1049,28 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                     }
                                 }
 
+                                // v2.6 one-time hint: the new rooms and where to find them.
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = !extras.corridorHintSeen && !corridorOpen,
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    enter = slideInVertically(
+                                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                                        initialOffsetY = { -it / 2 }
+                                    ) + fadeIn(tween(320)),
+                                    exit = slideOutVertically(animationSpec = tween(220), targetOffsetY = { -it / 2 }) + fadeOut(tween(200))
+                                ) {
+                                    CorridorHintBanner(
+                                        palette = palette,
+                                        onOpen = {
+                                            extras = extras.copy(corridorHintSeen = true)
+                                            corridorOpen = true
+                                        },
+                                        onDismiss = { extras = extras.copy(corridorHintSeen = true) }
+                                    )
+                                }
+
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = moodCheckInVisible,
                                     modifier = Modifier
@@ -988,12 +1119,29 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                 }
 
                 // Time-of-day lighting: drawn over the room, never takes a touch.
-                AmbientLightingOverlay(enabled = extras.ambientLighting, palette = palette)
+                AmbientLightingOverlay(enabled = extras.ambientLighting, palette = palette, roomLit = visualTheme.isRoomTheme)
+                // Festival ornaments that keep to the very edges (fairy lights, diyas, frost).
+                SeasonalDecorations(decor = seasonDecor, front = true, calmMotion = calmMotion, clock = lifeClock)
+                // Swipe landings fly above the room (covers to the Bookshelf tab, passed books drift away).
+                SwipeLandingOverlay(state = swipeLanding, palette = palette)
             }
+            // The lamp's wash of light, spreading over the whole screen while the room changes.
+            LightWashOverlay(state = lightWash)
         }
 
         if (yearOpen) {
             YearInBooksDialog(palette = palette, stats = yearStats, onDismiss = { yearOpen = false })
+        }
+
+        if (corridorOpen) {
+            CorridorDialog(
+                current = visualTheme,
+                night = roomNight,
+                palette = palette,
+                calmMotion = calmMotion,
+                onChoose = { chosen -> visualTheme = chosen },
+                onDismiss = { corridorOpen = false }
+            )
         }
 
         if (platesOpen) {
@@ -1109,6 +1257,7 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
             )
         }
     }
+    }
 }
 
 @Composable
@@ -1122,7 +1271,8 @@ fun StudioTopBar(
     onSelectTheme: (AppVisualTheme) -> Unit,
     onSaveBackup: () -> Unit,
     onLoadBackup: () -> Unit,
-    roomMenu: ReadingRoomMenu? = null
+    roomMenu: ReadingRoomMenu? = null,
+    lamp: (@Composable () -> Unit)? = null
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1182,7 +1332,8 @@ fun StudioTopBar(
                         onSelectTheme = onSelectTheme,
                         onSaveBackup = onSaveBackup,
                         onLoadBackup = onLoadBackup,
-                        roomMenu = roomMenu
+                        roomMenu = roomMenu,
+                        lamp = lamp
                     )
                 }
             } else {
@@ -1193,7 +1344,8 @@ fun StudioTopBar(
                     onSelectTheme = onSelectTheme,
                     onSaveBackup = onSaveBackup,
                     onLoadBackup = onLoadBackup,
-                    roomMenu = roomMenu
+                    roomMenu = roomMenu,
+                    lamp = lamp
                 )
             }
         }
@@ -1246,7 +1398,18 @@ class ReadingRoomMenu(
     val lightingOn: Boolean,
     val onToggleLighting: () -> Unit,
     val reminderLabel: String,
-    val onReminder: () -> Unit
+    val onReminder: () -> Unit,
+    // v2.6 rooms
+    val onChangeRoom: (() -> Unit)? = null,
+    val isRoom: Boolean = false,
+    val followTimeOfDay: Boolean = true,
+    val onFollowTimeOfDay: () -> Unit = {},
+    val festivalsOn: Boolean = true,
+    val festivalLabel: String? = null,
+    val onToggleFestivals: () -> Unit = {},
+    val calmMotionOn: Boolean = false,
+    val systemCalm: Boolean = false,
+    val onToggleCalmMotion: () -> Unit = {}
 )
 
 @Composable
@@ -1257,10 +1420,15 @@ private fun TopBarActions(
     onSelectTheme: (AppVisualTheme) -> Unit,
     onSaveBackup: () -> Unit,
     onLoadBackup: () -> Unit,
-    roomMenu: ReadingRoomMenu? = null
+    roomMenu: ReadingRoomMenu? = null,
+    lamp: (@Composable () -> Unit)? = null
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
+        if (lamp != null) {
+            lamp()
+            Spacer(Modifier.width(8.dp))
+        }
         Text("Saved $savedCount", fontSize = 12.sp, color = palette.secondaryText, maxLines = 1)
         Spacer(Modifier.width(10.dp))
         Box {
@@ -1286,12 +1454,44 @@ private fun TopBarActions(
                 onDismissRequest = { menuOpen = false },
                 modifier = Modifier.widthIn(min = 236.dp)
             ) {
+                val rm = roomMenu
+                val changeRoom = rm?.onChangeRoom
                 SectionLabel(
-                    "Theme",
+                    if (changeRoom != null) "Room" else "Theme",
                     palette,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
                 )
-                AppVisualTheme.entries.forEach { theme ->
+                if (rm != null && changeRoom != null) {
+                    // v2.6: every theme is a door in the Corridor.
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("Change room", fontSize = 14.sp, color = palette.primaryText, fontWeight = FontWeight.SemiBold)
+                                Text(visualTheme.label, fontSize = 12.sp, color = palette.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        },
+                        onClick = {
+                            menuOpen = false
+                            changeRoom()
+                        },
+                        leadingIcon = { ThemeDot(visualTheme) },
+                        trailingIcon = { Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.accentGold) }
+                    )
+                    if (rm.isRoom) {
+                        DropdownMenuItem(
+                            text = { Text("Follow time of day", fontSize = 14.sp, color = palette.primaryText) },
+                            onClick = {
+                                menuOpen = false
+                                rm.onFollowTimeOfDay()
+                            },
+                            leadingIcon = { Icon(Icons.Rounded.WbSunny, contentDescription = null, tint = palette.accentGold) },
+                            trailingIcon = {
+                                if (rm.followTimeOfDay) Icon(Icons.Rounded.Check, contentDescription = "On", tint = palette.accentGold)
+                            }
+                        )
+                    }
+                }
+                if (changeRoom == null) AppVisualTheme.entries.forEach { theme ->
                     val isCurrent = theme == visualTheme
                     DropdownMenuItem(
                         text = {
@@ -1391,6 +1591,40 @@ private fun TopBarActions(
                             roomMenu.onReminder()
                         },
                         leadingIcon = { Icon(Icons.Rounded.Notifications, contentDescription = null, tint = palette.accentGold) }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (roomMenu.festivalLabel != null) "Festival decorations · ${roomMenu.festivalLabel}" else "Festival decorations",
+                                fontSize = 14.sp,
+                                color = palette.primaryText
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            roomMenu.onToggleFestivals()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.accentGold) },
+                        trailingIcon = {
+                            if (roomMenu.festivalsOn) Icon(Icons.Rounded.Check, contentDescription = "On", tint = palette.accentGold)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (roomMenu.systemCalm && !roomMenu.calmMotionOn) "Calm motion · Android animations off" else "Calm motion",
+                                fontSize = 14.sp,
+                                color = palette.primaryText
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            roomMenu.onToggleCalmMotion()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.HourglassBottom, contentDescription = null, tint = palette.accentGold) },
+                        trailingIcon = {
+                            if (roomMenu.calmMotionOn) Icon(Icons.Rounded.Check, contentDescription = "On", tint = palette.accentGold)
+                        }
                     )
                     HorizontalDivider(
                         color = palette.hairline(0.25f),
@@ -1552,15 +1786,24 @@ private fun FloatingNavPill(
             onClick = { onSelectTab(3) },
             modifier = Modifier.weight(1f)
         )
-        NavPillItem(
-            palette = palette,
-            label = "Bookshelf",
-            icon = Icons.Outlined.FavoriteBorder,
-            selected = activeTab == 4,
-            badgeCount = shelfCount,
-            onClick = { onSelectTab(4) },
-            modifier = Modifier.weight(1f)
-        )
+        // Right swipes land here: the tab reports its centre, then bounces and fills a gold slot on arrival.
+        ShelfLandingSlot(
+            state = LocalSwipeLanding.current,
+            accent = navSelectedColor(palette),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        ) {
+            NavPillItem(
+                palette = palette,
+                label = "Bookshelf",
+                icon = Icons.Outlined.FavoriteBorder,
+                selected = activeTab == 4,
+                badgeCount = shelfCount,
+                onClick = { onSelectTab(4) },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
@@ -1754,7 +1997,8 @@ fun MatchmakerTab(
     onNotInterested: (BookVolume) -> Unit,
     onAlreadyRead: (BookVolume) -> Unit,
     tasteProfile: TasteProfile? = null,
-    pageCurl: Boolean = false
+    pageCurl: Boolean = false,
+    calmMotion: Boolean = false
 ) {
     val paces = listOf(PacingFilter.SLOW_BURN, PacingFilter.FAST, PacingFilter.BREAKNECK)
     var pace by remember { mutableStateOf(PacingFilter.FAST) }
@@ -1784,6 +2028,7 @@ fun MatchmakerTab(
                     onSelectGenre = { genre = it }
                 )
                 DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
+                    EmptyShelfIllustration(palette = palette, height = 96.dp)
                     SectionLabel("01 / The pick", palette)
                     SerifHeading("No unrated book fits this pace and genre yet.", palette, fontSize = 20)
                     Text(
@@ -1808,6 +2053,7 @@ fun MatchmakerTab(
             onNotInterested = { onNotInterested(pick) },
             onAlreadyRead = { onAlreadyRead(pick) },
             pageCurl = pageCurl,
+            calmMotion = calmMotion,
             topContent = {
                 MatchmakerControls(
                     palette = palette,
@@ -1909,7 +2155,8 @@ fun ForYouRecommendationsTab(
     onWantToRead: (BookVolume) -> Unit,
     onNotInterested: (BookVolume) -> Unit,
     onAlreadyRead: (BookVolume) -> Unit,
-    onResetDismissed: () -> Unit
+    onResetDismissed: () -> Unit,
+    calmMotion: Boolean = false
 ) {
     val top = recommendations.firstOrNull()
     val next = recommendations.getOrNull(1)
@@ -1975,10 +2222,33 @@ fun ForYouRecommendationsTab(
         )
     }
 
+    val pullState = rememberPullToRefreshState()
     PullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = onPullRefresh,
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier.fillMaxSize(),
+        state = pullState,
+        indicator = {
+            // v2.6: a flipbook flicks through its pages instead of a spinner.
+            val pulled = pullState.distanceFraction.coerceIn(0f, 1f)
+            if (isRefreshing || pulled > 0.02f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp)
+                        .graphicsLayer {
+                            alpha = if (isRefreshing) 1f else pulled
+                            translationY = if (isRefreshing) 0f else (pulled - 1f) * 24.dp.toPx()
+                        }
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.elevatedSurface)
+                        .border(1.dp, palette.hairline(0.5f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    FlipbookLoader(palette = palette, size = 30.dp)
+                }
+            }
+        }
     ) {
         if (top == null) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -1993,6 +2263,7 @@ fun ForYouRecommendationsTab(
                 ) {
                     header()
                     DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
+                        EmptyShelfIllustration(palette = palette, height = 104.dp)
                         SectionLabel("01 / The deck", palette)
                         SerifHeading("Swipe down or load new books!", palette, fontSize = 22)
                         Text(
@@ -2040,6 +2311,7 @@ fun ForYouRecommendationsTab(
                 onUnwrapped = { onUnwrapped(top.book.id) },
                 hideNextTitle = hideNextTitle,
                 pageCurl = pageCurl,
+                calmMotion = calmMotion,
                 extraContent = {
                     ForYouRowsSection(
                         rows = rows,
@@ -2173,6 +2445,7 @@ fun BookDiscoveryLayout(
     onUnwrapped: () -> Unit = {},
     hideNextTitle: Boolean = false,
     pageCurl: Boolean = false,
+    calmMotion: Boolean = false,
     extraContent: @Composable ColumnScope.() -> Unit = {}
 ) {
     // A wrapped blind date keeps its secrets in the dossier too (the match reason can name the author).
@@ -2206,7 +2479,8 @@ fun BookDiscoveryLayout(
                     blind = blind,
                     onUnwrapped = onUnwrapped,
                     hideNextTitle = hideNextTitle,
-                    pageCurl = pageCurl
+                    pageCurl = pageCurl,
+                    calmMotion = calmMotion
                 )
                 ThreeOptionActionButtons(
                     palette = palette,
@@ -2294,7 +2568,8 @@ fun BookDiscoveryLayout(
                     blind = blind,
                     onUnwrapped = onUnwrapped,
                     hideNextTitle = hideNextTitle,
-                    pageCurl = pageCurl
+                    pageCurl = pageCurl,
+                    calmMotion = calmMotion
                 )
                 ThreeOptionActionButtons(
                     palette = palette,
@@ -2352,10 +2627,8 @@ private fun DossierHeading(palette: ThemePalette, compact: Boolean) {
     }
 }
 
-/** Page-curl progress for a horizontal drag offset (VINTAGE_STUDY and BOTANICAL only). */
+/** Page-curl progress for a horizontal drag offset (room themes only); drives the paper's opacity. */
 private fun pageCurlProgress(x: Float): Float = (abs(x) / 700f).coerceIn(0f, 1f)
-
-private const val PAGE_CURL_MAX_DEGREES = 165f
 
 @Composable
 fun SwipeableBookHero(
@@ -2371,13 +2644,20 @@ fun SwipeableBookHero(
     blind: BlindDateCardState? = null,
     onUnwrapped: () -> Unit = {},
     hideNextTitle: Boolean = false,
-    pageCurl: Boolean = false
+    pageCurl: Boolean = false,
+    calmMotion: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
+    val landing = LocalSwipeLanding.current
     val offsetX = remember(book.id) { Animatable(0f) }
     // Haptic tick state for the page curl (plain array: no recomposition while dragging).
     val curlTicked = remember(book.id) { booleanArrayOf(false) }
+    // Page curl: sheet size, grab point, vertical finger travel and completion distance (see PageCurl.kt).
+    val curlState = remember(book.id) { FloatArray(CURL_SLOTS) }
+    val curlGeometry = remember { PageCurlGeometry() }
+    // Landing anchor: card position in root (untransformed) + cover centre inside the card, and a "measured" flag.
+    val landingAnchor = remember { FloatArray(5) }
     var isCoverFlipped by remember(book.id) { mutableStateOf(false) }
     val flipAngle by animateFloatAsState(
         targetValue = if (isCoverFlipped) 180f else 0f,
@@ -2411,11 +2691,57 @@ fun SwipeableBookHero(
         }
     }
 
+    fun settleBack() {
+        scope.launch {
+            if (pageCurl) {
+                // The page lies back down slowly, like paper.
+                offsetX.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessLow))
+            } else {
+                offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+            }
+        }
+    }
+
+    /** Where the card animates to when a swipe commits: off-screen, or (page curl) until the whole sheet has turned. */
+    fun exitTarget(right: Boolean): Float {
+        if (pageCurl) {
+            val end = pageCurlCompletionDistance(
+                width = curlState[CURL_W],
+                height = curlState[CURL_H],
+                movingRight = right,
+                grabY = curlState[CURL_GRAB_Y],
+                dragY = curlState[CURL_DRAG_Y]
+            )
+            if (end > 0f) {
+                curlState[CURL_END] = end
+                return if (right) end else -end
+            }
+        }
+        return if (right) 1450f else -1450f
+    }
+
+    val exitMillis = if (pageCurl) 480 else 310
+
+    /** Swipes that land somewhere: the cover flies to the Bookshelf tab (right) or drifts away like a leaf (left). */
+    fun landSwipe(right: Boolean) {
+        val target = landing ?: return
+        if (landingAnchor[4] <= 0f) return
+        target.startLanding(
+            book = book,
+            wrapped = blind?.wrapped == true,
+            startInRoot = Offset(landingAnchor[0] + landingAnchor[2], landingAnchor[1] + landingAnchor[3]),
+            toShelf = right,
+            calm = calmMotion,
+            coverWidth = if (isUnfolded) 168.dp else 150.dp,
+            coverHeight = if (isUnfolded) 248.dp else 222.dp
+        )
+    }
+
     fun flyOff(right: Boolean) {
         val wrap = blind
         if (right && wrap != null && wrap.wrapped) {
             if (wrap.busy) {
-                scope.launch { offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                settleBack()
                 return
             }
             // Want to Read on a blind date: settle, tear the paper open, show the book, then carry on.
@@ -2426,19 +2752,21 @@ fun SwipeableBookHero(
                 onUnwrapped()
                 delay(650L)
                 offsetX.animateTo(
-                    targetValue = 1450f,
-                    animationSpec = tween(durationMillis = 310, easing = FastOutSlowInEasing)
+                    targetValue = exitTarget(true),
+                    animationSpec = tween(durationMillis = exitMillis, easing = FastOutSlowInEasing)
                 )
                 wrap.busy = false
+                landSwipe(true)
                 onSwipeRight()
             }
             return
         }
         scope.launch {
             offsetX.animateTo(
-                targetValue = if (right) 1450f else -1450f,
-                animationSpec = tween(durationMillis = 310, easing = FastOutSlowInEasing)
+                targetValue = exitTarget(right),
+                animationSpec = tween(durationMillis = exitMillis, easing = FastOutSlowInEasing)
             )
+            landSwipe(right)
             if (right) onSwipeRight() else onSwipeLeft()
         }
     }
@@ -2456,8 +2784,9 @@ fun SwipeableBookHero(
                 modifier = Modifier
                     .matchParentSize()
                     .graphicsLayer {
-                        val ratio = (abs(offsetX.value) / 550f).coerceIn(0f, 1f)
-                        val s = 0.92f + ratio * 0.08f
+                        // Under a page curl the next card lies flat beneath the lifting sheet.
+                        val ratio = (abs(offsetX.value) / (if (pageCurl) 220f else 550f)).coerceIn(0f, 1f)
+                        val s = if (pageCurl) 1f else 0.92f + ratio * 0.08f
                         scaleX = s
                         scaleY = s
                         alpha = ratio
@@ -2502,18 +2831,22 @@ fun SwipeableBookHero(
 
         Column(
             modifier = Modifier
+                // Before any layer: the card's untransformed position, where landings start from.
+                .onGloballyPositioned { coords ->
+                    val p = coords.positionInRoot()
+                    landingAnchor[0] = p.x
+                    landingAnchor[1] = p.y
+                }
                 .fillMaxWidth()
                 .graphicsLayer {
                     val x = offsetX.value
                     if (pageCurl) {
-                        // Page turn: the block hinges on the edge opposite the drag, like a leaf of paper.
-                        val p = pageCurlProgress(x)
-                        transformOrigin = TransformOrigin(if (x < 0f) 0f else 1f, 0.5f)
-                        translationX = x * 0.12f
-                        rotationY = (if (x < 0f) 1f else -1f) * p * PAGE_CURL_MAX_DEGREES
+                        // Real page curl (drawn below): the sheet stays on the desk; it fades only as the turn completes.
+                        translationX = 0f
+                        rotationY = 0f
                         rotationZ = 0f
-                        alpha = (1f - p * 0.35f).coerceIn(0.4f, 1f)
-                        cameraDistance = 16f * density
+                        val end = curlState[CURL_END]
+                        alpha = if (end > 0f) (1f - ((abs(x) / end - 0.8f) / 0.2f)).coerceIn(0f, 1f) else 1f
                     } else {
                         val ratio = (abs(x) / 550f).coerceIn(0f, 1f)
                         translationX = x
@@ -2529,74 +2862,48 @@ fun SwipeableBookHero(
                         return@drawWithContent
                     }
                     val x = offsetX.value
-                    val p = pageCurlProgress(x)
-                    if (p <= 0.001f) {
+                    curlState[CURL_W] = size.width
+                    curlState[CURL_H] = size.height
+                    curlGeometry.update(size.width, size.height, x, curlState[CURL_GRAB_Y], curlState[CURL_DRAG_Y])
+                    if (!curlGeometry.active) {
                         drawContent()
                         return@drawWithContent
                     }
-                    val corner = CornerRadius(22.dp.toPx(), 22.dp.toPx())
-                    val angle = p * PAGE_CURL_MAX_DEGREES
-                    val hingeLeft = x < 0f
-                    if (angle >= 90f) {
-                        // The back of the leaf: plain paper, a little darker towards the hinge.
-                        drawRoundRect(color = curlPaperBack, cornerRadius = corner)
-                        drawRoundRect(
-                            brush = Brush.horizontalGradient(
-                                if (hingeLeft) listOf(Color.Black.copy(alpha = 0.22f), Color.Transparent)
-                                else listOf(Color.Transparent, Color.Black.copy(alpha = 0.22f))
-                            ),
-                            cornerRadius = corner
-                        )
-                        return@drawWithContent
-                    }
-                    drawRoundRect(color = curlPaper.copy(alpha = (p * 5f).coerceIn(0f, 0.96f)), cornerRadius = corner)
-                    drawContent()
-                    val shade = (angle / 90f).coerceIn(0f, 1f)
-                    val band = 1f - 0.45f * shade
-                    val shadow = Color.Black.copy(alpha = 0.30f * shade)
-                    val light = Color.White.copy(alpha = 0.18f * shade)
-                    val backTint = curlPaperBack.copy(alpha = 0.30f * shade)
-                    val stops: Array<Pair<Float, Color>> = if (hingeLeft) {
-                        arrayOf(
-                            0f to shadow,
-                            0.25f to Color.Transparent,
-                            (band - 0.15f) to Color.Transparent,
-                            band to light,
-                            1f to backTint
-                        )
-                    } else {
-                        arrayOf(
-                            0f to backTint,
-                            (1f - band) to light,
-                            (1f - band + 0.15f) to Color.Transparent,
-                            0.75f to Color.Transparent,
-                            1f to shadow
-                        )
-                    }
-                    drawRoundRect(brush = Brush.horizontalGradient(*stops), cornerRadius = corner)
+                    drawPageCurl(
+                        geometry = curlGeometry,
+                        paper = curlPaper,
+                        paperBack = curlPaperBack,
+                        paperAlpha = (pageCurlProgress(x) * 5f).coerceIn(0f, 1f),
+                        cornerRadiusPx = 22.dp.toPx(),
+                        shadowStrength = pageCurlShadowEnvelope(abs(x), size.width)
+                    )
                 }
-                .pointerInput(book.id) {
+                .pointerInput(book.id, pageCurl) {
                     detectHorizontalDragGestures(
+                        onDragStart = { start ->
+                            curlState[CURL_GRAB_Y] = start.y
+                            curlState[CURL_START_Y] = start.y
+                            curlState[CURL_DRAG_Y] = 0f
+                        },
                         onDragEnd = {
                             when {
-                                offsetX.value > 145f -> flyOff(true)
-                                offsetX.value < -145f -> flyOff(false)
-                                else -> scope.launch {
-                                    offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
-                                }
+                                offsetX.value > PAGE_CURL_COMMIT_PX -> flyOff(true)
+                                offsetX.value < -PAGE_CURL_COMMIT_PX -> flyOff(false)
+                                else -> settleBack()
                             }
                         },
                         onDragCancel = {
-                            scope.launch {
-                                offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
-                            }
+                            settleBack()
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
+                            if (pageCurl) {
+                                curlState[CURL_DRAG_Y] = change.position.y - curlState[CURL_START_Y]
+                            }
                             scope.launch {
                                 offsetX.snapTo(offsetX.value + dragAmount)
                                 if (pageCurl) {
-                                    val past = abs(offsetX.value) > 145f
+                                    val past = abs(offsetX.value) > PAGE_CURL_COMMIT_PX
                                     if (past && !curlTicked[0]) {
                                         curlTicked[0] = true
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -2621,6 +2928,13 @@ fun SwipeableBookHero(
 
             Box(
                 modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        // Cover centre inside the card (the cover is centred in this halo box).
+                        val p = coords.positionInParent()
+                        landingAnchor[2] = p.x + coords.size.width / 2f
+                        landingAnchor[3] = p.y + coords.size.height / 2f
+                        landingAnchor[4] = 1f
+                    }
                     .fillMaxWidth()
                     .height(haloSize),
                 contentAlignment = Alignment.Center
@@ -3633,6 +3947,15 @@ fun PostCalibrationSearchAndAddTab(
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
+    // A long wait turns the flipbook into an hourglass.
+    var longSearch by remember { mutableStateOf(false) }
+    LaunchedEffect(isSearching) {
+        longSearch = false
+        if (isSearching) {
+            delay(4000L)
+            longSearch = true
+        }
+    }
     var searchResults by remember { mutableStateOf<List<BookVolume>>(emptyList()) }
     var bookToRate by remember { mutableStateOf<BookVolume?>(null) }
 
@@ -3724,7 +4047,20 @@ fun PostCalibrationSearchAndAddTab(
             }
 
             if (isSearching) {
-                LinearProgressIndicator(color = palette.accentGold, modifier = Modifier.fillMaxWidth())
+                // v2.6: a little flipbook instead of a progress bar; an hourglass if it takes a while.
+                if (longSearch) {
+                    HourglassLoader(
+                        palette = palette,
+                        label = "Still searching the stacks…",
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                    )
+                } else {
+                    FlipbookLoader(
+                        palette = palette,
+                        label = "Leafing through the catalogues…",
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                    )
+                }
             }
 
             LazyColumn(
@@ -3736,6 +4072,7 @@ fun PostCalibrationSearchAndAddTab(
                 if (combined.isEmpty() && !isSearching) {
                     item {
                         DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
+                            EmptyShelfIllustration(palette = palette, height = 84.dp)
                             SectionLabel("How it works", palette)
                             Text(
                                 if (query.isBlank()) {

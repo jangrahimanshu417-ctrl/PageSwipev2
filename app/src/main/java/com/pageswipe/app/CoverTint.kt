@@ -140,3 +140,10 @@ fun rememberAnimatedCoverAccent(book: BookVolume, palette: ThemePalette): Color 
     val animated by animateColorAsState(targetValue = target, animationSpec = tween(650), label = "coverAccent")
     return animated
 }
+
+/** v2.6 gold-foil sheen colour for a cover: warm gold leaf, nudged toward the cover's own foil colour. */
+fun foilSheenTint(foil: Color): Color {
+    val gold = Color(0xFFFFE2A0)
+    val mixed = lerp(gold, foil, 0.25f)
+    return if (mixed.luminance() < 0.45f) lerp(mixed, Color.White, 0.4f) else mixed
+}

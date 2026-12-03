@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -341,7 +342,8 @@ fun QuoteCardDialog(quote: BookQuote, palette: ThemePalette, onDismiss: () -> Un
                 ),
             contentAlignment = Alignment.Center
         ) {
-            val shape = RoundedCornerShape(24.dp)
+            // v2.6: hand-torn deckled paper edges and fine grain.
+            val shape: Shape = remember { DeckledEdgeShape(seed = 23, depth = 2.5.dp, step = 5.dp) }
             val paperTop = lerp(palette.elevatedSurface, palette.accentGold, if (palette.isDarkTheme) 0.08f else 0.05f)
             Column(
                 modifier = Modifier
@@ -352,6 +354,7 @@ fun QuoteCardDialog(quote: BookQuote, palette: ThemePalette, onDismiss: () -> Un
                     .shadow(24.dp, shape)
                     .clip(shape)
                     .background(Brush.verticalGradient(listOf(paperTop, palette.elevatedSurface)))
+                    .paperGrain(true, alpha = if (palette.isDarkTheme) 0.22f else 0.32f)
                     .border(1.dp, palette.hairline(0.55f), shape)
                     // Swallow taps on the card so only the backdrop closes it.
                     .clickable(

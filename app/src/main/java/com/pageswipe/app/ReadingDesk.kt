@@ -246,6 +246,30 @@ private fun deskLookFor(theme: AppVisualTheme): DeskLook = when (theme) {
         top = Color(0xFFEDEBD6), bottom = Color(0xFFD6D2B2), grain = Color(0xFFA9A27A),
         glow = Color(0xFFFFFDF0), lamp = false, leafShadow = true, stars = false
     )
+    AppVisualTheme.GRAND_LIBRARY -> DeskLook(
+        top = Color(0xFF4A2416), bottom = Color(0xFF2A130A), grain = Color(0xFF1A0905),
+        glow = Color(0xFF9FE0B0), lamp = true, leafShadow = false, stars = false
+    )
+    AppVisualTheme.ENCHANTED_ARCHIVE -> DeskLook(
+        top = Color(0xFF2E2347), bottom = Color(0xFF140F26), grain = Color(0xFF0B0818),
+        glow = Color(0xFFF6DC97), lamp = true, leafShadow = false, stars = true
+    )
+    AppVisualTheme.MONSOON_HAVELI -> DeskLook(
+        top = Color(0xFFD9A273), bottom = Color(0xFFB87A4B), grain = Color(0xFF7A4524),
+        glow = Color(0xFFFFE2B0), lamp = true, leafShadow = false, stars = false
+    )
+    AppVisualTheme.PARIS_BOOKSHOP -> DeskLook(
+        top = Color(0xFFE9DFC8), bottom = Color(0xFFD3C4A2), grain = Color(0xFFA48D62),
+        glow = Color(0xFFFFF4D6), lamp = false, leafShadow = false, stars = false
+    )
+    AppVisualTheme.SCRIPTORIUM -> DeskLook(
+        top = Color(0xFF8C6A42), bottom = Color(0xFF5E4426), grain = Color(0xFF3A2610),
+        glow = Color(0xFFFFC36E), lamp = true, leafShadow = false, stars = false
+    )
+    AppVisualTheme.ART_DECO_SALON -> DeskLook(
+        top = Color(0xFF22201C), bottom = Color(0xFF0A0A09), grain = Color(0xFF000000),
+        glow = Color(0xFFF0D58C), lamp = true, leafShadow = false, stars = false
+    )
 }
 
 private fun DrawScope.drawDeskSurface(look: DeskLook, seed: Int) {
@@ -515,12 +539,10 @@ fun ReadingDeskPanel(
 
         if (selected == null) {
             Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    "Your desk is clear. Open a book on your shelf and tap Start reading.",
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 16.sp,
-                    color = palette.secondaryText,
-                    textAlign = TextAlign.Center
+                IllustratedEmptyState(
+                    palette = palette,
+                    title = "Your desk is clear",
+                    body = "Open a book on your shelf and tap Start reading. Your chair is kept warm until then."
                 )
             }
         } else {
@@ -630,13 +652,15 @@ private fun DeskBookPage(
     val animatedFraction by animateFloatAsState(fraction, tween(450), label = "deskProgress")
     val pct = ReadingDeskLogic.percent(draft, book)
     val ribbon = ribbonColorFor(palette)
+    val deskScroll = rememberScrollState()
+    val deskScrollSignal: () -> Int = remember(deskScroll) { { deskScroll.value } }
 
     Column(
         modifier = Modifier
             .widthIn(max = 760.dp)
             .fillMaxWidth()
             .fillMaxHeight()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(deskScroll)
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -664,27 +688,16 @@ private fun DeskBookPage(
                             .fillMaxSize()
                             .graphicsLayer { rotationZ = -4f }
                     )
-                    // Silk ribbon bookmark slipping out of the pages.
-                    Canvas(
+                    // Silk ribbon bookmark slipping out of the pages; sways with scrolling and tilt (v2.6).
+                    SilkRibbon(
+                        color = ribbon,
+                        scrollValue = deskScrollSignal,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .offset(x = (-18).dp, y = 14.dp)
+                            .offset(x = (-18).dp, y = 10.dp)
                             .width(9.dp)
-                            .height(26.dp)
-                    ) {
-                        val w = size.width
-                        val h = size.height
-                        val p = Path().apply {
-                            moveTo(0f, 0f)
-                            lineTo(w, 0f)
-                            lineTo(w, h)
-                            lineTo(w / 2f, h * 0.78f)
-                            lineTo(0f, h)
-                            close()
-                        }
-                        drawPath(p, color = ribbon)
-                        drawLine(Color.White.copy(alpha = 0.25f), Offset(w * 0.3f, 0f), Offset(w * 0.3f, h * 0.8f), strokeWidth = 1f)
-                    }
+                            .height(34.dp)
+                    )
                 }
                 Spacer(Modifier.width(18.dp))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1024,6 +1037,15 @@ fun HighlightsJournal(
                 Spacer(Modifier.width(4.dp))
                 Text("Add a line", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.accentGold)
             }
+        }
+        if (ordered.isEmpty()) {
+            IllustratedEmptyState(
+                palette = palette,
+                title = "No lines kept yet",
+                body = "When a sentence stops you mid-page, tap Add a line and it will wait here for you.",
+                modifier = Modifier.fillMaxWidth(),
+                illustrationHeight = 84.dp
+            )
         }
         visible.forEach { h ->
             HighlightCard(

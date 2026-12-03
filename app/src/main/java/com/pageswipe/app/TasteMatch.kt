@@ -696,10 +696,12 @@ private fun MatchResultBlock(palette: ThemePalette, result: TasteMatchResult, na
         }
         SectionLabel("Books you could both enjoy", palette)
         if (result.picks.isEmpty()) {
-            Text(
-                "Nothing on your deck or shelf fits both of you yet. Pull to refresh For You for new picks, then compare again.",
-                fontSize = 12.sp,
-                color = palette.secondaryText
+            IllustratedEmptyState(
+                palette = palette,
+                title = "No shared pick yet",
+                body = "Nothing on your deck or shelf fits both of you yet. Pull to refresh For You for new picks, then compare again.",
+                modifier = Modifier.fillMaxWidth(),
+                illustrationHeight = 80.dp
             )
         } else {
             result.picks.forEach { pick ->

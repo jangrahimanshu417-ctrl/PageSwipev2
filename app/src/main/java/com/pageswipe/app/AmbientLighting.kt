@@ -50,15 +50,20 @@ object AmbientLight {
     }
 }
 
+/**
+ * [roomLit]: a painted room already shows its own day / night lighting (v2.6), so the night wash and
+ * vignette are skipped there and the room is never darkened twice; dawn and golden hour still tint.
+ */
 @Composable
-fun AmbientLightingOverlay(enabled: Boolean, palette: ThemePalette, modifier: Modifier = Modifier) {
-    var phase by remember { mutableStateOf(AmbientLight.phaseAt()) }
+fun AmbientLightingOverlay(enabled: Boolean, palette: ThemePalette, modifier: Modifier = Modifier, roomLit: Boolean = false) {
+    var clockPhase by remember { mutableStateOf(AmbientLight.phaseAt()) }
     LaunchedEffect(enabled) {
         while (enabled) {
-            phase = AmbientLight.phaseAt()
+            clockPhase = AmbientLight.phaseAt()
             delay(10L * 60L * 1000L)
         }
     }
+    val phase = if (roomLit && clockPhase == DayLight.NIGHT) DayLight.DAY else clockPhase
     val dark = palette.isDarkTheme
     val targetTint = when {
         !enabled -> Color.Transparent

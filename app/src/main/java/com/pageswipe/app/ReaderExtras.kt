@@ -5,7 +5,8 @@ import org.json.JSONObject
 
 // ---------------------------------------------------------------------------
 // v2.5 reader extras: earned bookplates, saved friends' taste codes, the daily
-// reminder, time-of-day lighting. Stored inside the complete profile vault and
+// reminder, time-of-day lighting. v2.6 adds room lighting, festival decorations,
+// calm motion and the one-time Corridor hint. Stored inside the complete profile vault and
 // the backup file; only non-default values are written so old data keeps loading.
 // ---------------------------------------------------------------------------
 
@@ -25,7 +26,15 @@ data class ReaderExtras(
     val reminderMinute: Int = 0,
     val ambientLighting: Boolean = true,
     /** How many Blind Date parcels the reader has unwrapped (for the bookplate). */
-    val blindDatesUnwrapped: Int = 0
+    val blindDatesUnwrapped: Int = 0,
+    /** v2.6: room lighting for painted rooms, stored by [RoomLighting] name: AUTO, DAY or NIGHT. */
+    val roomLighting: String = "AUTO",
+    /** v2.6: festival and season decorations by local date. */
+    val festivalDecorations: Boolean = true,
+    /** v2.6: static light, no particles, sway or foil motion. */
+    val calmMotion: Boolean = false,
+    /** v2.6: the one-time "New rooms are open" banner has been seen or dismissed. */
+    val corridorHintSeen: Boolean = false
 ) {
     fun withPlates(ids: Collection<String>, at: Long): ReaderExtras {
         val fresh = ids.filter { it !in bookplates }
@@ -51,7 +60,8 @@ data class ReaderExtras(
         return copy(
             bookplates = plates,
             friends = mergedFriends,
-            blindDatesUnwrapped = maxOf(blindDatesUnwrapped, current.blindDatesUnwrapped)
+            blindDatesUnwrapped = maxOf(blindDatesUnwrapped, current.blindDatesUnwrapped),
+            corridorHintSeen = corridorHintSeen || current.corridorHintSeen
         )
     }
 
@@ -87,6 +97,10 @@ object ReaderExtrasJson {
         if (e.reminderMinute != defaults.reminderMinute) o.put("reminderMinute", e.reminderMinute)
         if (!e.ambientLighting) o.put("ambientLighting", false)
         if (e.blindDatesUnwrapped > 0) o.put("blindDatesUnwrapped", e.blindDatesUnwrapped)
+        if (e.roomLighting != defaults.roomLighting) o.put("roomLighting", e.roomLighting)
+        if (!e.festivalDecorations) o.put("festivalDecorations", false)
+        if (e.calmMotion) o.put("calmMotion", true)
+        if (e.corridorHintSeen) o.put("corridorHintSeen", true)
         return o
     }
 
@@ -123,7 +137,11 @@ object ReaderExtrasJson {
                 reminderHour = o.optInt("reminderHour", 21).coerceIn(0, 23),
                 reminderMinute = o.optInt("reminderMinute", 0).coerceIn(0, 59),
                 ambientLighting = o.optBoolean("ambientLighting", true),
-                blindDatesUnwrapped = o.optInt("blindDatesUnwrapped", 0).coerceIn(0, 100000)
+                blindDatesUnwrapped = o.optInt("blindDatesUnwrapped", 0).coerceIn(0, 100000),
+                roomLighting = RoomLighting.fromName(o.optString("roomLighting", "AUTO")).name,
+                festivalDecorations = o.optBoolean("festivalDecorations", true),
+                calmMotion = o.optBoolean("calmMotion", false),
+                corridorHintSeen = o.optBoolean("corridorHintSeen", false)
             )
         }.getOrDefault(ReaderExtras())
     }

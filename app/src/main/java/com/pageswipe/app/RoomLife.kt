@@ -1,0 +1,1091 @@
+package com.pageswipe.app
+
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.sin
+
+// ---------------------------------------------------------------------------
+// v2.6 living rooms (ANIMATION_SPEC.md): every painted room breathes.
+//  - LifeClock: ONE frame clock for the room and the festival layers; it stops when the app is not
+//    resumed, when a full-screen dialog covers the room, or with calm motion.
+//  - LivingRoom: backdrop (Ken-Burns + tilt parallax, 900 ms day/night crossfade) → scrim → room life.
+//  - Room life: one Canvas; anchors are fractions of the 2:3 painting mapped with the same centre-crop
+//    transform as the image and the same camera layer, so flames stay on the painted flames.
+//    Free particles (dust, fireflies, embers) get 1.5× the parallax for depth.
+//  - Nothing is allocated per frame: brushes, paths and strokes are built in drawWithCache; particles
+//    are preset float arrays; glows are unit radial brushes drawn under translate + scale.
+// ---------------------------------------------------------------------------
+
+/** Seconds since the room came alive (wraps every hour), advancing only while running. */
+@Stable
+class LifeClock {
+    internal val state = mutableFloatStateOf(0f)
+    val seconds: Float get() = state.floatValue
+}
+
+@Composable
+fun rememberLifeClock(running: Boolean): LifeClock {
+    val clock = remember { LifeClock() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var resumed by remember { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resumed = true
+                Lifecycle.Event.ON_PAUSE -> resumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val active = running && resumed
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        val base = clock.state.floatValue
+        var start = -1L
+        while (true) {
+            withFrameNanos { now ->
+                if (start < 0L) start = now
+                clock.state.floatValue = (base + (now - start) / 1_000_000_000f) % 3600f
+            }
+        }
+    }
+    return clock
+}
+
+/** The translucent reading-room page over a living backdrop: text-safe, but the room shows through. */
+fun livingContainerBrush(palette: ThemePalette): Brush = Brush.verticalGradient(
+    0f to palette.pageSurface.copy(alpha = 0.50f),
+    0.16f to palette.pageSurface.copy(alpha = 0.64f),
+    0.6f to androidx.compose.ui.graphics.lerp(palette.pageSurface, palette.pageSecondary, 0.3f).copy(alpha = 0.76f),
+    1f to androidx.compose.ui.graphics.lerp(palette.pageSurface, palette.pageSecondary, 0.45f).copy(alpha = 0.86f)
+)
+
+private fun GraphicsLayerScope.applyRoomCamera(t: Float, tilt: TiltState?, calm: Boolean, depth: Float, parallaxPx: Float, driftPx: Float) {
+    // Base zoom hides the edges while the camera drifts and the phone tilts.
+    if (calm) {
+        scaleX = 1.06f
+        scaleY = 1.06f
+        return
+    }
+    val breath = (1f - cos(2f * PI.toFloat() * t / 45f)) / 2f
+    val s = 1.08f + 0.045f * breath
+    scaleX = s
+    scaleY = s
+    val roll = tilt?.roll ?: 0f
+    val pitch = tilt?.pitch ?: 0f
+    translationX = sin(2f * PI.toFloat() * t / 90f) * driftPx - roll * parallaxPx * depth
+    translationY = cos(2f * PI.toFloat() * t / 120f) * driftPx * 0.7f - pitch * parallaxPx * depth
+}
+
+/**
+ * The full living room behind the app: painted backdrop with a breathing camera, the palette scrim,
+ * then the room's moving life. Draws nothing for themes without a painting.
+ */
+@Composable
+fun LivingRoom(
+    theme: AppVisualTheme,
+    night: Boolean,
+    palette: ThemePalette,
+    calmMotion: Boolean,
+    clock: LifeClock,
+    modifier: Modifier = Modifier
+) {
+    val res = roomBackdropRes(theme, night) ?: return
+    val context = LocalContext.current
+    val tilt = LocalTilt.current
+    val density = LocalDensity.current
+    val parallaxPx = with(density) { 10.dp.toPx() }
+    val driftPx = with(density) { 4.dp.toPx() }
+    val nightMix = animateFloatAsState(if (night) 1f else 0f, tween(900), label = "roomNightMix")
+    Box(modifier = modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { applyRoomCamera(clock.seconds, tilt, calmMotion, 1f, parallaxPx, driftPx) }
+        ) {
+            Crossfade(targetState = res, animationSpec = tween(900), label = "roomBackdrop") { r ->
+                val request = remember(r) { ImageRequest.Builder(context).data(r).crossfade(true).build() }
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        val scrim = palette.outerBackdrop
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawRect(
+                Brush.verticalGradient(
+                    0f to scrim.copy(alpha = 0.50f),
+                    0.10f to scrim.copy(alpha = 0.16f),
+                    0.55f to scrim.copy(alpha = 0.12f),
+                    1f to scrim.copy(alpha = 0.36f)
+                )
+            )
+        }
+        key(theme, calmMotion) {
+            RoomLifeLayer(
+                theme = theme,
+                nightMix = nightMix,
+                calm = calmMotion,
+                clock = clock,
+                tilt = tilt,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { applyRoomCamera(clock.seconds, tilt, calmMotion, 1f, parallaxPx, driftPx) }
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Geometry & cached drawing tools
+// ---------------------------------------------------------------------------
+
+/** Centre-crop mapping of the 2:3 painting onto the layer. */
+private class Fit(w: Float, h: Float) {
+    private val s = max(w / 2f, h / 3f)
+    val dw = 2f * s
+    val dh = 3f * s
+    val offX = (w - dw) / 2f
+    val offY = (h - dh) / 2f
+    fun x(fx: Float): Float = offX + fx * dw
+    fun y(fy: Float): Float = offY + fy * dh
+}
+
+/** A light shaft from a window edge A→B, cast at [angle] degrees (screen: 0 = right, 90 = down). */
+private class ShaftSpec(
+    val ax: Float, val ay: Float, val bx: Float, val by: Float,
+    val angle: Float, val len: Float, val spread: Float, val panes: Int,
+    val dayAlpha: Float, val nightAlpha: Float
+)
+
+private fun shaftFor(theme: AppVisualTheme): ShaftSpec = when (theme) {
+    AppVisualTheme.VINTAGE_STUDY -> ShaftSpec(0.20f, 0.04f, 0.20f, 0.43f, 22f, 0.85f, 1.5f, 2, 0.22f, 0.11f)
+    AppVisualTheme.BOTANICAL -> ShaftSpec(0.38f, 0.10f, 0.78f, 0.10f, 98f, 0.80f, 1.3f, 4, 0.17f, 0.12f)
+    AppVisualTheme.GRAND_LIBRARY -> ShaftSpec(0.73f, 0.07f, 0.73f, 0.53f, 152f, 0.95f, 1.4f, 3, 0.22f, 0.12f)
+    AppVisualTheme.ENCHANTED_ARCHIVE -> ShaftSpec(0.42f, 0.30f, 0.72f, 0.30f, 96f, 0.55f, 1.4f, 2, 0.11f, 0.13f)
+    AppVisualTheme.MONSOON_HAVELI -> ShaftSpec(0.28f, 0.40f, 0.82f, 0.40f, 92f, 0.45f, 1.2f, 3, 0.11f, 0.06f)
+    AppVisualTheme.PARIS_BOOKSHOP -> ShaftSpec(0.32f, 0.36f, 0.82f, 0.36f, 118f, 0.60f, 1.5f, 3, 0.19f, 0.07f)
+    AppVisualTheme.SCRIPTORIUM -> ShaftSpec(0.42f, 0.12f, 0.60f, 0.12f, 58f, 0.95f, 1.6f, 1, 0.26f, 0.14f)
+    AppVisualTheme.ART_DECO_SALON -> ShaftSpec(0.76f, 0.14f, 0.76f, 0.82f, 172f, 0.55f, 1.3f, 4, 0.15f, 0.03f)
+    AppVisualTheme.CLEAN_MODERN,
+    AppVisualTheme.MIDNIGHT,
+    AppVisualTheme.AMOLED_STARS -> ShaftSpec(0.5f, 0f, 0.5f, 0f, 90f, 0f, 1f, 1, 0f, 0f)
+}
+
+private fun dustCountFor(theme: AppVisualTheme): Int = when (theme) {
+    AppVisualTheme.GRAND_LIBRARY, AppVisualTheme.SCRIPTORIUM -> 50
+    AppVisualTheme.ENCHANTED_ARCHIVE -> 20
+    AppVisualTheme.MONSOON_HAVELI -> 16
+    AppVisualTheme.BOTANICAL -> 36
+    else -> 36
+}
+
+/** Preset random streams for particles; nothing is created while drawing. */
+private class LifeParticles(n: Int, seed: Long) {
+    val a = FloatArray(n)
+    val b = FloatArray(n)
+    val s = FloatArray(n)
+    val ph = FloatArray(n)
+
+    init {
+        val rng = java.util.Random(seed)
+        for (i in 0 until n) {
+            a[i] = rng.nextFloat()
+            b[i] = rng.nextFloat()
+            s[i] = 0.5f + rng.nextFloat()
+            ph[i] = rng.nextFloat() * 6.2832f
+        }
+    }
+}
+
+private const val P_COUNT = 128
+private const val P_ROOM = 56 // room-specific particles start here; shaft dust uses 0 until 56
+
+private class LifeCache(val w: Float, val h: Float, val dp: Float, theme: AppVisualTheme) {
+    val fit = Fit(w, h)
+    val shaft = shaftFor(theme)
+    val ax = fit.x(shaft.ax)
+    val ay = fit.y(shaft.ay)
+    val bx = fit.x(shaft.bx)
+    val by = fit.y(shaft.by)
+    val mx = (ax + bx) / 2f
+    val my = (ay + by) / 2f
+    val dirX = cos(shaft.angle * PI.toFloat() / 180f)
+    val dirY = sin(shaft.angle * PI.toFloat() / 180f)
+    val shaftLen = shaft.len * fit.dh
+    val shaftPath = Path()
+    val shaftDay: Brush
+    val shaftNight: Brush
+
+    // Unit radial glows (radius 1) drawn under translate + scale.
+    val amber = unitGlow(Color(0xFFFFC56E))
+    val warmGreen = Brush.radialGradient(
+        0f to Color(0xFFFFE6A0).copy(alpha = 0.85f),
+        0.4f to Color(0xFF9FE0A8).copy(alpha = 0.32f),
+        1f to Color.Transparent,
+        center = Offset.Zero,
+        radius = 1f
+    )
+    val cool = unitGlow(Color(0xFFDCE8FF))
+    val firefly = unitGlow(Color(0xFFE4FF8A))
+    val white = unitGlow(Color.White)
+    val gold = unitGlow(Color(0xFFFFE08A))
+
+    val flameOuter = Path().apply {
+        moveTo(0f, -1f)
+        cubicTo(0.45f, -0.55f, 0.38f, 0f, 0f, 0f)
+        cubicTo(-0.38f, 0f, -0.45f, -0.55f, 0f, -1f)
+        close()
+    }
+    val flameInner = Path().apply {
+        moveTo(0f, -0.55f)
+        cubicTo(0.22f, -0.3f, 0.18f, 0f, 0f, 0f)
+        cubicTo(-0.18f, 0f, -0.22f, -0.3f, 0f, -0.55f)
+        close()
+    }
+    val leaf = Path().apply {
+        moveTo(0f, 0f)
+        cubicTo(0.5f, -0.3f, 0.6f, -0.8f, 0f, -1f)
+        cubicTo(-0.6f, -0.8f, -0.5f, -0.3f, 0f, 0f)
+        close()
+    }
+    /** Reused for shapes that change every frame (books, steam, smoke, birds). */
+    val work = Path()
+    val stroke1 = Stroke(width = 1f * dp, cap = StrokeCap.Round)
+    val stroke15 = Stroke(width = 1.5f * dp, cap = StrokeCap.Round)
+    val stroke2 = Stroke(width = 2f * dp, cap = StrokeCap.Round)
+
+    init {
+        val panes = shaft.panes.coerceAtLeast(1)
+        val gap = if (panes > 1) 0.06f else 0f
+        for (k in 0 until panes) {
+            val v0 = k.toFloat() / panes + gap / 2f
+            val v1 = (k + 1).toFloat() / panes - gap / 2f
+            val p0x = ax + (bx - ax) * v0
+            val p0y = ay + (by - ay) * v0
+            val p1x = ax + (bx - ax) * v1
+            val p1y = ay + (by - ay) * v1
+            val e0x = mx + (p0x - mx) * shaft.spread + dirX * shaftLen
+            val e0y = my + (p0y - my) * shaft.spread + dirY * shaftLen
+            val e1x = mx + (p1x - mx) * shaft.spread + dirX * shaftLen
+            val e1y = my + (p1y - my) * shaft.spread + dirY * shaftLen
+            shaftPath.moveTo(p0x, p0y)
+            shaftPath.lineTo(p1x, p1y)
+            shaftPath.lineTo(e1x, e1y)
+            shaftPath.lineTo(e0x, e0y)
+            shaftPath.close()
+        }
+        val end = Offset(mx + dirX * shaftLen.coerceAtLeast(1f), my + dirY * shaftLen.coerceAtLeast(1f))
+        shaftDay = Brush.linearGradient(
+            0f to Color(0xFFFFD58A),
+            0.55f to Color(0xFFFFD58A).copy(alpha = 0.45f),
+            1f to Color.Transparent,
+            start = Offset(mx, my),
+            end = end
+        )
+        shaftNight = Brush.linearGradient(
+            0f to Color(0xFFB4CBFF),
+            0.55f to Color(0xFFB4CBFF).copy(alpha = 0.45f),
+            1f to Color.Transparent,
+            start = Offset(mx, my),
+            end = end
+        )
+    }
+}
+
+private fun unitGlow(c: Color): Brush = Brush.radialGradient(
+    0f to c.copy(alpha = 0.9f),
+    0.35f to c.copy(alpha = 0.35f),
+    1f to Color.Transparent,
+    center = Offset.Zero,
+    radius = 1f
+)
+
+// ---------------------------------------------------------------------------
+// Small animation helpers (pure math, no allocation)
+// ---------------------------------------------------------------------------
+
+private fun wrap01(x: Float): Float = x - floor(x)
+
+private fun hash1(n: Float): Float {
+    val v = sin(n * 127.1f) * 43758.547f
+    return v - floor(v)
+}
+
+/** Smooth value noise in 0..1. */
+private fun vnoise(x: Float): Float {
+    val i = floor(x)
+    val f = x - i
+    val u = f * f * (3f - 2f * f)
+    val a = hash1(i)
+    val b = hash1(i + 1f)
+    return a + (b - a) * u
+}
+
+/** Organic flame flicker around ~0.85. */
+private fun flick(t: Float, seed: Float): Float =
+    0.80f + 0.09f * sin(t * 9.3f + seed) + 0.06f * sin(t * 15.1f + seed * 2.1f) + 0.12f * (vnoise(t * 5f + seed * 7f) - 0.5f)
+
+private fun DrawScope.glow(brush: Brush, x: Float, y: Float, r: Float, alpha: Float) {
+    if (alpha <= 0.004f || r <= 0.5f) return
+    translate(left = x, top = y) {
+        scale(scaleX = r, scaleY = r, pivot = Offset.Zero) {
+            drawCircle(brush, radius = 1f, center = Offset.Zero, alpha = alpha.coerceIn(0f, 1f))
+        }
+    }
+}
+
+private fun DrawScope.flame(c: LifeCache, x: Float, y: Float, height: Float, f: Float, swayDeg: Float, alpha: Float) {
+    glow(c.amber, x, y - height * 0.4f, height * 3.4f * f, 0.55f * alpha)
+    translate(left = x, top = y) {
+        rotate(degrees = swayDeg, pivot = Offset.Zero) {
+            scale(scaleX = height * 0.9f, scaleY = height * f, pivot = Offset.Zero) {
+                drawPath(c.flameOuter, Color(0xFFFFB347), alpha = (0.9f * alpha).coerceIn(0f, 1f))
+                drawPath(c.flameInner, Color(0xFFFFF4D0), alpha = alpha.coerceIn(0f, 1f))
+            }
+        }
+    }
+}
+
+private fun DrawScope.leafAt(c: LifeCache, x: Float, y: Float, size: Float, angle: Float, color: Color) {
+    translate(left = x, top = y) {
+        rotate(degrees = angle, pivot = Offset.Zero) {
+            scale(scaleX = size, scaleY = size, pivot = Offset.Zero) {
+                drawPath(c.leaf, color)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The layer
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun RoomLifeLayer(
+    theme: AppVisualTheme,
+    nightMix: State<Float>,
+    calm: Boolean,
+    clock: LifeClock,
+    tilt: TiltState?,
+    modifier: Modifier = Modifier
+) {
+    val particles = remember(theme) { LifeParticles(P_COUNT, 7919L + theme.ordinal * 31L) }
+    Box(
+        modifier = modifier.drawWithCache {
+            val c = LifeCache(size.width, size.height, 1.dp.toPx(), theme)
+            onDrawBehind { // kt_check:ignore (CacheDrawScope member)
+                val t = clock.seconds
+                val n = nightMix.value
+                // Free particles drift 1.5× the backdrop parallax (an extra half here) for depth.
+                val px = if (calm) 0f else -(tilt?.roll ?: 0f) * 5f * c.dp
+                val py = if (calm) 0f else -(tilt?.pitch ?: 0f) * 5f * c.dp
+                drawShafts(c, t, n, calm)
+                when (theme) {
+                    AppVisualTheme.VINTAGE_STUDY -> lifeVintageStudy(c, particles, t, n, calm)
+                    AppVisualTheme.BOTANICAL -> lifeBotanical(c, particles, t, n, calm, px, py)
+                    AppVisualTheme.GRAND_LIBRARY -> lifeGrandLibrary(c, particles, t, n, calm)
+                    AppVisualTheme.ENCHANTED_ARCHIVE -> lifeEnchantedArchive(c, particles, t, n, calm, px, py)
+                    AppVisualTheme.MONSOON_HAVELI -> lifeMonsoonHaveli(c, particles, t, n, calm)
+                    AppVisualTheme.PARIS_BOOKSHOP -> lifeParisBookshop(c, particles, t, n, calm)
+                    AppVisualTheme.SCRIPTORIUM -> lifeScriptorium(c, particles, t, n, calm)
+                    AppVisualTheme.ART_DECO_SALON -> lifeArtDecoSalon(c, particles, t, n, calm, px, py)
+                    AppVisualTheme.CLEAN_MODERN,
+                    AppVisualTheme.MIDNIGHT,
+                    AppVisualTheme.AMOLED_STARS -> Unit
+                }
+                if (!calm) {
+                    translate(left = px, top = py) {
+                        drawShaftDust(c, particles, dustCountFor(theme).coerceAtMost(P_ROOM), t, n)
+                    }
+                }
+            }
+        }
+    )
+}
+
+/** Window light: day gold and night blue cross-fade with [n]; sways and breathes slowly. */
+private fun DrawScope.drawShafts(c: LifeCache, t: Float, n: Float, calm: Boolean) {
+    if (c.shaftLen <= 0f) return
+    val breathe = if (calm) 1f else 0.78f + 0.22f * sin(t * 0.13f) + 0.06f * sin(t * 0.41f)
+    val sway = if (calm) 0f else sin(t * 0.07f) * 1.6f
+    rotate(degrees = sway, pivot = Offset(c.mx, c.my)) {
+        val day = c.shaft.dayAlpha * (1f - n) * breathe
+        val night = c.shaft.nightAlpha * n * breathe
+        if (day > 0.003f) drawPath(c.shaftPath, c.shaftDay, alpha = day.coerceIn(0f, 1f))
+        if (night > 0.003f) drawPath(c.shaftPath, c.shaftNight, alpha = night.coerceIn(0f, 1f))
+    }
+}
+
+/** Dust motes floating along the shafts (bright inside the light), plus a few dim strays. */
+private fun DrawScope.drawShaftDust(c: LifeCache, p: LifeParticles, count: Int, t: Float, n: Float) {
+    if (c.shaftLen <= 0f) return
+    val mote = androidx.compose.ui.graphics.lerp(Color(0xFFFFEBC2), Color(0xFFDCE6FF), n)
+    val inShaft = (count * 0.75f).toInt()
+    for (i in 0 until count) {
+        val sp = p.s[i]
+        if (i < inShaft) {
+            val u = (p.a[i] + t * 0.006f * sp) % 1f
+            val v = p.b[i] + sin(t * 0.3f * sp + p.ph[i]) * 0.04f
+            val ex = c.ax + (c.bx - c.ax) * v
+            val ey = c.ay + (c.by - c.ay) * v
+            val spreadK = 1f + (c.shaft.spread - 1f) * u
+            val x = c.mx + (ex - c.mx) * spreadK + c.dirX * c.shaftLen * u + sin(t * 0.5f * sp + p.ph[i]) * 4f * c.dp
+            val y = c.my + (ey - c.my) * spreadK + c.dirY * c.shaftLen * u + cos(t * 0.37f * sp + p.ph[i]) * 4f * c.dp
+            val tw = 0.45f + 0.55f * abs(sin(t * 0.9f * sp + p.ph[i]))
+            val a = 0.62f * sin(u * PI.toFloat()) * tw
+            drawCircle(mote.copy(alpha = a.coerceIn(0f, 1f)), radius = (0.8f + 0.9f * p.b[i]) * c.dp, center = Offset(x, y))
+        } else {
+            val x = ((p.a[i] + t * 0.004f * sp) % 1f) * c.w
+            val y = wrap01(p.b[i] - t * 0.003f * sp) * c.h
+            drawCircle(mote.copy(alpha = 0.14f), radius = 0.9f * c.dp, center = Offset(x, y))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Vintage Study: window shafts, desk lamp, turning record glint, swaying ivy, moon at night
+// ---------------------------------------------------------------------------
+
+private fun DrawScope.lifeVintageStudy(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
+    val f = c.fit
+    // Moon in the window at night.
+    glow(c.cool, f.x(0.12f), f.y(0.14f), 0.10f * f.dw, 0.45f * n)
+    // Desk lamp bulb: a steady electric glow with a faint hum.
+    val hum = if (calm) 1f else 0.95f + 0.05f * sin(t * 2.1f)
+    glow(c.amber, f.x(0.06f), f.y(0.58f), 0.16f * f.dw, (0.22f + 0.5f * n) * hum)
+    // Turntable: a highlight glint turning on the record at 33⅓ rpm.
+    val cx = f.x(0.90f)
+    val cy = f.y(0.66f)
+    val r = 0.045f * f.dw
+    val angle = if (calm) 30f else (t * 200f) % 360f
+    drawArc(
+        Color.White.copy(alpha = 0.30f),
+        startAngle = angle,
+        sweepAngle = 26f,
+        useCenter = false,
+        topLeft = Offset(cx - r, cy - r * 0.45f),
+        size = Size(2f * r, 0.9f * r),
+        style = c.stroke15
+    )
+    drawArc(
+        Color.White.copy(alpha = 0.18f),
+        startAngle = angle + 180f,
+        sweepAngle = 20f,
+        useCenter = false,
+        topLeft = Offset(cx - r * 0.7f, cy - r * 0.32f),
+        size = Size(1.4f * r, 0.63f * r),
+        style = c.stroke1
+    )
+    // Ivy leaves stirring in the draught.
+    val ivy = Color(0xFF3F5E2C).copy(alpha = 0.55f - 0.15f * n)
+    for (i in 0 until 6) {
+        val sway = if (calm) 0f else sin(t * 0.6f + i * 1.1f) * 9f + sin(t * 1.3f + i) * 3f
+        leafAt(c, f.x(0.25f) + (i - 2.5f) * 7f * c.dp, f.y(0.05f) + (i % 3) * 8f * c.dp, 7f * c.dp, 160f + i * 14f + sway, ivy)
+        leafAt(c, f.x(0.88f) + (i - 2.5f) * 6f * c.dp, f.y(0.15f) + (i % 2) * 9f * c.dp, 7f * c.dp, 190f - i * 12f - sway, ivy)
+    }
+    if (!calm) {
+        // A slow ember of warmth near the lamp.
+        val k = abs(sin(t * 0.4f))
+        drawSparkle(f.x(0.08f), f.y(0.55f), 3f * c.dp * k, Color(0xFFFFE6A0).copy(alpha = 0.5f * k * n))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Botanical: roof rays, moon, swinging ferns, swaying fronds, pollen & butterflies / fireflies, dappled floor
+// ---------------------------------------------------------------------------
+
+private fun DrawScope.fern(c: LifeCache, x: Float, y: Float, len: Float, swing: Float, color: Color) {
+    // Pivot at the hook above the basket; fronds droop below it.
+    rotate(degrees = swing, pivot = Offset(x, y - len * 0.9f)) {
+        for (k in 0 until 7) {
+            val spreadAng = -70f + k * 23f
+            leafAt(c, x + (k - 3) * len * 0.06f, y, len * (0.45f + 0.08f * (k % 3)), 180f + spreadAng * 0.8f, color)
+        }
+    }
+}
+
+private fun DrawScope.lifeBotanical(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean, px: Float, py: Float) {
+    val f = c.fit
+    glow(c.cool, f.x(0.57f), f.y(0.05f), 0.12f * f.dw, 0.6f * n)
+    val green = Color(0xFF3F6B33).copy(alpha = 0.75f - 0.25f * n)
+    val s1 = if (calm) 0f else sin(t * 0.55f) * 2.6f
+    val s2 = if (calm) 0f else sin(t * 0.48f + 1.3f) * 2.4f
+    fern(c, f.x(0.22f), f.y(0.15f), 0.07f * f.dh, s1, green)
+    fern(c, f.x(0.80f), f.y(0.19f), 0.07f * f.dh, s2, green)
+    // Side fronds.
+    for (i in 0 until 4) {
+        val sway = if (calm) 0f else sin(t * 0.7f + i * 0.9f) * 7f
+        leafAt(c, f.x(0.03f), f.y(0.55f + i * 0.05f), 0.05f * f.dh, 60f + i * 10f + sway, green)
+        leafAt(c, f.x(0.97f), f.y(0.58f + i * 0.05f), 0.05f * f.dh, -60f - i * 10f - sway, green)
+    }
+    // Dappled light shifting on the floor.
+    for (i in 0 until 7) {
+        val j = P_ROOM + 40 + i
+        val x = f.x(0.30f + 0.55f * p.a[j]) + if (calm) 0f else sin(t * 0.15f + p.ph[j]) * 10f * c.dp
+        val y = f.y(0.86f + 0.12f * p.b[j])
+        glow(c.white, x, y, 0.06f * f.dw, 0.16f * (1f - n) + 0.05f * n)
+    }
+    if (calm) return
+    translate(left = px, top = py) {
+        if (n > 0.02f) {
+            // Fireflies: wandering, blinking softly.
+            for (i in 0 until 30) {
+                val j = P_ROOM + i
+                val sp = p.s[j]
+                val x = c.w * (0.1f + 0.8f * p.a[j]) + sin(t * 0.3f * sp + p.ph[j]) * 0.07f * c.w + sin(t * 0.71f * sp + 2f * p.ph[j]) * 0.03f * c.w
+                val y = c.h * (0.15f + 0.75f * p.b[j]) + cos(t * 0.23f * sp + p.ph[j]) * 0.05f * c.h
+                val bl = sin(t * 0.9f * sp + p.ph[j])
+                val k = ((bl - 0.2f) / 0.8f).coerceIn(0f, 1f)
+                val a = k * k * n
+                glow(c.firefly, x, y, 10f * c.dp, 0.75f * a)
+                drawCircle(Color(0xFFF4FFB0).copy(alpha = a.coerceIn(0f, 1f)), radius = 1.6f * c.dp, center = Offset(x, y))
+            }
+        }
+        if (n < 0.98f) {
+            val day = 1f - n
+            // Butterflies wandering in the upper and middle room.
+            for (i in 0 until 2) {
+                val ph = i * 2.4f
+                val x = c.w * (0.5f + 0.32f * sin(t * 0.07f + ph) + 0.08f * sin(t * 0.23f + ph))
+                val y = c.h * (0.26f + 0.12f * sin(t * 0.11f + ph) + 0.04f * sin(t * 0.5f + ph))
+                val flap = 0.25f + 0.75f * abs(sin(t * 7.5f + ph))
+                val wing = if (i == 0) Color(0xFFE8913A) else Color(0xFF8EC5FF)
+                translate(left = x, top = y) {
+                    rotate(degrees = sin(t * 0.4f + ph) * 15f, pivot = Offset.Zero) {
+                        scale(scaleX = flap, scaleY = 1f, pivot = Offset.Zero) {
+                            drawOval(wing.copy(alpha = 0.85f * day), topLeft = Offset(-7f * c.dp, -6f * c.dp), size = Size(7f * c.dp, 6f * c.dp))
+                            drawOval(wing.copy(alpha = 0.85f * day), topLeft = Offset(0f, -6f * c.dp), size = Size(7f * c.dp, 6f * c.dp))
+                            drawOval(wing.copy(alpha = 0.7f * day), topLeft = Offset(-5f * c.dp, 0f), size = Size(5f * c.dp, 4.5f * c.dp))
+                            drawOval(wing.copy(alpha = 0.7f * day), topLeft = Offset(0f, 0f), size = Size(5f * c.dp, 4.5f * c.dp))
+                        }
+                        drawLine(Color(0xFF3A2A1A).copy(alpha = 0.8f * day), Offset(0f, -4f * c.dp), Offset(0f, 4f * c.dp), strokeWidth = 1.2f * c.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Grand Library: long shafts with dense dust, banker's lamps, moon, the ladder's passing glint
+// ---------------------------------------------------------------------------
+
+private fun DrawScope.lifeGrandLibrary(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
+    val f = c.fit
+    glow(c.cool, f.x(0.88f), f.y(0.13f), 0.10f * f.dw, 0.5f * n)
+    val lamps = LIBRARY_LAMPS
+    for (i in 0 until 3) {
+        val pulse = if (calm) 1f else 0.88f + 0.08f * sin(t * 0.8f + i * 2f) + 0.04f * (vnoise(t * 1.5f + i * 9f) - 0.5f)
+        glow(c.warmGreen, f.x(lamps[i * 2]), f.y(lamps[i * 2 + 1]), 0.13f * f.dw, (0.28f + 0.45f * n) * pulse)
+    }
+    if (calm) return
+    // Every ~32 s a warm glint slides down the ladder rail, as if the ladder rolled a little.
+    val period = 32f
+    val local = t % period
+    if (local < 3f) {
+        val u = local / 3f
+        val e = sin(u * PI.toFloat())
+        val x = f.x(0.14f + 0.10f * u)
+        val y = f.y(0.22f + 0.56f * u)
+        glow(c.amber, x, y, 18f * c.dp, 0.5f * e)
+        drawRoundRect(
+            Color(0xFFFFE2A8).copy(alpha = 0.35f * e),
+            topLeft = Offset(x - 2f * c.dp, y - 14f * c.dp),
+            size = Size(4f * c.dp, 28f * c.dp),
+            cornerRadius = CornerRadius(2f * c.dp, 2f * c.dp)
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Enchanted Archive (the showpiece): floating candles, gliding books, starry dome with shooting
+// stars, rising gold embers, shimmering floor
+// ---------------------------------------------------------------------------
+
+private val LIBRARY_LAMPS = floatArrayOf(0.16f, 0.76f, 0.40f, 0.79f, 0.75f, 0.78f)
+private val HAVELI_FLAMES = floatArrayOf(0.10f, 0.62f, 0.82f, 0.57f, 0.72f, 0.68f)
+private val SCRIPTORIUM_CANDLES = floatArrayOf(0.10f, 0.40f, 0.18f, 0.57f, 0.95f, 0.52f)
+private val DECO_LINES = floatArrayOf(0.22f, 0.36f, 0.64f, 0.78f)
+private val BOOK_PERIODS = floatArrayOf(17f, 21f, 26f)
+
+private val ARCHIVE_CANDLES = floatArrayOf(
+    0.12f, 0.06f, 0.24f, 0.10f, 0.15f, 0.17f, 0.30f, 0.20f, 0.82f, 0.07f, 0.72f, 0.11f,
+    0.78f, 0.20f, 0.80f, 0.30f, 0.70f, 0.27f, 0.55f, 0.15f, 0.45f, 0.08f, 0.62f, 0.22f,
+    0.40f, 0.17f, 0.35f, 0.28f, 0.58f, 0.32f
+)
+
+private fun DrawScope.lifeEnchantedArchive(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean, px: Float, py: Float) {
+    val f = c.fit
+    // Starry dome: twinkling stars.
+    for (i in 0 until 30) {
+        val j = P_ROOM + i
+        val x = f.x(0.30f + 0.55f * p.a[j])
+        val y = f.y(0.01f + 0.33f * p.b[j])
+        val tw = if (calm) 0.6f else 0.3f + 0.7f * abs(sin(t * 0.8f * p.s[j] + p.ph[j]))
+        val a = (0.45f + 0.35f * n) * tw
+        if (p.s[j] > 1.3f) {
+            drawSparkle(x, y, 3.2f * c.dp * tw, Color(0xFFFFF2C8).copy(alpha = a.coerceIn(0f, 1f)))
+        } else {
+            drawCircle(Color(0xFFFFF2C8).copy(alpha = a.coerceIn(0f, 1f)), radius = 1.1f * c.dp, center = Offset(x, y))
+        }
+    }
+    // Shooting star every ~31 s, from a different spot each time.
+    if (!calm) {
+        val period = 31f
+        val cycle = floor(t / period)
+        val local = t - cycle * period
+        if (local < 1.1f) {
+            val sx = f.x(0.40f + 0.40f * hash1(cycle + 3f))
+            val sy = f.y(0.02f + 0.10f * hash1(cycle + 11f))
+            val speed = 260f * c.dp
+            val hx = sx - local * speed * 0.85f
+            val hy = sy + local * speed * 0.5f
+            val fade = sin((local / 1.1f) * PI.toFloat())
+            for (k in 0 until 8) {
+                val k0 = k * 7f * c.dp
+                val k1 = (k + 1) * 7f * c.dp
+                drawLine(
+                    Color(0xFFFFF6DC).copy(alpha = (0.85f * fade * (1f - k / 8f)).coerceIn(0f, 1f)),
+                    Offset(hx + k0 * 0.85f, hy - k0 * 0.5f),
+                    Offset(hx + k1 * 0.85f, hy - k1 * 0.5f),
+                    strokeWidth = (1.8f - k * 0.18f) * c.dp,
+                    cap = StrokeCap.Round
+                )
+            }
+            glow(c.white, hx, hy, 6f * c.dp, 0.8f * fade)
+        }
+    }
+    // Floating candles, bobbing at their own pace.
+    val candles = ARCHIVE_CANDLES.size / 2
+    for (i in 0 until candles) {
+        val j = P_ROOM + 30 + i
+        val x = f.x(ARCHIVE_CANDLES[i * 2])
+        val bob = if (calm) 0f else sin(t * (0.5f + 0.3f * p.s[j]) + p.ph[j]) * (4f + 4f * p.a[j]) * c.dp
+        val y = f.y(ARCHIVE_CANDLES[i * 2 + 1]) + bob
+        val k = 0.8f + 0.4f * p.b[j]
+        drawRoundRect(
+            Color(0xFFF3E6CC).copy(alpha = 0.92f),
+            topLeft = Offset(x - 2.6f * c.dp * k, y),
+            size = Size(5.2f * c.dp * k, 15f * c.dp * k),
+            cornerRadius = CornerRadius(1.5f * c.dp, 1.5f * c.dp)
+        )
+        drawRect(Color.Black.copy(alpha = 0.12f), topLeft = Offset(x + 0.8f * c.dp * k, y), size = Size(1.8f * c.dp * k, 15f * c.dp * k))
+        val fl = if (calm) 0.88f else flick(t, p.ph[j] * 3f)
+        val sway = if (calm) 0f else sin(t * 1.7f + p.ph[j]) * 6f
+        flame(c, x, y - 0.5f * c.dp, 7f * c.dp * k, fl, sway, 1f)
+    }
+    // Gliding books with flapping pages.
+    if (!calm) {
+        val periods = BOOK_PERIODS
+        for (i in 0 until 3) {
+            val local = (t + i * 7.3f) % periods[i]
+            if (local < 10f) {
+                val u = local / 10f
+                val dir = if (i % 2 == 0) 1f else -1f
+                val x = if (dir > 0f) -0.12f * c.w + u * 1.24f * c.w else 1.12f * c.w - u * 1.24f * c.w
+                val y = c.h * (0.12f + 0.11f * i) + sin(u * 2f * PI.toFloat()) * 22f * c.dp
+                val flap = sin(t * 5.5f + i)
+                translate(left = x, top = y) {
+                    rotate(degrees = cos(u * 2f * PI.toFloat()) * 8f * dir, pivot = Offset.Zero) {
+                        drawFlyingBook(c, flap, i)
+                    }
+                }
+            }
+        }
+    }
+    // Shimmering reflections on the floor.
+    for (i in 0 until 8) {
+        val j = P_ROOM + 50 + i
+        val x = f.x(0.15f + 0.7f * p.a[j]) + if (calm) 0f else sin(t * 0.6f + p.ph[j]) * 6f * c.dp
+        val y = f.y(0.89f + 0.10f * p.b[j])
+        val a = if (calm) 0.12f else 0.06f + 0.16f * abs(sin(t * 0.9f * p.s[j] + p.ph[j]))
+        val len = (16f + 20f * p.s[j]) * c.dp
+        drawLine(Color(0xFFFFE6A8).copy(alpha = a), Offset(x - len / 2f, y), Offset(x + len / 2f, y), strokeWidth = 1.4f * c.dp, cap = StrokeCap.Round)
+    }
+    if (calm) return
+    // Gold sparkles rising like embers.
+    translate(left = px, top = py) {
+        for (i in 0 until 22) {
+            val j = P_ROOM + 58 + (i % 14)
+            val sp = p.s[(i * 5) % P_ROOM]
+            val rise = (p.b[(i * 3) % P_ROOM] + t * 0.022f * sp) % 1f
+            val y = c.h * (1.02f - rise * 0.95f)
+            val x = c.w * p.a[(i * 7) % P_ROOM] + sin(t * 0.8f * sp + p.ph[j] + i) * 10f * c.dp
+            val life = sin(rise * PI.toFloat())
+            val tw = 0.5f + 0.5f * abs(sin(t * 2.2f * sp + i))
+            drawSparkle(x, y, 2.6f * c.dp * tw, Color(0xFFFFD98A).copy(alpha = (0.75f * life * tw).coerceIn(0f, 1f)))
+        }
+    }
+}
+
+private fun DrawScope.drawFlyingBook(c: LifeCache, flap: Float, i: Int) {
+    val d = c.dp
+    val wing = 15f * d
+    val lift = 6f * d * flap
+    val cover = if (i == 1) Color(0xFF4A2E6E) else Color(0xFF7A3E2E)
+    glow(c.gold, 0f, 0f, 26f * d, 0.18f)
+    // Left cover.
+    c.work.reset()
+    c.work.moveTo(0f, 0f)
+    c.work.lineTo(-wing, -3f * d - lift)
+    c.work.lineTo(-wing, 8f * d - lift)
+    c.work.lineTo(0f, 10f * d)
+    c.work.close()
+    drawPath(c.work, cover.copy(alpha = 0.9f))
+    // Right cover.
+    c.work.reset()
+    c.work.moveTo(0f, 0f)
+    c.work.lineTo(wing, -3f * d - lift)
+    c.work.lineTo(wing, 8f * d - lift)
+    c.work.lineTo(0f, 10f * d)
+    c.work.close()
+    drawPath(c.work, androidx.compose.ui.graphics.lerp(cover, Color.Black, 0.2f).copy(alpha = 0.9f))
+    // Fluttering pages.
+    for (k in 1..4) {
+        val pk = k / 5f
+        val fl = sin(flap * 2f + k) * 3f * d
+        drawLine(Color(0xFFF6EEDC).copy(alpha = 0.9f), Offset(0f, 1f * d), Offset(-wing * pk * 0.9f, -2f * d - lift * pk + fl), strokeWidth = 1f * d)
+        drawLine(Color(0xFFF6EEDC).copy(alpha = 0.9f), Offset(0f, 1f * d), Offset(wing * pk * 0.9f, -2f * d - lift * pk - fl), strokeWidth = 1f * d)
+    }
+    drawLine(Color(0xFFE0BC6A), Offset(0f, 0f), Offset(0f, 10f * d), strokeWidth = 1.6f * d)
+}
+
+// ---------------------------------------------------------------------------
+// Monsoon Haveli: rain in two depths inside the arch, ripples, drips, diya flames, swaying plants,
+// soft distant lightning at night
+// ---------------------------------------------------------------------------
+
+private fun DrawScope.lifeMonsoonHaveli(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
+    val f = c.fit
+    val left = f.x(0.20f)
+    val top = f.y(0.05f)
+    val right = f.x(0.88f)
+    val bottom = f.y(0.65f)
+    val aw = right - left
+    val ah = bottom - top
+    if (!calm) {
+        clipRect(left = left, top = top, right = right, bottom = bottom) {
+            // Distant lightning at night: a brief soft brightening, never a white flash.
+            val period = 67f
+            val local = t % period
+            if (n > 0.05f && local < 0.8f) {
+                val env = (1f - abs(local - 0.10f) / 0.10f).coerceAtLeast(0f) * 0.7f +
+                    (1f - abs(local - 0.38f) / 0.16f).coerceAtLeast(0f)
+                drawRect(Color(0xFFCFDCFF).copy(alpha = (0.13f * env * n).coerceIn(0f, 1f)), topLeft = Offset(left, top), size = Size(aw, ah))
+            }
+            val rain = androidx.compose.ui.graphics.lerp(Color(0xFFE6F0FF), Color(0xFFBFD0FF), n)
+            val far = if (n > 0.5f) 40 else 30
+            for (i in 0 until far) {
+                val j = P_ROOM + i
+                val fall = (p.b[j] + t * 0.9f * p.s[j]) % 1f
+                val x = left + p.a[j] * aw * 1.1f - fall * 0.06f * aw
+                val y = top + fall * ah
+                drawLine(rain.copy(alpha = 0.16f + 0.08f * n), Offset(x, y), Offset(x - 2.5f * c.dp, y + 9f * c.dp), strokeWidth = 0.8f * c.dp)
+            }
+            val near = if (n > 0.5f) 26 else 18
+            for (i in 0 until near) {
+                val j = (i * 3 + 1) % P_ROOM
+                val fall = (p.a[j] + t * 1.6f * p.s[j]) % 1f
+                val x = left + p.b[j] * aw * 1.12f - fall * 0.1f * aw
+                val y = top + fall * ah
+                drawLine(rain.copy(alpha = 0.26f + 0.10f * n), Offset(x, y), Offset(x - 5f * c.dp, y + 19f * c.dp), strokeWidth = 1.2f * c.dp)
+            }
+        }
+        // Ripples on the courtyard water.
+        for (i in 0 until 8) {
+            val period = 1.6f + 0.5f * (i % 3)
+            val tt = t + i * 0.37f
+            val cycle = floor(tt / period)
+            val u = (tt - cycle * period) / period
+            val x = f.x(0.25f + 0.58f * hash1(cycle * 3f + i))
+            val y = f.y(0.56f + 0.11f * hash1(cycle * 5f + i + 2f))
+            val r = (3f + 15f * u) * c.dp
+            drawOval(
+                Color.White.copy(alpha = (0.38f * (1f - u)).coerceIn(0f, 1f)),
+                topLeft = Offset(x - r, y - r * 0.32f),
+                size = Size(2f * r, 0.64f * r),
+                style = c.stroke1
+            )
+        }
+        // Drips from the arch edge.
+        for (i in 0 until 6) {
+            val local = (t * 0.7f + i * 0.37f) % 1.6f
+            if (local < 0.8f) {
+                val u = local / 0.8f
+                val x = f.x(0.26f + 0.11f * i + 0.02f * hash1(i.toFloat()))
+                val y = f.y(0.07f) + u * u * 0.12f * f.dh
+                drawOval(
+                    Color(0xFFDDEBFF).copy(alpha = 0.55f * (1f - u * 0.5f)),
+                    topLeft = Offset(x - 1.2f * c.dp, y - 3f * c.dp),
+                    size = Size(2.4f * c.dp, 4.5f * c.dp)
+                )
+            }
+        }
+    }
+    // Diya and lamp flames.
+    val flames = HAVELI_FLAMES
+    for (i in 0 until 3) {
+        val fl = if (calm) 0.88f else flick(t, i * 4.1f)
+        val sway = if (calm) 0f else sin(t * 1.9f + i) * 5f
+        flame(c, f.x(flames[i * 2]), f.y(flames[i * 2 + 1]), 0.012f * f.dh, fl, sway, 0.8f + 0.2f * n)
+    }
+    // Plants at the sides bending in the wind.
+    val leafC = Color(0xFF2F5A2A).copy(alpha = 0.7f - 0.2f * n)
+    for (i in 0 until 5) {
+        val gust = if (calm) 0f else sin(t * 0.9f + i * 0.7f) * 10f + sin(t * 2.3f + i) * 3f
+        leafAt(c, f.x(0.05f), f.y(0.72f + i * 0.03f), 0.045f * f.dh, 55f + i * 12f + gust, leafC)
+        leafAt(c, f.x(0.95f), f.y(0.74f + i * 0.03f), 0.045f * f.dh, -55f - i * 12f + gust, leafC)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Paris Bookshop: string lights, river shimmer, city lights, a passing bird, coffee steam, lamp
+// ---------------------------------------------------------------------------
+
+private fun DrawScope.lifeParisBookshop(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
+    val f = c.fit
+    // String lights along the top of the window.
+    for (i in 0 until 10) {
+        val u = i / 9f
+        val x = f.x(0.30f + 0.60f * u)
+        val y = f.y(0.06f) + 4f * u * (1f - u) * 0.02f * f.dh
+        val tw = if (calm) 0.9f else 0.6f + 0.4f * abs(sin(t * 1.1f + i * 1.7f))
+        glow(c.amber, x, y, 14f * c.dp, (0.35f + 0.4f * n) * tw)
+        drawCircle(Color(0xFFFFF1CF).copy(alpha = (0.75f + 0.25f * n) * tw), radius = 2f * c.dp, center = Offset(x, y))
+    }
+    // Table lamp.
+    glow(c.amber, f.x(0.88f), f.y(0.55f), 0.13f * f.dw, 0.25f + 0.45f * n)
+    // Sunlight patches on the floor by day.
+    for (i in 0 until 3) {
+        glow(c.white, f.x(0.42f + 0.14f * i), f.y(0.88f + 0.03f * (i % 2)), 0.08f * f.dw, 0.14f * (1f - n))
+    }
+    // River shimmer in the window.
+    for (i in 0 until 14) {
+        val j = P_ROOM + i
+        val x = f.x(0.32f + 0.49f * p.a[j])
+        val y = f.y(0.32f + 0.06f * p.b[j])
+        val k = if (calm) 0.3f else abs(sin(t * 1.7f * p.s[j] + p.ph[j]))
+        val a = k * k * k * (0.55f - 0.2f * n)
+        val len = (6f + 6f * p.s[j]) * c.dp
+        drawLine(Color.White.copy(alpha = a.coerceIn(0f, 1f)), Offset(x - len / 2f, y), Offset(x + len / 2f, y), strokeWidth = 1.2f * c.dp, cap = StrokeCap.Round)
+    }
+    // City lights at night.
+    if (n > 0.02f) {
+        for (i in 0 until 18) {
+            val j = P_ROOM + 20 + i
+            val x = f.x(0.33f + 0.47f * p.a[j])
+            val y = f.y(0.18f + 0.13f * p.b[j])
+            val tw = if (calm) 0.8f else 0.5f + 0.5f * abs(sin(t * 0.7f * p.s[j] + p.ph[j]))
+            drawCircle(Color(0xFFFFE2A0).copy(alpha = (0.8f * tw * n).coerceIn(0f, 1f)), radius = 1.2f * c.dp, center = Offset(x, y))
+        }
+    }
+    if (calm) return
+    // A small bird crossing the window by day.
+    val period = 23f
+    val local = t % period
+    if (local < 6f && n < 0.95f) {
+        val u = local / 6f
+        val x = f.x(0.30f) + u * (f.x(0.83f) - f.x(0.30f))
+        val y = f.y(0.13f) + sin(local * 1.3f) * 8f * c.dp
+        val wing = sin(t * 11f) * 4f * c.dp
+        clipRect(left = f.x(0.30f), top = f.y(0.06f), right = f.x(0.83f), bottom = f.y(0.40f)) {
+            c.work.reset()
+            c.work.moveTo(x - 6f * c.dp, y - wing)
+            c.work.lifeQuad(x - 6f * c.dp, y - wing, x - 3f * c.dp, y - 2f * c.dp, x, y)
+            c.work.lifeQuad(x, y, x + 3f * c.dp, y - 2f * c.dp, x + 6f * c.dp, y - wing)
+            drawPath(c.work, Color(0xFF2A2A2A).copy(alpha = 0.6f * (1f - n)), style = c.stroke15)
+        }
+    }
+    // Steam curling up from the coffee cup.
+    val cx = f.x(0.86f)
+    val cy = f.y(0.60f)
+    for (i in 0 until 3) {
+        val u = (t * 0.22f + i / 3f) % 1f
+        val h = 0.06f * f.dh
+        val base = cy - u * 0.025f * f.dh
+        val s1 = sin(t * 1.1f + i * 2f) * 5f * c.dp
+        c.work.reset()
+        c.work.moveTo(cx + (i - 1) * 4f * c.dp, base)
+        c.work.cubicTo(cx + s1, base - h * 0.33f, cx - s1, base - h * 0.66f, cx + s1 * 0.6f, base - h)
+        drawPath(c.work, Color.White.copy(alpha = (0.32f * sin(u * PI.toFloat())).coerceIn(0f, 1f)), style = c.stroke2)
+    }
+}
+
+/** Quadratic curve (x0, y0) → control (qx, qy) → (x1, y1), written as the equivalent cubic. */
+private fun Path.lifeQuad(x0: Float, y0: Float, qx: Float, qy: Float, x1: Float, y1: Float) {
+    cubicTo(
+        x0 + 2f / 3f * (qx - x0), y0 + 2f / 3f * (qy - y0),
+        x1 + 2f / 3f * (qx - x1), y1 + 2f / 3f * (qy - y1),
+        x1, y1
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Scriptorium: one strong shaft with dense dust, candles with smoke, the quill stirs, ink glints
+// ---------------------------------------------------------------------------
+
+private fun DrawScope.lifeScriptorium(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
+    val f = c.fit
+    val candles = SCRIPTORIUM_CANDLES
+    for (i in 0 until 3) {
+        val x = f.x(candles[i * 2])
+        val y = f.y(candles[i * 2 + 1])
+        val fl = if (calm) 0.88f else flick(t, i * 2.7f + 1f)
+        val sway = if (calm) 0f else sin(t * 1.6f + i * 1.3f) * 6f
+        val fh = 0.013f * f.dh
+        flame(c, x, y, fh, fl, sway, 0.85f + 0.15f * n)
+        glow(c.amber, x, y, 0.12f * f.dw, (0.12f + 0.25f * n) * fl)
+        if (!calm) {
+            // A thin smoke wisp rising from the flame tip.
+            val u = (t * 0.3f + i * 0.33f) % 1f
+            val sh = 0.07f * f.dh
+            val top = y - fh * 1.1f - u * 0.02f * f.dh
+            val s1 = sin(t * 0.9f + i) * 6f * c.dp
+            c.work.reset()
+            c.work.moveTo(x, top)
+            c.work.cubicTo(x + s1, top - sh * 0.35f, x - s1, top - sh * 0.7f, x + s1 * 0.5f, top - sh)
+            drawPath(c.work, Color(0xFFD8D0C4).copy(alpha = (0.22f * sin(u * PI.toFloat())).coerceIn(0f, 1f)), style = c.stroke1)
+        }
+    }
+    // The quill stirs in the draught.
+    val qx = f.x(0.90f)
+    val qy = f.y(0.60f)
+    val stir = if (calm) 0f else sin(t * 0.7f) * 3f + sin(t * 1.9f) * 1f
+    rotate(degrees = stir, pivot = Offset(qx, qy)) {
+        drawLine(Color(0xFFFFF4D8).copy(alpha = 0.28f), Offset(qx, qy), Offset(qx + 0.02f * f.dw, qy - 0.08f * f.dh), strokeWidth = 1.5f * c.dp, cap = StrokeCap.Round)
+    }
+    // A faint glint on the wet ink.
+    val ink = if (calm) 0.4f else abs(sin(t * 0.8f)).let { it * it * it * it }
+    glow(c.white, f.x(0.60f), f.y(0.80f), 7f * c.dp, 0.12f + 0.3f * ink)
+    drawSparkle(f.x(0.60f), f.y(0.80f), 3.5f * c.dp * ink, Color.White.copy(alpha = 0.55f * ink))
+}
+
+// ---------------------------------------------------------------------------
+// Art Deco Salon: sweeping gleam on the sunburst, fan lamp, travelling glints on gold lines,
+// skyline lights, floor reflections, drifting gold dust
+// ---------------------------------------------------------------------------
+
+private fun DrawScope.lifeArtDecoSalon(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean, px: Float, py: Float) {
+    val f = c.fit
+    // A gleam sweeps across the sunburst rays every ~8 s.
+    val sx = f.x(0.50f)
+    val sy = f.y(0.08f)
+    val sweep = if (calm) -1000f else ((t % 8f) / 8f) * 420f - 30f
+    for (i in 0 until 24) {
+        val ang = i * 15f
+        var d = abs(ang - sweep)
+        if (d > 180f) d = 360f - d
+        val a = 0.6f * exp(-(d / 14f) * (d / 14f))
+        if (a > 0.02f) {
+            val rad = ang * PI.toFloat() / 180f
+            val r0 = 0.02f * f.dw
+            val r1 = 0.17f * f.dw
+            drawLine(
+                Color(0xFFFFE6A0).copy(alpha = a),
+                Offset(sx + cos(rad) * r0, sy + sin(rad) * r0),
+                Offset(sx + cos(rad) * r1, sy + sin(rad) * r1),
+                strokeWidth = 1.6f * c.dp,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+    glow(c.gold, sx, sy, 0.08f * f.dw, 0.25f + 0.15f * n)
+    // Fan lamp.
+    glow(c.amber, f.x(0.88f), f.y(0.53f), 0.13f * f.dw, 0.25f + 0.45f * n)
+    // Glints travelling down the vertical gold lines.
+    val lines = DECO_LINES
+    if (!calm) {
+        for (i in 0 until 4) {
+            val u = (t * 0.15f + i * 0.25f) % 1f
+            val x = f.x(lines[i])
+            val y = f.y(0.15f + 0.60f * u)
+            val e = sin(u * PI.toFloat())
+            drawLine(Color(0xFFFFEDB8).copy(alpha = 0.55f * e), Offset(x, y - 14f * c.dp), Offset(x, y + 14f * c.dp), strokeWidth = 1.6f * c.dp, cap = StrokeCap.Round)
+            glow(c.gold, x, y, 9f * c.dp, 0.4f * e)
+        }
+    }
+    // Skyline lights at night.
+    if (n > 0.02f) {
+        for (i in 0 until 16) {
+            val j = P_ROOM + i
+            val x = f.x(0.752f + 0.066f * p.a[j])
+            val y = f.y(0.20f + 0.60f * p.b[j])
+            val tw = if (calm) 0.8f else 0.4f + 0.6f * abs(sin(t * 0.6f * p.s[j] + p.ph[j]))
+            drawCircle(Color(0xFFFFE2A0).copy(alpha = (0.85f * tw * n).coerceIn(0f, 1f)), radius = 1.1f * c.dp, center = Offset(x, y))
+        }
+    }
+    // Marble floor reflections.
+    for (i in 0 until 8) {
+        val j = P_ROOM + 20 + i
+        val x = f.x(0.15f + 0.7f * p.a[j]) + if (calm) 0f else sin(t * 0.5f + p.ph[j]) * 8f * c.dp
+        val y = f.y(0.81f + 0.18f * p.b[j])
+        val a = if (calm) 0.10f else 0.05f + 0.15f * abs(sin(t * 0.7f * p.s[j] + p.ph[j]))
+        val len = (18f + 24f * p.s[j]) * c.dp
+        drawLine(Color(0xFFFFF0C8).copy(alpha = a), Offset(x - len / 2f, y), Offset(x + len / 2f, y), strokeWidth = 1.3f * c.dp, cap = StrokeCap.Round)
+    }
+    if (calm) return
+    // Slow drifting gold dust.
+    translate(left = px, top = py) {
+        for (i in 0 until 25) {
+            val j = P_ROOM + 30 + i
+            val x = ((p.a[j] + t * 0.005f * p.s[j]) % 1f) * c.w + sin(t * 0.4f + p.ph[j]) * 8f * c.dp
+            val y = ((p.b[j] + t * 0.004f * p.s[j]) % 1f) * c.h
+            val tw = 0.4f + 0.6f * abs(sin(t * 1.3f * p.s[j] + p.ph[j]))
+            drawCircle(Color(0xFFF8DE92).copy(alpha = 0.45f * tw), radius = 1.1f * c.dp, center = Offset(x, y))
+        }
+    }
+}

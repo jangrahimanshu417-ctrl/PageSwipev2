@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -349,6 +350,72 @@ private fun shelfMaterialsFor(theme: AppVisualTheme): ShelfMaterials = when (the
         bookendLight = Color(0xFFDDE6F5), bookendDark = Color(0xFF5D6B85),
         ribbon = Color(0xFF9DB8F2), shadowStrength = 0.7f
     )
+    AppVisualTheme.GRAND_LIBRARY -> ShelfMaterials(
+        backTop = Color(0xFF2A140C), backBottom = Color(0xFF1B0C07),
+        boardTopLight = Color(0xFF8A4A2C), boardTopDark = Color(0xFF6A3520),
+        boardFrontTop = Color(0xFF5E2D1A), boardFrontBottom = Color(0xFF38190D),
+        edgeHighlight = Color(0x80E7C27A), grain = Color(0xFF1E0B05), grainAlpha = 0.34f, gloss = 0.07f,
+        plaqueLight = Color(0xFFF5DFA2), plaqueMid = Color(0xFFCFA752), plaqueDark = Color(0xFF8C6628),
+        plaqueText = Color(0xFF2A1A08), plaqueEngrave = Color(0x99FFF3D6),
+        lampGlow = Color(0x3388D49A), edgeGlow = Color.Transparent, vine = Color.Transparent,
+        bookendLight = Color(0xFFE7C27A), bookendDark = Color(0xFF8C6628),
+        ribbon = Color(0xFF1F6B44), shadowStrength = 0.6f
+    )
+    AppVisualTheme.ENCHANTED_ARCHIVE -> ShelfMaterials(
+        backTop = Color(0xFF181233), backBottom = Color(0xFF0E0A22),
+        boardTopLight = Color(0xFF5A3F2E), boardTopDark = Color(0xFF43301F),
+        boardFrontTop = Color(0xFF3A2A1E), boardFrontBottom = Color(0xFF221810),
+        edgeHighlight = Color(0x99F6DC97), grain = Color(0xFF120A06), grainAlpha = 0.26f, gloss = 0.10f,
+        plaqueLight = Color(0xFFFBE7B0), plaqueMid = Color(0xFFDDB662), plaqueDark = Color(0xFF9A7430),
+        plaqueText = Color(0xFF1E1408), plaqueEngrave = Color(0x99FFF4D8),
+        lampGlow = Color(0x40F6DC97), edgeGlow = Color(0x33B9A6FF), vine = Color.Transparent,
+        bookendLight = Color(0xFFF6DC97), bookendDark = Color(0xFF9A7430),
+        ribbon = Color(0xFF7A3E9D), shadowStrength = 0.65f
+    )
+    AppVisualTheme.MONSOON_HAVELI -> ShelfMaterials(
+        backTop = Color(0xFFF1DFC8), backBottom = Color(0xFFE3C9A8),
+        boardTopLight = Color(0xFFC98A5A), boardTopDark = Color(0xFFAE6F42),
+        boardFrontTop = Color(0xFFA4643A), boardFrontBottom = Color(0xFF7A4524),
+        edgeHighlight = Color(0x99FFE6C0), grain = Color(0xFF5A2E14), grainAlpha = 0.22f, gloss = 0.06f,
+        plaqueLight = Color(0xFFF7E2AE), plaqueMid = Color(0xFFD9A85C), plaqueDark = Color(0xFF9A6A2A),
+        plaqueText = Color(0xFF231C3A), plaqueEngrave = Color(0xB3FFF6E2),
+        lampGlow = Color(0x2EF5C77E), edgeGlow = Color.Transparent, vine = Color.Transparent,
+        bookendLight = Color(0xFFE0A458), bookendDark = Color(0xFF2E3A6B),
+        ribbon = Color(0xFF2E3A6B), shadowStrength = 0.30f
+    )
+    AppVisualTheme.PARIS_BOOKSHOP -> ShelfMaterials(
+        backTop = Color(0xFFF3EEDF), backBottom = Color(0xFFE6DDC8),
+        boardTopLight = Color(0xFF2F6E52), boardTopDark = Color(0xFF235A42),
+        boardFrontTop = Color(0xFF1F5C43), boardFrontBottom = Color(0xFF123A2A),
+        edgeHighlight = Color(0xB3E6CB7E), grain = Color(0xFF0B2419), grainAlpha = 0.12f, gloss = 0.10f,
+        plaqueLight = Color(0xFFF6E3A8), plaqueMid = Color(0xFFD9B866), plaqueDark = Color(0xFF9C7C30),
+        plaqueText = Color(0xFF15201A), plaqueEngrave = Color(0xB3FFF8E4),
+        lampGlow = Color(0x1FFFE8B0), edgeGlow = Color.Transparent, vine = Color.Transparent,
+        bookendLight = Color(0xFFE6CB7E), bookendDark = Color(0xFF1F5C43),
+        ribbon = Color(0xFFB02A37), shadowStrength = 0.25f
+    )
+    AppVisualTheme.SCRIPTORIUM -> ShelfMaterials(
+        backTop = Color(0xFFF0E3C6), backBottom = Color(0xFFE0CDA6),
+        boardTopLight = Color(0xFFA98457), boardTopDark = Color(0xFF8C6A42),
+        boardFrontTop = Color(0xFF7E5C36), boardFrontBottom = Color(0xFF553C20),
+        edgeHighlight = Color(0x99FFF0CC), grain = Color(0xFF3A2610), grainAlpha = 0.26f, gloss = 0.04f,
+        plaqueLight = Color(0xFFF4DFA6), plaqueMid = Color(0xFFD2A954), plaqueDark = Color(0xFF8E6A28),
+        plaqueText = Color(0xFF5E150E), plaqueEngrave = Color(0xB3FFF4DA),
+        lampGlow = Color(0x2EFFC36E), edgeGlow = Color.Transparent, vine = Color.Transparent,
+        bookendLight = Color(0xFFE8C377), bookendDark = Color(0xFF7E5C36),
+        ribbon = Color(0xFF9E2B1F), shadowStrength = 0.35f
+    )
+    AppVisualTheme.ART_DECO_SALON -> ShelfMaterials(
+        backTop = Color(0xFF151413), backBottom = Color(0xFF0A0A09),
+        boardTopLight = Color(0xFF2A2824), boardTopDark = Color(0xFF1C1B18),
+        boardFrontTop = Color(0xFF161512), boardFrontBottom = Color(0xFF050505),
+        edgeHighlight = Color(0xFFD8B25A), grain = Color.Black, grainAlpha = 0f, gloss = 0.14f,
+        plaqueLight = Color(0xFFF8E3A4), plaqueMid = Color(0xFFD8B25A), plaqueDark = Color(0xFF8E6E26),
+        plaqueText = Color(0xFF0D0D0D), plaqueEngrave = Color(0x99FFF4D6),
+        lampGlow = Color(0x33F0D58C), edgeGlow = Color(0x33D8B25A), vine = Color.Transparent,
+        bookendLight = Color(0xFFF0D58C), bookendDark = Color(0xFF8E6E26),
+        ribbon = Color(0xFFB8232F), shadowStrength = 0.7f
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -394,6 +461,12 @@ private fun spineLookFor(book: BookVolume, theme: AppVisualTheme): SpineLook {
         AppVisualTheme.BOTANICAL -> lerp(cloth, Color(0xFF5C7A4A), 0.12f)
         AppVisualTheme.MIDNIGHT -> lerp(cloth, Color(0xFF1B2A44), 0.12f)
         AppVisualTheme.AMOLED_STARS -> lerp(cloth, Color(0xFF0A0D14), 0.16f)
+        AppVisualTheme.GRAND_LIBRARY -> lerp(cloth, Color(0xFF4A1E10), 0.14f)
+        AppVisualTheme.ENCHANTED_ARCHIVE -> lerp(cloth, Color(0xFF2A1E4A), 0.14f)
+        AppVisualTheme.MONSOON_HAVELI -> lerp(cloth, Color(0xFF9A4A1E), 0.10f)
+        AppVisualTheme.PARIS_BOOKSHOP -> lerp(cloth, Color(0xFF1F5C43), 0.08f)
+        AppVisualTheme.SCRIPTORIUM -> lerp(cloth, Color(0xFF6E4A22), 0.16f)
+        AppVisualTheme.ART_DECO_SALON -> lerp(cloth, Color(0xFF0D0D0D), 0.18f)
     }
     val lightCloth = cloth.luminance() > 0.42f
     val foil = when {
@@ -623,7 +696,9 @@ private fun LibrarySpine(
                     if (book.isPinnedPriority) ", pinned up next" else ""
             }
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) { drawSpineCloth(look, book.isPinnedPriority, ribbon) }
+        // v2.6: the current or pinned book carries a silk ribbon that sways with tilt.
+        val silk = book.isPinnedPriority || book.isCurrentlyReading()
+        Canvas(modifier = Modifier.fillMaxSize()) { drawSpineCloth(look, book.isPinnedPriority && !silk, ribbon) }
         Column(modifier = Modifier.fillMaxSize()) {
             Spacer(Modifier.height(look.height * 0.13f))
             SpineVerticalText(
@@ -646,6 +721,16 @@ private fun LibrarySpine(
                 maxLines = 1,
                 serif = false,
                 letterSpacingSp = 0.6f
+            )
+        }
+        if (silk) {
+            val rw = (look.width * 0.24f).coerceAtMost(5.5.dp)
+            SilkRibbon(
+                color = ribbon,
+                modifier = Modifier
+                    .offset(x = look.width * 0.64f - rw / 2, y = (-10).dp)
+                    .width(rw)
+                    .height(look.height * 0.30f + 10.dp)
             )
         }
     }
@@ -1893,7 +1978,13 @@ private fun LibraryEmptyState(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         LibraryBookend(m)
-                        Spacer(Modifier.weight(1f))
+                        // v2.6: someone has curled up on the empty shelf.
+                        EmptyShelfIllustration(
+                            palette = palette,
+                            modifier = Modifier.weight(1f),
+                            height = 104.dp,
+                            drawShelf = false
+                        )
                         LibraryBookend(m)
                     }
                 }
@@ -1928,6 +2019,7 @@ private fun LibraryListView(
     onRemoveFromWant: (String) -> Unit,
     onOpenInPlayBooks: (BookVolume) -> Unit
 ) {
+    val listContext = androidx.compose.ui.platform.LocalContext.current
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             state = listState,
@@ -1989,6 +2081,13 @@ private fun LibraryListView(
                                 OutlineButton(
                                     text = "Play Books",
                                     onClick = { onOpenInPlayBooks(b) },
+                                    palette = palette,
+                                    height = 34.dp,
+                                    fontSize = 11
+                                )
+                                OutlineButton(
+                                    text = "Amazon",
+                                    onClick = { openOnAmazon(listContext, b) },
                                     palette = palette,
                                     height = 34.dp,
                                     fontSize = 11

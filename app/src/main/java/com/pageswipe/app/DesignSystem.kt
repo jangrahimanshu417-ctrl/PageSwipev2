@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -33,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -89,7 +91,14 @@ data class ThemePalette(
     val isDarkTheme: Boolean
 )
 
-fun paletteForTheme(theme: AppVisualTheme): ThemePalette = when (theme) {
+/**
+ * The palette of a theme. Painted rooms ([isRoomTheme]) also have a [night] look: the same room under
+ * lamplight (deeper surfaces, warmer accents). Other themes ignore [night].
+ */
+fun paletteForTheme(theme: AppVisualTheme, night: Boolean = false): ThemePalette =
+    if (night && theme.isRoomTheme) nightPaletteFor(theme) else dayPaletteFor(theme)
+
+private fun dayPaletteFor(theme: AppVisualTheme): ThemePalette = when (theme) {
     AppVisualTheme.CLEAN_MODERN -> ThemePalette(
         outerBackdrop = Color(0xFFE2DFD8),
         bookCoverFrame = Color(0xFF17253B),
@@ -205,6 +214,335 @@ fun paletteForTheme(theme: AppVisualTheme): ThemePalette = when (theme) {
         onAccent = Color(0xFF05070C),
         isDarkTheme = true
     )
+    AppVisualTheme.GRAND_LIBRARY -> ThemePalette(
+        outerBackdrop = Color(0xFF1A0F0A),
+        bookCoverFrame = Color(0xFF3A1F14),
+        pageSurface = Color(0xFF24150E),
+        pageSecondary = Color(0xFF331D13),
+        pageEdgeStack = Color(0xFF3D2418),
+        primaryText = Color(0xFFF1E4CF),
+        secondaryText = Color(0xFFC4AC8C),
+        accentGold = Color(0xFFD4AF62),
+        accentHighlight = Color(0xFFEBCF8A),
+        positiveGreen = Color(0xFF8FCB9B),
+        negativeCrimson = Color(0xFFE89A8A),
+        cardSurface = Color(0xFF2C1A11),
+        elevatedSurface = Color(0xFF3A2317),
+        storyCardTop = Color(0xFFEFE2C6),
+        storyCardBottom = Color(0xFFDCC59A),
+        storyText = Color(0xFF2A1A10),
+        storyAccent = Color(0xFF1F5B3A),
+        goldButtonStart = Color(0xFFEBCF8A),
+        goldButtonEnd = Color(0xFFB98E45),
+        onAccent = Color(0xFF1A0F0A),
+        isDarkTheme = true
+    )
+    AppVisualTheme.ENCHANTED_ARCHIVE -> ThemePalette(
+        outerBackdrop = Color(0xFF140F24),
+        bookCoverFrame = Color(0xFF231A3D),
+        pageSurface = Color(0xFF1B1530),
+        pageSecondary = Color(0xFF261E42),
+        pageEdgeStack = Color(0xFF2E2550),
+        primaryText = Color(0xFFEEE8FA),
+        secondaryText = Color(0xFFB9AFD6),
+        accentGold = Color(0xFFE6C36F),
+        accentHighlight = Color(0xFFF6DC97),
+        positiveGreen = Color(0xFF86E0B0),
+        negativeCrimson = Color(0xFFF29AA6),
+        cardSurface = Color(0xFF211A3A),
+        elevatedSurface = Color(0xFF2B2249),
+        storyCardTop = Color(0xFFF3EAD3),
+        storyCardBottom = Color(0xFFE1D0A8),
+        storyText = Color(0xFF1E1734),
+        storyAccent = Color(0xFF6B4B9A),
+        goldButtonStart = Color(0xFFF6DC97),
+        goldButtonEnd = Color(0xFFC99B48),
+        onAccent = Color(0xFF140F24),
+        isDarkTheme = true
+    )
+    AppVisualTheme.MONSOON_HAVELI -> ThemePalette(
+        outerBackdrop = Color(0xFFE8D3BC),
+        bookCoverFrame = Color(0xFF2E3A6B),
+        pageSurface = Color(0xFFF7EBDD),
+        pageSecondary = Color(0xFFEFDCC6),
+        pageEdgeStack = Color(0xFFDCC2A2),
+        primaryText = Color(0xFF231C3A),
+        secondaryText = Color(0xFF5B4A5E),
+        accentGold = Color(0xFFA4501F),
+        accentHighlight = Color(0xFFE0A458),
+        positiveGreen = Color(0xFF2F6B3A),
+        negativeCrimson = Color(0xFF9E2A2A),
+        cardSurface = Color(0xFFFFF7EC),
+        elevatedSurface = Color(0xFFFFFAF2),
+        storyCardTop = Color(0xFFF6E7D2),
+        storyCardBottom = Color(0xFFE9D0AE),
+        storyText = Color(0xFF2A1E2E),
+        storyAccent = Color(0xFF2E3A6B),
+        goldButtonStart = Color(0xFFEDB972),
+        goldButtonEnd = Color(0xFFC8813E),
+        onAccent = Color(0xFF22150C),
+        isDarkTheme = false
+    )
+    AppVisualTheme.PARIS_BOOKSHOP -> ThemePalette(
+        outerBackdrop = Color(0xFFDCD6C4),
+        bookCoverFrame = Color(0xFF1E4D3A),
+        pageSurface = Color(0xFFF8F3E6),
+        pageSecondary = Color(0xFFEDE5D2),
+        pageEdgeStack = Color(0xFFD8CCB0),
+        primaryText = Color(0xFF1C2620),
+        secondaryText = Color(0xFF4E5A52),
+        accentGold = Color(0xFF1F5C43),
+        accentHighlight = Color(0xFFD9B866),
+        positiveGreen = Color(0xFF166534),
+        negativeCrimson = Color(0xFF9B2226),
+        cardSurface = Color(0xFFFFFCF4),
+        elevatedSurface = Color(0xFFFFFFFF),
+        storyCardTop = Color(0xFFF6EEDA),
+        storyCardBottom = Color(0xFFE6D8B6),
+        storyText = Color(0xFF1F2A24),
+        storyAccent = Color(0xFF1F5C43),
+        goldButtonStart = Color(0xFFE6CB7E),
+        goldButtonEnd = Color(0xFFBE9A4C),
+        onAccent = Color(0xFF15201A),
+        isDarkTheme = false
+    )
+    AppVisualTheme.SCRIPTORIUM -> ThemePalette(
+        outerBackdrop = Color(0xFFE3D5B5),
+        bookCoverFrame = Color(0xFF5A2E1A),
+        pageSurface = Color(0xFFF6ECD6),
+        pageSecondary = Color(0xFFEDDDBC),
+        pageEdgeStack = Color(0xFFD9C49A),
+        primaryText = Color(0xFF2B1E12),
+        secondaryText = Color(0xFF5E4B36),
+        accentGold = Color(0xFF9E2B1F),
+        accentHighlight = Color(0xFFD9A84E),
+        positiveGreen = Color(0xFF3F6B2A),
+        negativeCrimson = Color(0xFF8E1F1F),
+        cardSurface = Color(0xFFFBF3E0),
+        elevatedSurface = Color(0xFFFFF8E8),
+        storyCardTop = Color(0xFFF3E6C8),
+        storyCardBottom = Color(0xFFE4CFA0),
+        storyText = Color(0xFF2B1E12),
+        storyAccent = Color(0xFF9E2B1F),
+        goldButtonStart = Color(0xFFE8C377),
+        goldButtonEnd = Color(0xFFBF9140),
+        onAccent = Color(0xFF22160B),
+        isDarkTheme = false
+    )
+    AppVisualTheme.ART_DECO_SALON -> ThemePalette(
+        outerBackdrop = Color(0xFF0D0D0D),
+        bookCoverFrame = Color(0xFF1A1A1A),
+        pageSurface = Color(0xFF141414),
+        pageSecondary = Color(0xFF1E1E1E),
+        pageEdgeStack = Color(0xFF262420),
+        primaryText = Color(0xFFF4EEE2),
+        secondaryText = Color(0xFFBDB4A2),
+        accentGold = Color(0xFFD8B25A),
+        accentHighlight = Color(0xFFF0D58C),
+        positiveGreen = Color(0xFF7FD1A8),
+        negativeCrimson = Color(0xFFF08A8A),
+        cardSurface = Color(0xFF1A1918),
+        elevatedSurface = Color(0xFF24221F),
+        storyCardTop = Color(0xFFF3EBD8),
+        storyCardBottom = Color(0xFFE2D2AC),
+        storyText = Color(0xFF151412),
+        storyAccent = Color(0xFF7A5A1A),
+        goldButtonStart = Color(0xFFF0D58C),
+        goldButtonEnd = Color(0xFFBF9443),
+        onAccent = Color(0xFF0D0D0D),
+        isDarkTheme = true
+    )
+}
+
+/** The same room under lamplight. Non-room themes have no night look. */
+private fun nightPaletteFor(theme: AppVisualTheme): ThemePalette = when (theme) {
+    AppVisualTheme.VINTAGE_STUDY -> ThemePalette(
+        outerBackdrop = Color(0xFF0A0705),
+        bookCoverFrame = Color(0xFF231A12),
+        pageSurface = Color(0xFF140F0A),
+        pageSecondary = Color(0xFF211910),
+        pageEdgeStack = Color(0xFF2A2017),
+        primaryText = Color(0xFFF0E5CF),
+        secondaryText = Color(0xFFBBA98A),
+        accentGold = Color(0xFFD9AF62),
+        accentHighlight = Color(0xFFEDCF8E),
+        positiveGreen = Color(0xFF9CCB8A),
+        negativeCrimson = Color(0xFFE59A88),
+        cardSurface = Color(0xFF1C150F),
+        elevatedSurface = Color(0xFF281F16),
+        storyCardTop = Color(0xFFE6D6B6),
+        storyCardBottom = Color(0xFFD4BE92),
+        storyText = Color(0xFF2A2119),
+        storyAccent = Color(0xFF7D5E2A),
+        goldButtonStart = Color(0xFFEDCF8E),
+        goldButtonEnd = Color(0xFFBD9250),
+        onAccent = Color(0xFF140F0A),
+        isDarkTheme = true
+    )
+    AppVisualTheme.BOTANICAL -> ThemePalette(
+        outerBackdrop = Color(0xFF0D1810),
+        bookCoverFrame = Color(0xFF1F3524),
+        pageSurface = Color(0xFF122016),
+        pageSecondary = Color(0xFF1A2C1F),
+        pageEdgeStack = Color(0xFF223626),
+        primaryText = Color(0xFFE9F0E0),
+        secondaryText = Color(0xFFB3C2AA),
+        accentGold = Color(0xFFD6C678),
+        accentHighlight = Color(0xFFE8DA96),
+        positiveGreen = Color(0xFF8FD6A0),
+        negativeCrimson = Color(0xFFF19A8A),
+        cardSurface = Color(0xFF17271B),
+        elevatedSurface = Color(0xFF1F3224),
+        storyCardTop = Color(0xFFEEF0DC),
+        storyCardBottom = Color(0xFFD9DFB8),
+        storyText = Color(0xFF1D2B1F),
+        storyAccent = Color(0xFF46631F),
+        goldButtonStart = Color(0xFFE8DA96),
+        goldButtonEnd = Color(0xFFB9A456),
+        onAccent = Color(0xFF0D1810),
+        isDarkTheme = true
+    )
+    AppVisualTheme.GRAND_LIBRARY -> ThemePalette(
+        outerBackdrop = Color(0xFF0F0805),
+        bookCoverFrame = Color(0xFF2A160D),
+        pageSurface = Color(0xFF180D08),
+        pageSecondary = Color(0xFF24130B),
+        pageEdgeStack = Color(0xFF2E1A10),
+        primaryText = Color(0xFFF4E6CC),
+        secondaryText = Color(0xFFC9AD86),
+        accentGold = Color(0xFFE2B866),
+        accentHighlight = Color(0xFFF2D38C),
+        positiveGreen = Color(0xFF9AD3A4),
+        negativeCrimson = Color(0xFFEFA08C),
+        cardSurface = Color(0xFF20120B),
+        elevatedSurface = Color(0xFF2C1810),
+        storyCardTop = Color(0xFFEADAB8),
+        storyCardBottom = Color(0xFFD6BC8A),
+        storyText = Color(0xFF26170C),
+        storyAccent = Color(0xFF1D5636),
+        goldButtonStart = Color(0xFFF2D38C),
+        goldButtonEnd = Color(0xFFC6974A),
+        onAccent = Color(0xFF140A05),
+        isDarkTheme = true
+    )
+    AppVisualTheme.ENCHANTED_ARCHIVE -> ThemePalette(
+        outerBackdrop = Color(0xFF07061A),
+        bookCoverFrame = Color(0xFF15112E),
+        pageSurface = Color(0xFF0E0B22),
+        pageSecondary = Color(0xFF18132F),
+        pageEdgeStack = Color(0xFF201A3D),
+        primaryText = Color(0xFFF0EBFB),
+        secondaryText = Color(0xFFB3A9D3),
+        accentGold = Color(0xFFF0C56A),
+        accentHighlight = Color(0xFFFFE09A),
+        positiveGreen = Color(0xFF86E0B0),
+        negativeCrimson = Color(0xFFF29AA6),
+        cardSurface = Color(0xFF141030),
+        elevatedSurface = Color(0xFF1D1840),
+        storyCardTop = Color(0xFFF0E5CA),
+        storyCardBottom = Color(0xFFDCC89C),
+        storyText = Color(0xFF1A1430),
+        storyAccent = Color(0xFF5E418C),
+        goldButtonStart = Color(0xFFFFE09A),
+        goldButtonEnd = Color(0xFFD1A04A),
+        onAccent = Color(0xFF0B0820),
+        isDarkTheme = true
+    )
+    AppVisualTheme.MONSOON_HAVELI -> ThemePalette(
+        outerBackdrop = Color(0xFF0E1026),
+        bookCoverFrame = Color(0xFF1C2350),
+        pageSurface = Color(0xFF141836),
+        pageSecondary = Color(0xFF1E2448),
+        pageEdgeStack = Color(0xFF262D57),
+        primaryText = Color(0xFFF3E8DA),
+        secondaryText = Color(0xFFC2B5B0),
+        accentGold = Color(0xFFE8A85A),
+        accentHighlight = Color(0xFFF5C77E),
+        positiveGreen = Color(0xFF8FD6A0),
+        negativeCrimson = Color(0xFFF19A8A),
+        cardSurface = Color(0xFF1A1F42),
+        elevatedSurface = Color(0xFF232A52),
+        storyCardTop = Color(0xFFF3E3CB),
+        storyCardBottom = Color(0xFFE2C79E),
+        storyText = Color(0xFF231C3A),
+        storyAccent = Color(0xFF9A4A1E),
+        goldButtonStart = Color(0xFFF5C77E),
+        goldButtonEnd = Color(0xFFCB8A3E),
+        onAccent = Color(0xFF140F1E),
+        isDarkTheme = true
+    )
+    AppVisualTheme.PARIS_BOOKSHOP -> ThemePalette(
+        outerBackdrop = Color(0xFF0C1712),
+        bookCoverFrame = Color(0xFF173A2B),
+        pageSurface = Color(0xFF10201A),
+        pageSecondary = Color(0xFF183026),
+        pageEdgeStack = Color(0xFF1F3A2E),
+        primaryText = Color(0xFFF2EBDA),
+        secondaryText = Color(0xFFBCC2B0),
+        accentGold = Color(0xFFE2BE6A),
+        accentHighlight = Color(0xFFF2D58E),
+        positiveGreen = Color(0xFF8FD6A0),
+        negativeCrimson = Color(0xFFF19A8A),
+        cardSurface = Color(0xFF15281F),
+        elevatedSurface = Color(0xFF1D3529),
+        storyCardTop = Color(0xFFF2E8CF),
+        storyCardBottom = Color(0xFFDFCDA2),
+        storyText = Color(0xFF18261F),
+        storyAccent = Color(0xFF1F5C43),
+        goldButtonStart = Color(0xFFF2D58E),
+        goldButtonEnd = Color(0xFFC89F4C),
+        onAccent = Color(0xFF0C1712),
+        isDarkTheme = true
+    )
+    AppVisualTheme.SCRIPTORIUM -> ThemePalette(
+        outerBackdrop = Color(0xFF140C06),
+        bookCoverFrame = Color(0xFF3A1E10),
+        pageSurface = Color(0xFF1E140B),
+        pageSecondary = Color(0xFF2A1C10),
+        pageEdgeStack = Color(0xFF332414),
+        primaryText = Color(0xFFF3E4C6),
+        secondaryText = Color(0xFFC8B18C),
+        accentGold = Color(0xFFE07A5F),
+        accentHighlight = Color(0xFFEBC678),
+        positiveGreen = Color(0xFF9CCB8A),
+        negativeCrimson = Color(0xFFEF9A88),
+        cardSurface = Color(0xFF251A0F),
+        elevatedSurface = Color(0xFF312314),
+        storyCardTop = Color(0xFFEEDDB8),
+        storyCardBottom = Color(0xFFDAC08C),
+        storyText = Color(0xFF2B1E12),
+        storyAccent = Color(0xFF9E2B1F),
+        goldButtonStart = Color(0xFFEBC678),
+        goldButtonEnd = Color(0xFFC0913E),
+        onAccent = Color(0xFF1A1008),
+        isDarkTheme = true
+    )
+    AppVisualTheme.ART_DECO_SALON -> ThemePalette(
+        outerBackdrop = Color(0xFF050505),
+        bookCoverFrame = Color(0xFF121110),
+        pageSurface = Color(0xFF0B0B0A),
+        pageSecondary = Color(0xFF151412),
+        pageEdgeStack = Color(0xFF1D1B17),
+        primaryText = Color(0xFFF6EFDF),
+        secondaryText = Color(0xFFC2B79F),
+        accentGold = Color(0xFFE6BC5C),
+        accentHighlight = Color(0xFFF8DE92),
+        positiveGreen = Color(0xFF7FD1A8),
+        negativeCrimson = Color(0xFFF08A8A),
+        cardSurface = Color(0xFF121110),
+        elevatedSurface = Color(0xFF1C1A16),
+        storyCardTop = Color(0xFFF0E6CE),
+        storyCardBottom = Color(0xFFDDCA9C),
+        storyText = Color(0xFF141210),
+        storyAccent = Color(0xFF7A5A1A),
+        goldButtonStart = Color(0xFFF8DE92),
+        goldButtonEnd = Color(0xFFC99A44),
+        onAccent = Color(0xFF050505),
+        isDarkTheme = true
+    )
+    AppVisualTheme.CLEAN_MODERN,
+    AppVisualTheme.MIDNIGHT,
+    AppVisualTheme.AMOLED_STARS -> dayPaletteFor(theme)
 }
 
 /** Material colour scheme derived from the palette so dialogs, menus, sliders, switches and text fields match. */
@@ -268,8 +606,11 @@ fun SerifHeading(
     modifier: Modifier = Modifier,
     fontSize: Int = 24,
     color: Color = palette.primaryText,
-    maxLines: Int = 3
+    maxLines: Int = 3,
+    textAlign: TextAlign? = null
 ) {
+    // v2.6: a gentle ink bleed on display headings in the painted rooms.
+    val bleed = LocalRoomEffects.current.isRoom
     Text(
         text,
         modifier = modifier,
@@ -278,7 +619,9 @@ fun SerifHeading(
         lineHeight = (fontSize * 1.2f).sp,
         color = color,
         maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis
+        overflow = TextOverflow.Ellipsis,
+        textAlign = textAlign,
+        style = if (bleed) LocalTextStyle.current.copy(shadow = inkBleedShadow(color)) else LocalTextStyle.current
     )
 }
 
@@ -291,10 +634,12 @@ fun DossierCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(18.dp)
+    val paper = LocalRoomEffects.current.isRoom
     Column(
         modifier = modifier
             .clip(shape)
             .background(palette.cardSurface)
+            .paperGrain(paper, alpha = if (palette.isDarkTheme) 0.22f else 0.30f)
             .border(
                 if (highlighted) 1.5.dp else 1.dp,
                 palette.hairline(if (highlighted) 0.75f else 0.32f),
@@ -765,25 +1110,33 @@ private fun CoverOrnament(foil: Color, modifier: Modifier = Modifier) {
 
 /** Cover face: real cover photo via coil, designed clothbound cover as placeholder / fallback. */
 @Composable
-fun CoverFace(book: BookVolume, modifier: Modifier = Modifier) {
+fun CoverFace(book: BookVolume, modifier: Modifier = Modifier, goldFoil: Boolean = true) {
     val coverUrl = remember(book.id, book.customCoverUrl, book.isbn) { book.resolvedCoverUrl() }
-    Box(modifier = modifier.background(book.bindingColor)) {
-        if (coverUrl != null) {
-            SubcomposeAsyncImage(
-                model = coverUrl,
-                contentDescription = book.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                loading = { DesignedClothCover(book, Modifier.fillMaxSize()) },
-                error = { DesignedClothCover(book, Modifier.fillMaxSize()) }
-            )
-        } else {
-            DesignedClothCover(book, Modifier.fillMaxSize())
+    val tilt = LocalTilt.current
+    val calm = LocalRoomEffects.current.calmMotion
+    Box(modifier = modifier.background(book.bindingColor).clipToBounds()) {
+        // v2.6: the cover shifts 2–4 dp with tilt (parallax), under a moving gold-leaf sheen.
+        Box(modifier = Modifier.fillMaxSize().coverParallax(tilt, calm)) {
+            if (coverUrl != null) {
+                SubcomposeAsyncImage(
+                    model = coverUrl,
+                    contentDescription = book.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    loading = { DesignedClothCover(book, Modifier.fillMaxSize()) },
+                    error = { DesignedClothCover(book, Modifier.fillMaxSize()) }
+                )
+            } else {
+                DesignedClothCover(book, Modifier.fillMaxSize())
+            }
         }
         // Spine crease and soft sheen
         Box(
             modifier = Modifier.fillMaxSize().background(SpineSheenBrush)
         )
+        if (goldFoil) {
+            GoldFoilSheen(tint = foilSheenTint(book.foilColor))
+        }
     }
 }
 

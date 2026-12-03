@@ -17,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -426,12 +427,15 @@ fun ReadingConstellationCard(
         }
         val sel = constellation.stars.getOrNull(selected)
         when {
-            constellation.isEmpty -> Text(
-                "Your sky is still dark. Rate, save or skip a few books and your genres, authors and themes will appear here as stars.",
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = palette.secondaryText
-            )
+            constellation.isEmpty -> Column {
+                EmptyShelfIllustration(palette = palette, height = 72.dp)
+                Text(
+                    "Your sky is still dark. Rate, save or skip a few books and your genres, authors and themes will appear here as stars.",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = palette.secondaryText
+                )
+            }
             sel != null -> Text(
                 "✦ ${sel.label} — ${sel.detail}",
                 fontSize = 12.sp,

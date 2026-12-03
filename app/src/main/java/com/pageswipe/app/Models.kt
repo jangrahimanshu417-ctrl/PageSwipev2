@@ -48,8 +48,30 @@ enum class AppVisualTheme(val label: String, val description: String) {
     CLEAN_MODERN("Clean & Modern", "Minimalist crisp book paper & calm contrast"),
     BOTANICAL("Botanical Conservatory", "Soft greens, paper textures and garden calm"),
     MIDNIGHT("Midnight Lounge", "Deep navy reading room with warm lamp light"),
-    AMOLED_STARS("AMOLED Night Sky", "Pure black page with a field of stars")
+    AMOLED_STARS("AMOLED Night Sky", "Pure black page with a field of stars"),
+    GRAND_LIBRARY("The Grand Library", "Mahogany stacks, green banker's lamps and a brass rolling ladder"),
+    ENCHANTED_ARCHIVE("The Enchanted Archive", "Floating candles, gliding books and a slowly turning starry ceiling"),
+    MONSOON_HAVELI("Monsoon Haveli", "Carved jharokha arches, brass diyas and rain on terracotta"),
+    PARIS_BOOKSHOP("Paris Bookshop", "Stacked books, chalkboards and a green-and-gold shopfront at dusk"),
+    SCRIPTORIUM("Scriptorium", "Parchment, red-ink rubrics and quiet candlelight"),
+    ART_DECO_SALON("Art Deco Salon", "Black lacquer, gold sunbursts and geometric frames")
 }
+
+/** Painted reading rooms: a backdrop, ambience, the pull-chain lamp and day / night palettes. */
+val AppVisualTheme.isRoomTheme: Boolean
+    get() = when (this) {
+        AppVisualTheme.VINTAGE_STUDY,
+        AppVisualTheme.BOTANICAL,
+        AppVisualTheme.GRAND_LIBRARY,
+        AppVisualTheme.ENCHANTED_ARCHIVE,
+        AppVisualTheme.MONSOON_HAVELI,
+        AppVisualTheme.PARIS_BOOKSHOP,
+        AppVisualTheme.SCRIPTORIUM,
+        AppVisualTheme.ART_DECO_SALON -> true
+        AppVisualTheme.CLEAN_MODERN,
+        AppVisualTheme.MIDNIGHT,
+        AppVisualTheme.AMOLED_STARS -> false
+    }
 
 enum class ShelfVibe(val label: String, val shortBadge: String, val weight: Int) {
     UNRATED("Not rated yet", "Unrated", 0),

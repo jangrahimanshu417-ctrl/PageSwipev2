@@ -1,0 +1,371 @@
+package com.pageswipe.app
+
+import android.content.Context
+import android.provider.Settings
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.time.LocalTime
+import kotlin.math.max
+
+// ---------------------------------------------------------------------------
+// v2.6 painted rooms: day / night lighting state, backdrop resources, calm motion,
+// the pull-chain brass lamp and the light wash that carries the room from day to night.
+// ---------------------------------------------------------------------------
+
+/** How a painted room is lit. Persisted by name in [ReaderExtras.roomLighting]. */
+enum class RoomLighting(val label: String) {
+    AUTO("Follow time of day"),
+    DAY("Day"),
+    NIGHT("Night");
+
+    fun isNight(clockNight: Boolean): Boolean = when (this) {
+        AUTO -> clockNight
+        DAY -> false
+        NIGHT -> true
+    }
+
+    companion object {
+        fun fromName(name: String?): RoomLighting = entries.firstOrNull { it.name == name } ?: AUTO
+    }
+}
+
+object RoomClock {
+    /** Night between 19:00 and 06:00 local time. */
+    fun isNightAt(time: LocalTime): Boolean = time.hour >= 19 || time.hour < 6
+
+    fun isNightNow(): Boolean = isNightAt(LocalTime.now())
+}
+
+/** The painted backdrop of a room, or null for themes without one. */
+fun roomBackdropRes(theme: AppVisualTheme, night: Boolean): Int? = when (theme) {
+    AppVisualTheme.VINTAGE_STUDY -> if (night) R.drawable.room_vintage_study_night else R.drawable.room_vintage_study_day
+    AppVisualTheme.BOTANICAL -> if (night) R.drawable.room_botanical_night else R.drawable.room_botanical_day
+    AppVisualTheme.GRAND_LIBRARY -> if (night) R.drawable.room_grand_library_night else R.drawable.room_grand_library_day
+    AppVisualTheme.ENCHANTED_ARCHIVE -> if (night) R.drawable.room_enchanted_archive_night else R.drawable.room_enchanted_archive_day
+    AppVisualTheme.MONSOON_HAVELI -> if (night) R.drawable.room_monsoon_haveli_night else R.drawable.room_monsoon_haveli_day
+    AppVisualTheme.PARIS_BOOKSHOP -> if (night) R.drawable.room_paris_bookshop_night else R.drawable.room_paris_bookshop_day
+    AppVisualTheme.SCRIPTORIUM -> if (night) R.drawable.room_scriptorium_night else R.drawable.room_scriptorium_day
+    AppVisualTheme.ART_DECO_SALON -> if (night) R.drawable.room_art_deco_salon_night else R.drawable.room_art_deco_salon_day
+    AppVisualTheme.CLEAN_MODERN,
+    AppVisualTheme.MIDNIGHT,
+    AppVisualTheme.AMOLED_STARS -> null
+}
+
+/** What every decorative layer needs to know about the current room. */
+@Stable
+data class RoomEffects(
+    val theme: AppVisualTheme = AppVisualTheme.MIDNIGHT,
+    val night: Boolean = false,
+    val calmMotion: Boolean = false
+) {
+    val isRoom: Boolean get() = theme.isRoomTheme
+}
+
+val LocalRoomEffects = compositionLocalOf { RoomEffects() }
+
+/** True when the system animator duration scale is 0 (Remove animations / battery saver). */
+fun systemAnimationsOff(context: Context): Boolean = runCatching {
+    Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+}.getOrDefault(false)
+
+@Composable
+fun rememberSystemAnimationsOff(): Boolean {
+    val context = LocalContext.current
+    return remember(context) { systemAnimationsOff(context) }
+}
+
+// ---------------------------------------------------------------------------
+// The backdrop, camera and room life live in RoomLife.kt.
+// ---------------------------------------------------------------------------
+
+/** Four-point star glint. */
+fun DrawScope.drawSparkle(x: Float, y: Float, r: Float, color: Color) {
+    if (r <= 0.1f) return
+    drawLine(color, Offset(x - r, y), Offset(x + r, y), strokeWidth = r * 0.22f)
+    drawLine(color, Offset(x, y - r), Offset(x, y + r), strokeWidth = r * 0.22f)
+    drawCircle(color, radius = r * 0.22f, center = Offset(x, y))
+}
+
+// ---------------------------------------------------------------------------
+// Light wash: a radial wash spreading from the lamp while the palette swaps under it.
+// ---------------------------------------------------------------------------
+
+@Stable
+class LightWashState {
+    val progress = Animatable(0f)
+    var origin by mutableStateOf(Offset.Zero)
+    var warm by mutableStateOf(true)
+    var calm by mutableStateOf(false)
+    var active by mutableStateOf(false)
+
+    /** Where the lamp hangs (root coordinates), for washes not started by a pull. */
+    var lampOrigin: Offset = Offset.Zero
+
+    /** Plays the wash and calls [onSwap] at its brightest moment. */
+    suspend fun play(from: Offset, toNight: Boolean, calmMotion: Boolean, onSwap: () -> Unit) {
+        origin = from
+        warm = toNight
+        calm = calmMotion
+        active = true
+        progress.snapTo(0f)
+        if (calmMotion) {
+            progress.animateTo(0.45f, tween(160))
+            onSwap()
+            progress.animateTo(1f, tween(220))
+        } else {
+            progress.animateTo(0.45f, tween(320, easing = LinearOutSlowInEasing))
+            onSwap()
+            progress.animateTo(1f, tween(380, easing = FastOutSlowInEasing))
+        }
+        active = false
+    }
+}
+
+@Composable
+fun rememberLightWashState(): LightWashState = remember { LightWashState() }
+
+@Composable
+fun LightWashOverlay(state: LightWashState, modifier: Modifier = Modifier) {
+    if (!state.active) return
+    Canvas(modifier = modifier.fillMaxSize()) {
+        val p = state.progress.value
+        val peak = if (p < 0.45f) p / 0.45f else (1f - p) / 0.55f
+        val color = if (state.warm) Color(0xFFFFC46B) else Color(0xFFEAF3FF)
+        if (state.calm) {
+            drawRect(color.copy(alpha = 0.28f * peak))
+            return@Canvas
+        }
+        val maxR = max(size.width, size.height) * 1.35f
+        val eased = 1f - (1f - p) * (1f - p)
+        val r = (maxR * eased).coerceAtLeast(1f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                0f to color.copy(alpha = 0.62f * peak),
+                0.55f to color.copy(alpha = 0.40f * peak),
+                1f to Color.Transparent,
+                center = state.origin,
+                radius = r
+            ),
+            radius = r,
+            center = state.origin
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pull-chain brass lamp
+// ---------------------------------------------------------------------------
+
+/**
+ * A small brass hanging lamp with a beaded chain. Drag the chain down (or tap) to switch the room
+ * between day and night; [onPull] gets the lamp's centre in root coordinates for the light wash.
+ */
+@Composable
+fun PullChainLamp(
+    night: Boolean,
+    calmMotion: Boolean,
+    onPull: (Offset) -> Unit,
+    modifier: Modifier = Modifier,
+    onPositioned: ((Offset) -> Unit)? = null,
+    width: Dp = 30.dp,
+    height: Dp = 50.dp
+) {
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val pull = remember { Animatable(0f) }
+    val sway = remember { Animatable(0f) }
+    var center by remember { mutableStateOf(Offset.Zero) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val maxPullPx = with(density) { 22.dp.toPx() }
+    val triggerPx = with(density) { 12.dp.toPx() }
+    var glow by remember { mutableFloatStateOf(if (night) 1f else 0f) }
+    LaunchedEffect(night) {
+        val target = if (night) 1f else 0f
+        if (calmMotion) {
+            glow = target
+        } else {
+            val a = Animatable(glow)
+            a.animateTo(target, tween(500)) { glow = value }
+        }
+    }
+
+    fun trigger() {
+        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        onPull(center)
+        if (!calmMotion) {
+            scope.launch {
+                sway.snapTo(9f)
+                sway.animateTo(0f, spring(dampingRatio = 0.18f, stiffness = 60f))
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .size(width, height)
+            .onGloballyPositioned { coords ->
+                center = coords.boundsInRoot().center
+                onPositioned?.invoke(center)
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClickLabel = if (night) "Pull the lamp chain: switch the room to day" else "Pull the lamp chain: switch the room to night",
+                role = Role.Button
+            ) {
+                scope.launch {
+                    if (!calmMotion) {
+                        pull.animateTo(triggerPx * 1.2f, tween(90))
+                    }
+                    trigger()
+                    pull.animateTo(0f, spring(dampingRatio = 0.32f, stiffness = Spring.StiffnessMediumLow))
+                }
+            }
+            .pointerInput(calmMotion) {
+                var fired = false
+                detectVerticalDragGestures(
+                    onDragStart = { fired = false },
+                    onDragEnd = {
+                        scope.launch {
+                            if (!fired && pull.value >= triggerPx) {
+                                fired = true
+                                trigger()
+                            }
+                            pull.animateTo(0f, spring(dampingRatio = 0.3f, stiffness = Spring.StiffnessMediumLow))
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch { pull.animateTo(0f, spring(dampingRatio = 0.4f, stiffness = Spring.StiffnessMedium)) }
+                    }
+                ) { change, dragAmount ->
+                    change.consume()
+                    val next = (pull.value + dragAmount * 0.6f).coerceIn(0f, maxPullPx)
+                    scope.launch { pull.snapTo(next) }
+                }
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawBrassLamp(pull.value, sway.value, glow)
+        }
+    }
+}
+
+private fun DrawScope.drawBrassLamp(pullPx: Float, swayDeg: Float, glow: Float) {
+    val w = size.width
+    val h = size.height
+    val dp1 = density
+    val cx = w / 2f
+    val shadeTop = h * 0.10f
+    val shadeBottom = h * 0.40f
+    val brassLight = Color(0xFFF3D98E)
+    val brassMid = Color(0xFFC9A04E)
+    val brassDark = Color(0xFF7E5E22)
+    rotate(degrees = swayDeg * 0.25f, pivot = Offset(cx, -h * 0.6f)) {
+        // Cord from above the bar.
+        drawLine(brassDark, Offset(cx, -h * 0.6f), Offset(cx, shadeTop), strokeWidth = 1.2f * dp1)
+        // Warm light below the shade when the lamp is on.
+        if (glow > 0.01f) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(Color(0xFFFFD27A).copy(alpha = 0.55f * glow), Color(0xFFFFB04A).copy(alpha = 0.18f * glow), Color.Transparent),
+                    center = Offset(cx, shadeBottom),
+                    radius = w * 0.9f
+                ),
+                radius = w * 0.9f,
+                center = Offset(cx, shadeBottom)
+            )
+        }
+        // Dome shade.
+        val shade = Path().apply {
+            moveTo(cx - w * 0.08f, shadeTop)
+            cubicTo(cx - w * 0.30f, shadeTop + h * 0.04f, cx - w * 0.42f, shadeBottom - h * 0.06f, cx - w * 0.46f, shadeBottom)
+            lineTo(cx + w * 0.46f, shadeBottom)
+            cubicTo(cx + w * 0.42f, shadeBottom - h * 0.06f, cx + w * 0.30f, shadeTop + h * 0.04f, cx + w * 0.08f, shadeTop)
+            close()
+        }
+        drawPath(
+            shade,
+            brush = Brush.horizontalGradient(
+                listOf(brassDark, brassMid, brassLight, brassMid, brassDark),
+                startX = cx - w * 0.46f,
+                endX = cx + w * 0.46f
+            )
+        )
+        drawPath(shade, color = brassDark.copy(alpha = 0.7f), style = Stroke(width = 0.8f * dp1))
+        drawCircle(brassLight, radius = 1.8f * dp1, center = Offset(cx, shadeTop))
+        // Bulb.
+        val bulb = androidx.compose.ui.graphics.lerp(Color(0xFFE9E1CF), Color(0xFFFFF1B8), glow)
+        drawOval(bulb, topLeft = Offset(cx - 3.2f * dp1, shadeBottom - 2.4f * dp1), size = Size(6.4f * dp1, 5f * dp1))
+        // Beaded chain, off-centre, stretching with the pull.
+        val chainX = cx + w * 0.26f
+        val chainTop = shadeBottom - 1f * dp1
+        val chainLen = h * 0.40f + pullPx
+        val beads = 7
+        for (i in 0..beads) {
+            val y = chainTop + chainLen * i / beads
+            drawCircle(brassMid, radius = 1.15f * dp1, center = Offset(chainX, y))
+        }
+        // Pull bead.
+        val endY = chainTop + chainLen + 3.5f * dp1
+        drawLine(brassDark, Offset(chainX, chainTop + chainLen), Offset(chainX, endY - 2.5f * dp1), strokeWidth = 0.8f * dp1)
+        drawOval(
+            brush = Brush.verticalGradient(listOf(brassLight, brassDark), startY = endY - 3f * dp1, endY = endY + 4f * dp1),
+            topLeft = Offset(chainX - 2.6f * dp1, endY - 3f * dp1),
+            size = Size(5.2f * dp1, 7f * dp1)
+        )
+    }
+}
+
+/** Polls the clock once a minute so AUTO lighting turns at 19:00 / 06:00 without a restart. */
+@Composable
+fun rememberClockNight(): Boolean {
+    var clockNight by remember { mutableStateOf(RoomClock.isNightNow()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            clockNight = RoomClock.isNightNow()
+        }
+    }
+    return clockNight
+}

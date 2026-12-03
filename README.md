@@ -95,6 +95,18 @@ This APK is debug-signed for personal testing, not a Play Store release. GitHub 
 - **Blind Date** now has its own gift-wrapped card at the top of For You, and a menu entry.
 - Backups now include finish dates, earned bookplates, saved friends' codes, reminder and lighting settings. Older backups still restore (this phone's bookplates, friends and settings are kept).
 
+## New in v2.6 — living rooms
+
+- **Six new rooms:** The Grand Library, The Enchanted Archive, Monsoon Haveli, Paris Bookshop, Scriptorium and Art Deco Salon join Vintage Study and Botanical Conservatory as painted rooms. Each has a day and a night painting and palette.
+- **Rooms that move:** the painting breathes (a slow camera drift that also follows phone tilt), window light sways with dust floating in it, and every flame and lamp flickers. Each room has its own life: floating candles, gliding books and shooting stars in the Enchanted Archive; rain, ripples, drips and distant lightning in the Haveli; fireflies at night and butterflies by day in the conservatory; string lights, river shimmer and coffee steam in Paris; candle smoke and ink glints in the Scriptorium; a gleam across the gold sunburst in the Art Deco Salon; a turning record in the Vintage Study; banker's lamps in the Grand Library.
+- **Pull-chain brass lamp:** in a painted room, pull the lamp's chain (top right) or tap it. Light washes out from the lamp and the room switches between day and night. Menu → **Follow time of day** goes back to automatic: night from 7 pm to 6 am.
+- **The Corridor:** menu → **Change room** opens a corridor of doors. Swipe along, then tap a door: it swings open and you step into the room. A one-time banner points the way.
+- **Details:** covers have a gold-foil sheen that moves when you tilt the phone. A silk ribbon hangs from the book you're reading, on the desk and on the shelf, and sways when you scroll or tilt. Painted rooms add paper grain, an ink-bleed effect on headings and deckled edges on the quote card. Empty screens show a cat asleep on a shelf (an owl in the Enchanted Archive). A flipbook replaces the spinners, and an hourglass appears on long waits.
+- **Festivals & seasons** (menu → **Festival decorations**, on by default): Diwali diyas, Holi colour, Eid lanterns, Christmas lights, New Year confetti, monsoon rain on the glass, winter frost and autumn leaves, chosen by your phone's date. The Diwali, Holi and Eid dates for 2026–2035 were checked against timeanddate.com and drikpanchang.com.
+- **Calm motion** (menu, off by default): still light with no particles, sway or foil motion. It also switches on automatically when Android's animations are turned off.
+- Backups include the new settings: room lighting, festival decorations, calm motion and the Corridor hint.
+- The swipe card does a real page curl in every painted room, and a swiped book lands on the Bookshelf.
+
 ## Local backup / restore
 
 Open the top-right menu and choose **Save backup** (also on the Reading DNA tab as **Save Local Backup**) to save a JSON file to a folder on your device. Choose **Restore backup** to load a saved file. The backup includes your books, reactions and ratings (including how often you skipped each book), what you are reading (page, reading log and highlights), finish dates, bookplates, saved friends' taste codes, reminder and lighting settings, selected genres, theme, Reading DNA baseline and any turn-offs you unmuted. Live DNA is recalculated on restore.
