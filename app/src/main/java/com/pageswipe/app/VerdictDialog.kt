@@ -149,7 +149,7 @@ private fun lighten(c: Color, f: Float) = lerp(c, Color.White, f)
 private fun darken(c: Color, f: Float) = lerp(c, Color.Black, f)
 
 /** Draws an organic, scalloped wax seal with an embossed inner ring, centred in the draw area. */
-private fun DrawScope.drawWaxSealBody(wax: Color, seed: Float, rim: Color?, detailed: Boolean = true) {
+internal fun DrawScope.drawWaxSealBody(wax: Color, seed: Float, rim: Color?, detailed: Boolean = true) {
     val c = center
     val r = size.minDimension / 2f * 0.9f
     val path = Path()

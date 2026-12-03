@@ -965,7 +965,16 @@ fun WantToReadShelfTab(
     onTogglePinPriority: (String) -> Unit,
     onMarkFinishedAndRate: (BookVolume) -> Unit,
     onRemoveFromWant: (String) -> Unit,
-    onOpenInPlayBooks: (BookVolume) -> Unit
+    onOpenInPlayBooks: (BookVolume) -> Unit,
+    readingPace: ReadingPace = ReadingPace(ReadingDeskLogic.DEFAULT_PAGES_PER_HOUR, false),
+    readDays: Set<Long> = emptySet(),
+    deskOpen: Boolean = false,
+    onSetDeskOpen: (Boolean) -> Unit = {},
+    onStartReading: (String) -> Unit = {},
+    onStopReading: (String) -> Unit = {},
+    onUpdatePage: (String, Int) -> Unit = { _, _ -> },
+    onSaveHighlight: (String, BookHighlight) -> Unit = { _, _ -> },
+    onDeleteHighlight: (String, String) -> Unit = { _, _ -> }
 ) {
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -993,6 +1002,9 @@ fun WantToReadShelfTab(
     var detailId by remember { mutableStateOf<String?>(null) }
     val detailBook = detailId?.let { id -> wantBooks.firstOrNull { it.id == id } }
     val revealedShelves = remember { HashSet<String>() }
+    val readingBooks = remember(wantBooks) {
+        wantBooks.filter { it.isCurrentlyReading() }.sortedByDescending { maxOf(it.lastReadAt, it.readingStartedAt) }
+    }
     val caseListState = rememberLazyListState()
     val cardListState = rememberLazyListState()
 
@@ -1034,6 +1046,7 @@ fun WantToReadShelfTab(
     BackHandler(enabled = curate.focusedShelfKey != null) { curate.focusedShelfKey = null }
     BackHandler(enabled = panelOpen) { panelOpen = false }
     BackHandler(enabled = detailId != null) { closeBook() }
+    BackHandler(enabled = deskOpen) { onSetDeskOpen(false) }
 
     if (wantBooks.isEmpty()) {
         LibraryEmptyState(
@@ -1062,12 +1075,35 @@ fun WantToReadShelfTab(
             closeBook()
             onRemoveFromWant(b.id)
         },
-        onPlayBooks = { b -> onOpenInPlayBooks(b) }
+        onPlayBooks = { b -> onOpenInPlayBooks(b) },
+        onStartReading = { b ->
+            closeBook()
+            onStartReading(b.id)
+            onSetDeskOpen(true)
+        },
+        onOpenDesk = {
+            closeBook()
+            onSetDeskOpen(true)
+        },
+        onSaveHighlight = { b, h -> onSaveHighlight(b.id, h) },
+        onDeleteHighlight = { b, id -> onDeleteHighlight(b.id, id) }
     )
 
     val mainPane: @Composable (Modifier) -> Unit = { paneModifier ->
         Column(modifier = paneModifier) {
             LibraryHeader(palette = palette, total = wantBooks.size, pinned = wantBooks.count { it.isPinnedPriority })
+            if (readingBooks.isNotEmpty()) {
+                ReadingDeskStrip(
+                    palette = palette,
+                    visualTheme = visualTheme,
+                    books = readingBooks,
+                    onOpen = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSetDeskOpen(true)
+                    },
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp)
+                )
+            }
             LibraryCurateBar(
                 palette = palette,
                 activeCount = curate.activeFilterCount,
@@ -1192,83 +1228,109 @@ fun WantToReadShelfTab(
         }
     }
 
-    if (isUnfolded) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            mainPane(
-                Modifier
-                    .weight(0.6f)
-                    .fillMaxHeight()
-            )
-            Box(
-                modifier = Modifier
-                    .weight(0.4f)
-                    .fillMaxHeight()
-                    .padding(start = 4.dp, end = 16.dp, top = 14.dp, bottom = 12.dp)
-            ) {
-                Crossfade(targetState = detailBook?.id, animationSpec = tween(280), label = "libraryDetailPane") { id ->
-                    val b = id?.let { i -> wantBooks.firstOrNull { it.id == i } }
-                    if (b == null) {
-                        LibraryReadingTablePlaceholder(
-                            palette = palette,
-                            books = wantBooks,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (isUnfolded) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                mainPane(
+                    Modifier
+                        .weight(0.6f)
+                        .fillMaxHeight()
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(0.4f)
+                        .fillMaxHeight()
+                        .padding(start = 4.dp, end = 16.dp, top = 14.dp, bottom = 12.dp)
+                ) {
+                    Crossfade(targetState = detailBook?.id, animationSpec = tween(280), label = "libraryDetailPane") { id ->
+                        val b = id?.let { i -> wantBooks.firstOrNull { it.id == i } }
+                        if (b == null) {
+                            LibraryReadingTablePlaceholder(
+                                palette = palette,
+                                books = wantBooks,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            LibraryBookDetail(
+                                book = b,
+                                palette = palette,
+                                liveDna = liveDna,
+                                asSheet = false,
+                                actions = detailActions,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxSize()) {
+                mainPane(Modifier.fillMaxSize())
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = detailBook != null,
+                    enter = fadeIn(tween(220)),
+                    exit = fadeOut(tween(220))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = if (palette.isDarkTheme) 0.55f else 0.35f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClickLabel = "Put the book back"
+                            ) { closeBook() }
+                    )
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = detailBook != null,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    enter = slideInVertically(
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+                        initialOffsetY = { it }
+                    ) + fadeIn(tween(160)),
+                    exit = slideOutVertically(animationSpec = tween(240), targetOffsetY = { it }) + fadeOut(tween(240))
+                ) {
+                    val shown = rememberLastNonNull(detailBook)
+                    if (shown != null) {
                         LibraryBookDetail(
-                            book = b,
+                            book = shown,
                             palette = palette,
                             liveDna = liveDna,
-                            asSheet = false,
+                            asSheet = true,
                             actions = detailActions,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .widthIn(max = 640.dp)
+                                .fillMaxWidth()
+                                .fillMaxHeight(0.88f)
                         )
                     }
                 }
             }
         }
-    } else {
-        Box(modifier = Modifier.fillMaxSize()) {
-            mainPane(Modifier.fillMaxSize())
-            androidx.compose.animation.AnimatedVisibility(
-                visible = detailBook != null,
-                enter = fadeIn(tween(220)),
-                exit = fadeOut(tween(220))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = if (palette.isDarkTheme) 0.55f else 0.35f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClickLabel = "Put the book back"
-                        ) { closeBook() }
-                )
-            }
-            androidx.compose.animation.AnimatedVisibility(
-                visible = detailBook != null,
-                modifier = Modifier.align(Alignment.BottomCenter),
-                enter = slideInVertically(
-                    animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
-                    initialOffsetY = { it }
-                ) + fadeIn(tween(160)),
-                exit = slideOutVertically(animationSpec = tween(240), targetOffsetY = { it }) + fadeOut(tween(240))
-            ) {
-                val shown = rememberLastNonNull(detailBook)
-                if (shown != null) {
-                    LibraryBookDetail(
-                        book = shown,
-                        palette = palette,
-                        liveDna = liveDna,
-                        asSheet = true,
-                        actions = detailActions,
-                        modifier = Modifier
-                            .widthIn(max = 640.dp)
-                            .fillMaxWidth()
-                            .fillMaxHeight(0.88f)
-                    )
-                }
-            }
+
+        // The reading desk slides over the bookcase; Back or ✕ puts it away.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = deskOpen && readingBooks.isNotEmpty(),
+            enter = slideInVertically(
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
+                initialOffsetY = { -it / 3 }
+            ) + fadeIn(tween(220)),
+            exit = slideOutVertically(animationSpec = tween(240), targetOffsetY = { -it / 3 }) + fadeOut(tween(200))
+        ) {
+            ReadingDeskPanel(
+                palette = palette,
+                visualTheme = visualTheme,
+                books = readingBooks,
+                pace = readingPace,
+                readDays = readDays,
+                onClose = { onSetDeskOpen(false) },
+                onUpdatePage = onUpdatePage,
+                onFinished = { b -> onMarkFinishedAndRate(b) },
+                onStopReading = onStopReading,
+                onSaveHighlight = onSaveHighlight,
+                onDeleteHighlight = onDeleteHighlight
+            )
         }
     }
 }
@@ -1278,7 +1340,11 @@ private class LibraryDetailActions(
     val onTogglePin: (BookVolume) -> Unit,
     val onFinished: (BookVolume) -> Unit,
     val onRemove: (BookVolume) -> Unit,
-    val onPlayBooks: (BookVolume) -> Unit
+    val onPlayBooks: (BookVolume) -> Unit,
+    val onStartReading: (BookVolume) -> Unit,
+    val onOpenDesk: () -> Unit,
+    val onSaveHighlight: (BookVolume, BookHighlight) -> Unit,
+    val onDeleteHighlight: (BookVolume, String) -> Unit
 )
 
 @Composable
@@ -1921,7 +1987,7 @@ private fun LibraryListView(
                                     fontSize = 11
                                 )
                                 OutlineButton(
-                                    text = "Find Book",
+                                    text = "Play Books",
                                     onClick = { onOpenInPlayBooks(b) },
                                     palette = palette,
                                     height = 34.dp,
@@ -1975,6 +2041,9 @@ private fun LibraryBookDetail(
     val premise = remember(book.id, book.synopsis) { storySections(book.synopsis).premise }
     val moods = remember(book.id) { moodTagsFor(book) }
     val dismissThreshold = with(LocalDensity.current) { 110.dp.toPx() }
+    // Cover-tinted backdrop: the real cover's colour, softened, fading in once it is known.
+    val coverAccent = rememberAnimatedCoverAccent(book, palette)
+    var openingBook by remember(book.id) { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -1984,12 +2053,12 @@ private fun LibraryBookDetail(
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        lerp(palette.elevatedSurface, palette.accentGold, if (palette.isDarkTheme) 0.06f else 0.035f),
+                        lerp(palette.elevatedSurface, coverAccent, if (palette.isDarkTheme) 0.14f else 0.09f),
                         palette.elevatedSurface
                     )
                 )
             )
-            .border(1.dp, palette.hairline(0.45f), shape)
+            .border(1.dp, lerp(palette.accentGold, coverAccent, 0.5f).copy(alpha = 0.5f), shape)
     ) {
         if (asSheet) {
             Box(
@@ -2052,7 +2121,24 @@ private fun LibraryBookDetail(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Row(verticalAlignment = Alignment.Top) {
-                FlipInCover(book = book)
+                Box(contentAlignment = Alignment.Center) {
+                    CoverTintHalo(
+                        accent = coverAccent,
+                        modifier = Modifier
+                            .matchParentSize()
+                            .graphicsLayer {
+                                scaleX = 1.75f
+                                scaleY = 1.2f
+                            }
+                    )
+                    Box(
+                        modifier = Modifier.clickable(role = Role.Button, onClickLabel = "Open the book") {
+                            openingBook = true
+                        }
+                    ) {
+                        FlipInCover(book = book)
+                    }
+                }
                 Spacer(Modifier.width(18.dp))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SectionLabel("${book.style.emoji} ${book.style.label}", palette)
@@ -2068,6 +2154,14 @@ private fun LibraryBookDetail(
                     Text(book.author, fontSize = 13.sp, color = palette.secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (book.isPinnedPriority) {
                         PillChip(label = "🎀 Up next · pinned", palette = palette, selected = true, fontSize = 10)
+                    }
+                    if (book.isCurrentlyReading()) {
+                        PillChip(
+                            label = if (book.pages > 0) "📖 Reading · p. ${book.currentPage} of ${book.pages}" else "📖 Reading · p. ${book.currentPage}",
+                            palette = palette,
+                            selected = true,
+                            fontSize = 10
+                        )
                     }
                     if (rating.score != null) {
                         Text(
@@ -2131,20 +2225,51 @@ private fun LibraryBookDetail(
                         maxLines = 7,
                         overflow = TextOverflow.Ellipsis
                     )
+                    OpenableCoverHint(palette = palette)
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                GoldButton(
-                    text = "Finished & Rate",
-                    onClick = { actions.onFinished(book) },
+            DossierCard(palette = palette, modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
+                HighlightsJournal(
+                    book = book,
                     palette = palette,
-                    icon = Icons.Rounded.Check,
-                    modifier = Modifier.fillMaxWidth(),
-                    height = 50.dp,
-                    fontSize = 14
+                    onSave = { h -> actions.onSaveHighlight(book, h) },
+                    onDelete = { id -> actions.onDeleteHighlight(book, id) },
+                    collapsedCount = 2
                 )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (book.isCurrentlyReading()) {
+                    GoldButton(
+                        text = "Open the reading desk",
+                        onClick = { actions.onOpenDesk() },
+                        palette = palette,
+                        icon = Icons.Outlined.AutoStories,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 50.dp,
+                        fontSize = 14
+                    )
+                } else {
+                    GoldButton(
+                        text = "Start reading",
+                        onClick = { actions.onStartReading(book) },
+                        palette = palette,
+                        icon = Icons.Outlined.AutoStories,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 50.dp,
+                        fontSize = 14
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlineButton(
+                        text = "Finished & Rate",
+                        onClick = { actions.onFinished(book) },
+                        palette = palette,
+                        icon = Icons.Rounded.Check,
+                        modifier = Modifier.weight(1f),
+                        fontSize = 12
+                    )
                     OutlineButton(
                         text = if (book.isPinnedPriority) "Unpin" else "Pin as Up Next",
                         onClick = { actions.onTogglePin(book) },
@@ -2154,15 +2279,13 @@ private fun LibraryBookDetail(
                         contentColor = if (book.isPinnedPriority) palette.accentGold else palette.primaryText,
                         fontSize = 12
                     )
-                    OutlineButton(
-                        text = "Open in Play Books",
-                        onClick = { actions.onPlayBooks(book) },
-                        palette = palette,
-                        icon = Icons.Outlined.AutoStories,
-                        modifier = Modifier.weight(1f),
-                        fontSize = 12
-                    )
                 }
+                FindOnPlayBooksButton(
+                    book = book,
+                    palette = palette,
+                    accent = coverAccent,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 OutlineButton(
                     text = "Remove from shelf",
                     onClick = { actions.onRemove(book) },
@@ -2175,6 +2298,10 @@ private fun LibraryBookDetail(
                 )
             }
         }
+    }
+
+    if (openingBook) {
+        BookOpeningDialog(book = book, palette = palette, onDismiss = { openingBook = false })
     }
 }
 

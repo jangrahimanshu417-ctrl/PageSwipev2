@@ -64,15 +64,11 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.LocalCafe
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.material.icons.rounded.CardGiftcard
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -85,7 +81,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -102,15 +97,19 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -150,6 +149,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Quote of the Open advances once per real app open; rotation / fold / restore keep the same quote.
+        val quoteOfTheOpen: BookQuote? = if (savedInstanceState == null) {
+            QuoteOfTheOpen.advance(this)
+        } else {
+            QuoteOfTheOpen.current(this)
+        }
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             val config = LocalConfiguration.current
@@ -164,7 +169,7 @@ class MainActivity : ComponentActivity() {
                 config.screenWidthDp >= 600 ||
                 foldingFeature?.isSeparating == true
 
-            PageSwipeV14App(isUnfolded = isUnfolded)
+            PageSwipeV14App(isUnfolded = isUnfolded, quoteOfTheOpen = quoteOfTheOpen)
         }
     }
 }
@@ -259,7 +264,7 @@ private fun shareExLibrisCardBitmap(
 }
 
 @Composable
-fun PageSwipeV14App(isUnfolded: Boolean) {
+fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -281,44 +286,76 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
     var activeTab by remember { mutableIntStateOf(0) }
     var discoveryCycle by remember { mutableIntStateOf(0) }
     var isRefreshingDeck by remember { mutableStateOf(false) }
-    var musicSettings by remember { mutableStateOf(MusicPreferences.load(context)) }
-    var jazzWarmingUp by remember { mutableStateOf(false) }
     val libraryCurate = remember { LibraryCurateState() }
     var alreadyReadDialogBook by remember { mutableStateOf<BookVolume?>(null) }
     var finishedWantBookPrompt by remember { mutableStateOf<BookVolume?>(null) }
     var statusToast by remember { mutableStateOf("") }
 
-    val palette = remember(visualTheme) { paletteForTheme(visualTheme) }
+    // v2.4 session state: quote card, daily mood check-in, blind dates and the reading desk.
+    var quoteCardOpen by remember { mutableStateOf(false) }
+    var quoteHiddenForSession by rememberSaveable { mutableStateOf(false) }
+    var moodCheckInVisible by rememberSaveable { mutableStateOf(MoodCheckIn.consumeIfDue(context)) }
+    var heartfeltBoost by rememberSaveable { mutableStateOf(false) }
+    var blindDateAll by rememberSaveable { mutableStateOf(false) }
+    val blindSessionSeed = rememberSaveable { Random.nextInt(1, Int.MAX_VALUE) }
+    val blindDeck = remember(blindSessionSeed) { BlindDateDeck(blindSessionSeed) }
+    var unwrappedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var deskOpen by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(musicSettings) {
-        MusicPreferences.save(context, musicSettings)
+    val readingBooks = remember(books) {
+        books.filter { it.isCurrentlyReading() }.sortedByDescending { maxOf(it.lastReadAt, it.readingStartedAt) }
+    }
+    val readingPace = remember(books) { ReadingDeskLogic.pace(books) }
+    val readDays = remember(books) { ReadingDeskLogic.readDays(books) }
+
+    LaunchedEffect(readingBooks.isEmpty()) {
+        if (readingBooks.isEmpty()) deskOpen = false
     }
 
-    JazzCafeMusicEffect(
-        settings = musicSettings,
-        onCustomTrackFailed = {
-            musicSettings = musicSettings.copy(station = MusicStation.JAZZ_CAFE)
-            statusToast = "Couldn't play your track, so the Jazz Café is back on."
-        },
-        onJazzWarmup = { stage ->
-            when (stage) {
-                JazzWarmup.STARTED -> {
-                    jazzWarmingUp = true
-                    statusToast = "Warming up the jazz café…"
-                }
-                JazzWarmup.READY -> {
-                    jazzWarmingUp = false
-                    if (musicSettings.enabled) statusToast = "Jazz café playing"
-                }
-                JazzWarmup.FAILED -> {
-                    jazzWarmingUp = false
-                    musicSettings = musicSettings.copy(enabled = false)
-                    statusToast = "The jazz café couldn't start on this device. Music is off."
-                }
-                JazzWarmup.CANCELLED -> jazzWarmingUp = false
+    fun updateBook(id: String, transform: (BookVolume) -> BookVolume) {
+        books = books.map { if (it.id == id) transform(it) else it }
+    }
+
+    fun applyCheckIn(mood: CheckInMood) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        heartfeltBoost = false
+        when (mood) {
+            CheckInMood.COSY -> {
+                pacingFilter = PacingFilter.ALL
+                moodFilter = MoodContextFilter.PALETTE_CLEANSER
+            }
+            CheckInMood.RESTLESS -> {
+                pacingFilter = PacingFilter.ALL
+                moodFilter = MoodContextFilter.WEEKEND_BINGE
+            }
+            CheckInMood.CURIOUS -> {
+                pacingFilter = PacingFilter.ALL
+                moodFilter = MoodContextFilter.MIND_BENDER
+                selectedStyles = selectedStyles + BookThemeStyle.THRILLERS_TWISTS + BookThemeStyle.SCIFI_BIG_IDEAS
+            }
+            CheckInMood.FOCUSED -> {
+                pacingFilter = PacingFilter.ALL
+                moodFilter = MoodContextFilter.DEEP_NONFICTION
+                selectedStyles = selectedStyles + BookThemeStyle.LEADERSHIP_MIND
+            }
+            CheckInMood.HEARTBROKEN -> {
+                pacingFilter = PacingFilter.ALL
+                moodFilter = MoodContextFilter.ALL
+                heartfeltBoost = true
+                selectedStyles = selectedStyles + BookThemeStyle.EMOTIONAL_HISTORICAL
+            }
+            CheckInMood.SURPRISE -> {
+                pacingFilter = PacingFilter.ALL
+                moodFilter = MoodContextFilter.ALL
+                blindDateAll = true
             }
         }
-    )
+        statusToast = MoodCheckIn.confirmation(mood)
+        moodCheckInVisible = false
+        activeTab = 0
+    }
+
+    val palette = remember(visualTheme) { paletteForTheme(visualTheme) }
 
     LaunchedEffect(phase, visualTheme, selectedStyles, books, baselineDna, tasteOverrides) {
         CompleteProfileVault.saveToDevice(
@@ -459,47 +496,6 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
         Brush.verticalGradient(listOf(palette.pageSurface, lerp(palette.pageSurface, palette.pageSecondary, 0.45f)))
     }
 
-    val musicPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val name = displayNameForAudioUri(context, uri)
-            musicSettings = musicSettings.copy(
-                enabled = true,
-                station = MusicStation.MY_TRACK,
-                customTrackUri = uri.toString(),
-                customTrackName = name
-            )
-            statusToast = if (name != null) "Now playing your track: $name" else "Now playing your own track"
-        }
-    }
-
-    fun musicPlayingMessage(settings: MusicSettings): String =
-        if (settings.effectiveStation == MusicStation.MY_TRACK) {
-            "Your track is playing" + (settings.customTrackName?.let { ": $it" } ?: "")
-        } else {
-            "Jazz café playing"
-        }
-
-    fun toggleAmbientAudio() {
-        val next = musicSettings.copy(enabled = !musicSettings.enabled)
-        musicSettings = next
-        statusToast = if (next.enabled) musicPlayingMessage(next) else "Music paused"
-    }
-
-    fun selectMusicStation(station: MusicStation) {
-        if (station == MusicStation.MY_TRACK && musicSettings.customTrackUri.isNullOrBlank()) {
-            musicPickerLauncher.launch(arrayOf("audio/*"))
-            return
-        }
-        val next = musicSettings.copy(enabled = true, station = station)
-        musicSettings = next
-        statusToast = musicPlayingMessage(next)
-    }
-
     MaterialTheme(colorScheme = colorScheme) {
         Box(
             modifier = Modifier
@@ -542,6 +538,11 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                                 tasteProfile = tasteProfile
                             )
                         }
+                        // Heartbroken check-in: tender, human stories are lifted for this session only.
+                        val deckRecommendations = remember(recommendations, heartfeltBoost) {
+                            if (heartfeltBoost) MoodCheckIn.boostHeartfelt(recommendations) else recommendations
+                        }
+                        val pageCurl = visualTheme == AppVisualTheme.VINTAGE_STUDY || visualTheme == AppVisualTheme.BOTANICAL
                         val liveDna = remember(books, baselineDna) {
                             ReadingDnaEngine.computeDna(books, baselineDna)
                         }
@@ -557,15 +558,8 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                                 isUnfolded = isUnfolded,
                                 visualTheme = visualTheme,
                                 savedCount = wantList.size,
-                                ambientAudioEnabled = musicSettings.enabled,
-                                musicStation = musicSettings.effectiveStation,
-                                customTrackName = musicSettings.customTrackName,
-                                hasCustomTrack = !musicSettings.customTrackUri.isNullOrBlank(),
                                 statusMessage = statusToast,
                                 onClearStatus = { statusToast = "" },
-                                onToggleAmbientAudio = { toggleAmbientAudio() },
-                                onSelectMusicStation = { selectMusicStation(it) },
-                                onPickCustomTrack = { musicPickerLauncher.launch(arrayOf("audio/*")) },
                                 onSelectTheme = { chosen -> visualTheme = chosen },
                                 onSaveBackup = {
                                     exportBackupLauncher.launch("PageSwipe-ReadingProfile-Backup.json")
@@ -596,7 +590,35 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                                                 selectedStyles + st
                                             }
                                         },
-                                        recommendations = recommendations,
+                                        recommendations = deckRecommendations,
+                                        allBooks = books,
+                                        tasteProfile = tasteProfile,
+                                        baselineDna = baselineDna,
+                                        pageCurl = pageCurl,
+                                        quote = if (!isUnfolded && !quoteHiddenForSession && !moodCheckInVisible) quoteOfTheOpen else null,
+                                        onOpenQuote = { quoteCardOpen = true },
+                                        onHideQuote = { quoteHiddenForSession = true },
+                                        continueBook = readingBooks.firstOrNull(),
+                                        readingPace = readingPace,
+                                        onContinueReading = {
+                                            deskOpen = true
+                                            activeTab = 4
+                                        },
+                                        blindDateAll = blindDateAll,
+                                        onToggleBlindDate = {
+                                            blindDateAll = !blindDateAll
+                                            statusToast = if (blindDateAll) {
+                                                "Blind Date on: every card arrives wrapped. Judge it by its tag."
+                                            } else {
+                                                "Blind Date off: about one card in six still arrives wrapped."
+                                            }
+                                        },
+                                        blindDeck = blindDeck,
+                                        blindSessionSeed = blindSessionSeed,
+                                        unwrappedIds = unwrappedIds,
+                                        onUnwrapped = { id -> unwrappedIds = unwrappedIds + id },
+                                        heartfeltBoost = heartfeltBoost,
+                                        onClearHeartfeltBoost = { heartfeltBoost = false },
                                         isRefreshing = isRefreshingDeck,
                                         onPullRefresh = { loadMoreBooksFromWeb(pacingFilter) },
                                         onWantToRead = { book ->
@@ -656,6 +678,7 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                                     2 -> MatchmakerTab(
                                         palette = palette,
                                         isUnfolded = isUnfolded,
+                                        pageCurl = pageCurl,
                                         books = books,
                                         tasteProfile = tasteProfile,
                                         onWantToRead = { book ->
@@ -720,15 +743,65 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                                         },
                                         onRemoveFromWant = { id ->
                                             books = books.map {
-                                                if (it.id == id) it.copy(vibe = ShelfVibe.UNRATED, completed = false, isPinnedPriority = false) else it
+                                                if (it.id == id) {
+                                                    it.copy(vibe = ShelfVibe.UNRATED, completed = false, isPinnedPriority = false, readingStartedAt = 0L)
+                                                } else {
+                                                    it
+                                                }
                                             }
                                         },
-                                        onOpenInPlayBooks = { book ->
-                                            val q = Uri.encode("${book.title} ${book.author}")
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/search?q=$q&c=books"))
-                                            )
+                                        onOpenInPlayBooks = { book -> openInGooglePlayBooks(context, book) },
+                                        readingPace = readingPace,
+                                        readDays = readDays,
+                                        deskOpen = deskOpen && readingBooks.isNotEmpty(),
+                                        onSetDeskOpen = { open -> deskOpen = open },
+                                        onStartReading = { id ->
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            val now = System.currentTimeMillis()
+                                            updateBook(id) { ReadingDeskLogic.startReading(it, now) }
+                                            statusToast = "On your desk. Update your page as you read — your pace and streak build from there."
+                                        },
+                                        onStopReading = { id ->
+                                            updateBook(id) { ReadingDeskLogic.stopReading(it) }
+                                            statusToast = "Back on the shelf — your bookmark is kept."
+                                        },
+                                        onUpdatePage = { id, page ->
+                                            val now = System.currentTimeMillis()
+                                            updateBook(id) { ReadingDeskLogic.applyPage(it, page, now) }
+                                        },
+                                        onSaveHighlight = { id, highlight ->
+                                            updateBook(id) { b ->
+                                                val exists = b.highlights.any { it.id == highlight.id }
+                                                b.copy(
+                                                    highlights = if (exists) {
+                                                        b.highlights.map { if (it.id == highlight.id) highlight else it }
+                                                    } else {
+                                                        b.highlights + highlight
+                                                    }
+                                                )
+                                            }
+                                        },
+                                        onDeleteHighlight = { id, highlightId ->
+                                            updateBook(id) { b -> b.copy(highlights = b.highlights.filterNot { it.id == highlightId }) }
                                         }
+                                    )
+                                }
+
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = moodCheckInVisible,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    enter = slideInVertically(
+                                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                                        initialOffsetY = { it / 2 }
+                                    ) + fadeIn(tween(260)),
+                                    exit = slideOutVertically(animationSpec = tween(220), targetOffsetY = { it / 2 }) + fadeOut(tween(200))
+                                ) {
+                                    MoodCheckInCard(
+                                        palette = palette,
+                                        onPick = { mood -> applyCheckIn(mood) },
+                                        onNotNow = { moodCheckInVisible = false }
                                     )
                                 }
                             }
@@ -741,10 +814,8 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                                 forYouCount = recommendations.size,
                                 shelfCount = wantList.size,
                                 visualTheme = visualTheme,
-                                ambientAudioEnabled = musicSettings.enabled,
-                                musicStation = musicSettings.effectiveStation,
-                                musicWarmingUp = jazzWarmingUp && musicSettings.enabled,
-                                onToggleAmbientAudio = { toggleAmbientAudio() }
+                                quote = quoteOfTheOpen,
+                                onOpenQuote = { quoteCardOpen = true }
                             )
                         }
                     }
@@ -780,11 +851,30 @@ fun PageSwipeV14App(isUnfolded: Boolean) {
                 onSelectVibe = { chosenVibe, dnfPct ->
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     books = books.map {
-                        if (it.id == target.id) it.copy(vibe = chosenVibe, dnfPercent = dnfPct, completed = chosenVibe != ShelfVibe.DNF) else it
+                        if (it.id == target.id) {
+                            val done = chosenVibe != ShelfVibe.DNF
+                            it.copy(
+                                vibe = chosenVibe,
+                                dnfPercent = dnfPct,
+                                completed = done,
+                                currentPage = if (done && it.pages > 0) it.pages else it.currentPage,
+                                readingStartedAt = 0L
+                            )
+                        } else {
+                            it
+                        }
                     }
                     statusToast = "Updated shelf & Reading DNA!"
                     finishedWantBookPrompt = null
                 }
+            )
+        }
+
+        if (quoteCardOpen && quoteOfTheOpen != null) {
+            QuoteCardDialog(
+                quote = quoteOfTheOpen,
+                palette = palette,
+                onDismiss = { quoteCardOpen = false }
             )
         }
     }
@@ -796,15 +886,8 @@ fun StudioTopBar(
     isUnfolded: Boolean,
     visualTheme: AppVisualTheme,
     savedCount: Int,
-    ambientAudioEnabled: Boolean,
-    musicStation: MusicStation,
-    customTrackName: String?,
-    hasCustomTrack: Boolean,
     statusMessage: String,
     onClearStatus: () -> Unit,
-    onToggleAmbientAudio: () -> Unit,
-    onSelectMusicStation: (MusicStation) -> Unit,
-    onPickCustomTrack: () -> Unit,
     onSelectTheme: (AppVisualTheme) -> Unit,
     onSaveBackup: () -> Unit,
     onLoadBackup: () -> Unit
@@ -864,13 +947,6 @@ fun StudioTopBar(
                         palette = palette,
                         visualTheme = visualTheme,
                         savedCount = savedCount,
-                        ambientAudioEnabled = ambientAudioEnabled,
-                        musicStation = musicStation,
-                        customTrackName = customTrackName,
-                        hasCustomTrack = hasCustomTrack,
-                        onToggleAmbientAudio = onToggleAmbientAudio,
-                        onSelectMusicStation = onSelectMusicStation,
-                        onPickCustomTrack = onPickCustomTrack,
                         onSelectTheme = onSelectTheme,
                         onSaveBackup = onSaveBackup,
                         onLoadBackup = onLoadBackup
@@ -881,13 +957,6 @@ fun StudioTopBar(
                     palette = palette,
                     visualTheme = visualTheme,
                     savedCount = savedCount,
-                    ambientAudioEnabled = ambientAudioEnabled,
-                    musicStation = musicStation,
-                    customTrackName = customTrackName,
-                    hasCustomTrack = hasCustomTrack,
-                    onToggleAmbientAudio = onToggleAmbientAudio,
-                    onSelectMusicStation = onSelectMusicStation,
-                    onPickCustomTrack = onPickCustomTrack,
                     onSelectTheme = onSelectTheme,
                     onSaveBackup = onSaveBackup,
                     onLoadBackup = onLoadBackup
@@ -938,13 +1007,6 @@ private fun TopBarActions(
     palette: ThemePalette,
     visualTheme: AppVisualTheme,
     savedCount: Int,
-    ambientAudioEnabled: Boolean,
-    musicStation: MusicStation,
-    customTrackName: String?,
-    hasCustomTrack: Boolean,
-    onToggleAmbientAudio: () -> Unit,
-    onSelectMusicStation: (MusicStation) -> Unit,
-    onPickCustomTrack: () -> Unit,
     onSelectTheme: (AppVisualTheme) -> Unit,
     onSaveBackup: () -> Unit,
     onLoadBackup: () -> Unit
@@ -965,7 +1027,7 @@ private fun TopBarActions(
             ) {
                 Icon(
                     Icons.Rounded.Tune,
-                    contentDescription = "Settings: theme, music, backup",
+                    contentDescription = "Settings: theme and backup",
                     tint = palette.accentGold,
                     modifier = Modifier.size(20.dp)
                 )
@@ -1010,93 +1072,6 @@ private fun TopBarActions(
                     modifier = Modifier.padding(vertical = 4.dp)
                 )
 
-                SectionLabel(
-                    "Music",
-                    palette,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp)
-                )
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(
-                                if (musicStation == MusicStation.MY_TRACK) "My track music" else "Jazz Café music",
-                                fontSize = 14.sp,
-                                color = palette.primaryText
-                            )
-                            Text(
-                                if (ambientAudioEnabled) "Playing" else "Off",
-                                fontSize = 11.sp,
-                                color = palette.secondaryText
-                            )
-                        }
-                    },
-                    onClick = onToggleAmbientAudio,
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Headphones, contentDescription = null, tint = palette.accentGold)
-                    },
-                    trailingIcon = {
-                        Switch(checked = ambientAudioEnabled, onCheckedChange = null)
-                    }
-                )
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text("☕ Jazz Café", fontSize = 14.sp, color = palette.primaryText)
-                            Text("Original lo-fi loop, made on your phone", fontSize = 11.sp, color = palette.secondaryText)
-                        }
-                    },
-                    onClick = { onSelectMusicStation(MusicStation.JAZZ_CAFE) },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.LocalCafe, contentDescription = null, tint = palette.accentGold)
-                    },
-                    trailingIcon = {
-                        if (musicStation == MusicStation.JAZZ_CAFE) {
-                            Icon(Icons.Rounded.Check, contentDescription = "Current station", tint = palette.accentGold)
-                        }
-                    }
-                )
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text("My own track…", fontSize = 14.sp, color = palette.primaryText)
-                            Text(
-                                if (hasCustomTrack) (customTrackName ?: "Your chosen audio file") else "Pick an audio file",
-                                fontSize = 11.sp,
-                                color = palette.secondaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    },
-                    onClick = {
-                        if (!hasCustomTrack) menuOpen = false
-                        onSelectMusicStation(MusicStation.MY_TRACK)
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = palette.accentGold)
-                    },
-                    trailingIcon = {
-                        if (musicStation == MusicStation.MY_TRACK) {
-                            Icon(Icons.Rounded.Check, contentDescription = "Current station", tint = palette.accentGold)
-                        }
-                    }
-                )
-                if (hasCustomTrack) {
-                    DropdownMenuItem(
-                        text = { Text("Choose a different file…", fontSize = 13.sp, color = palette.secondaryText) },
-                        onClick = {
-                            menuOpen = false
-                            onPickCustomTrack()
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = palette.secondaryText)
-                        }
-                    )
-                }
-                HorizontalDivider(
-                    color = palette.hairline(0.25f),
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
                 DropdownMenuItem(
                     text = { Text("Save backup", fontSize = 14.sp, color = palette.primaryText) },
                     onClick = {
@@ -1131,10 +1106,8 @@ fun StudioBottomBar(
     forYouCount: Int,
     shelfCount: Int,
     visualTheme: AppVisualTheme,
-    ambientAudioEnabled: Boolean,
-    musicStation: MusicStation,
-    musicWarmingUp: Boolean,
-    onToggleAmbientAudio: () -> Unit
+    quote: BookQuote?,
+    onOpenQuote: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         HorizontalDivider(color = palette.hairline(0.18f))
@@ -1145,31 +1118,15 @@ fun StudioBottomBar(
                     .padding(start = 16.dp, end = 22.dp, top = 16.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
+                // Quote of the Open replaces the old music corner: the library stays silent.
+                QuoteFooterBlock(
+                    quote = quote,
+                    palette = palette,
+                    onExpand = onOpenQuote,
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(role = Role.Switch, onClickLabel = "Toggle music", onClick = onToggleAmbientAudio)
-                        .padding(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MusicEqualizerMark(palette = palette, active = ambientAudioEnabled && !musicWarmingUp)
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text("The reading-room café", fontSize = 12.sp, color = palette.primaryText, maxLines = 1)
-                        Text(
-                            when {
-                                musicWarmingUp -> "♪ WARMING UP…"
-                                ambientAudioEnabled -> "♪ ${musicStation.footerLabel} ON"
-                                else -> "♪ ${musicStation.footerLabel} OFF"
-                            },
-                            fontSize = 9.sp,
-                            letterSpacing = 1.5.sp,
-                            color = palette.accentGold,
-                            maxLines = 1
-                        )
-                    }
-                }
+                        .padding(end = 10.dp)
+                )
 
                 FloatingNavPill(
                     palette = palette,
@@ -1470,7 +1427,8 @@ fun MatchmakerTab(
     onWantToRead: (BookVolume) -> Unit,
     onNotInterested: (BookVolume) -> Unit,
     onAlreadyRead: (BookVolume) -> Unit,
-    tasteProfile: TasteProfile? = null
+    tasteProfile: TasteProfile? = null,
+    pageCurl: Boolean = false
 ) {
     val paces = listOf(PacingFilter.SLOW_BURN, PacingFilter.FAST, PacingFilter.BREAKNECK)
     var pace by remember { mutableStateOf(PacingFilter.FAST) }
@@ -1523,6 +1481,7 @@ fun MatchmakerTab(
             onWantToRead = { onWantToRead(pick) },
             onNotInterested = { onNotInterested(pick) },
             onAlreadyRead = { onAlreadyRead(pick) },
+            pageCurl = pageCurl,
             topContent = {
                 MatchmakerControls(
                     palette = palette,
@@ -1601,6 +1560,24 @@ fun ForYouRecommendationsTab(
     onSelectMood: (MoodContextFilter) -> Unit,
     onToggleStyle: (BookThemeStyle) -> Unit,
     recommendations: List<ReadingDnaEngine.RankedBook>,
+    allBooks: List<BookVolume>,
+    tasteProfile: TasteProfile,
+    baselineDna: ReadingDnaSnapshot,
+    pageCurl: Boolean,
+    quote: BookQuote?,
+    onOpenQuote: () -> Unit,
+    onHideQuote: () -> Unit,
+    continueBook: BookVolume?,
+    readingPace: ReadingPace,
+    onContinueReading: () -> Unit,
+    blindDateAll: Boolean,
+    onToggleBlindDate: () -> Unit,
+    blindDeck: BlindDateDeck,
+    blindSessionSeed: Int,
+    unwrappedIds: Set<String>,
+    onUnwrapped: (String) -> Unit,
+    heartfeltBoost: Boolean,
+    onClearHeartfeltBoost: () -> Unit,
     isRefreshing: Boolean,
     onPullRefresh: () -> Unit,
     onWantToRead: (BookVolume) -> Unit,
@@ -1611,6 +1588,64 @@ fun ForYouRecommendationsTab(
     val top = recommendations.firstOrNull()
     val next = recommendations.getOrNull(1)
     var filtersOpen by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val rows = rememberForYouRows(allBooks, tasteProfile, baselineDna)
+    var rowDetail by remember { mutableStateOf<ForYouRowItem?>(null) }
+
+    // Blind Date: every card when the toggle is on, otherwise ~1 in 6 (per book + session, never two in a row).
+    val topId = top?.book?.id
+    val topWrapRule = top != null && (blindDateAll || blindDeck.autoWrapped(top.book.id))
+    val blindState = remember(topId, topWrapRule, blindSessionSeed) {
+        if (top != null && topWrapRule && top.book.id !in unwrappedIds) BlindDateCardState(initiallyWrapped = true) else null
+    }
+    val hideNextTitle = next != null && (blindDateAll || blindDeck.wouldAutoWrapNext(next.book.id, topWrapRule))
+
+    fun wantTop(book: BookVolume) {
+        val wrap = blindState
+        if (wrap != null && wrap.wrapped) {
+            if (wrap.busy) return
+            wrap.busy = true
+            scope.launch {
+                wrap.unwrap { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                onUnwrapped(book.id)
+                delay(750L)
+                wrap.busy = false
+                onWantToRead(book)
+            }
+        } else {
+            onWantToRead(book)
+        }
+    }
+
+    val header: @Composable ColumnScope.() -> Unit = {
+        if (quote != null || continueBook != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (quote != null) {
+                    QuoteOfTheOpenLine(quote = quote, palette = palette, onExpand = onOpenQuote, onHide = onHideQuote)
+                }
+                if (continueBook != null) {
+                    ContinueReadingCard(book = continueBook, palette = palette, pace = readingPace, onOpen = onContinueReading)
+                }
+            }
+        }
+        DiscoveryFilterPanel(
+            palette = palette,
+            selectedStyles = selectedStyles,
+            pacingFilter = pacingFilter,
+            moodFilter = moodFilter,
+            onSelectPacing = onSelectPacing,
+            onSelectMood = onSelectMood,
+            onToggleStyle = onToggleStyle,
+            onNewPicks = onPullRefresh,
+            expanded = filtersOpen,
+            onToggleExpanded = { filtersOpen = !filtersOpen },
+            blindDateAll = blindDateAll,
+            onToggleBlindDate = onToggleBlindDate,
+            heartfeltBoost = heartfeltBoost,
+            onClearHeartfeltBoost = onClearHeartfeltBoost
+        )
+    }
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -1628,18 +1663,7 @@ fun ForYouRecommendationsTab(
                         .padding(horizontal = 18.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    DiscoveryFilterPanel(
-                        palette = palette,
-                        selectedStyles = selectedStyles,
-                        pacingFilter = pacingFilter,
-                        moodFilter = moodFilter,
-                        onSelectPacing = onSelectPacing,
-                        onSelectMood = onSelectMood,
-                        onToggleStyle = onToggleStyle,
-                        onNewPicks = onPullRefresh,
-                        expanded = filtersOpen,
-                        onToggleExpanded = { filtersOpen = !filtersOpen }
-                    )
+                    header()
                     DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
                         SectionLabel("01 / The deck", palette)
                         SerifHeading("Swipe down or load new books!", palette, fontSize = 22)
@@ -1661,6 +1685,7 @@ fun ForYouRecommendationsTab(
                             onClick = {
                                 onSelectPacing(PacingFilter.ALL)
                                 onSelectMood(MoodContextFilter.ALL)
+                                onClearHeartfeltBoost()
                                 onResetDismissed()
                             },
                             palette = palette,
@@ -1679,25 +1704,36 @@ fun ForYouRecommendationsTab(
                 matchLabel = "${top.matchPercent}% match",
                 reason = top.reason,
                 isNextInSeries = top.isNextInSeries,
-                onWantToRead = { onWantToRead(top.book) },
+                onWantToRead = { wantTop(top.book) },
                 onNotInterested = { onNotInterested(top.book) },
                 onAlreadyRead = { onAlreadyRead(top.book) },
-                topContent = {
-                    DiscoveryFilterPanel(
+                topContent = header,
+                blind = blindState,
+                onUnwrapped = { onUnwrapped(top.book.id) },
+                hideNextTitle = hideNextTitle,
+                pageCurl = pageCurl,
+                extraContent = {
+                    ForYouRowsSection(
+                        rows = rows,
+                        hiddenIds = setOfNotNull(topId, next?.book?.id),
                         palette = palette,
-                        selectedStyles = selectedStyles,
-                        pacingFilter = pacingFilter,
-                        moodFilter = moodFilter,
-                        onSelectPacing = onSelectPacing,
-                        onSelectMood = onSelectMood,
-                        onToggleStyle = onToggleStyle,
-                        onNewPicks = onPullRefresh,
-                        expanded = filtersOpen,
-                        onToggleExpanded = { filtersOpen = !filtersOpen }
+                        onOpen = { item -> rowDetail = item },
+                        modifier = Modifier.padding(top = 10.dp)
                     )
                 }
             )
         }
+    }
+
+    rowDetail?.let { item ->
+        RowBookDetailDialog(
+            item = item,
+            palette = palette,
+            onDismiss = { rowDetail = null },
+            onWantToRead = onWantToRead,
+            onNotInterested = onNotInterested,
+            onAlreadyRead = onAlreadyRead
+        )
     }
 }
 
@@ -1712,7 +1748,11 @@ private fun DiscoveryFilterPanel(
     onToggleStyle: (BookThemeStyle) -> Unit,
     onNewPicks: () -> Unit,
     expanded: Boolean,
-    onToggleExpanded: () -> Unit
+    onToggleExpanded: () -> Unit,
+    blindDateAll: Boolean = false,
+    onToggleBlindDate: (() -> Unit)? = null,
+    heartfeltBoost: Boolean = false,
+    onClearHeartfeltBoost: () -> Unit = {}
 ) {
     val activeExtra = (if (pacingFilter != PacingFilter.ALL) 1 else 0) + (if (moodFilter != MoodContextFilter.ALL) 1 else 0)
     val summary = buildString {
@@ -1723,18 +1763,24 @@ private fun DiscoveryFilterPanel(
         if (activeExtra > 0) append(" +$activeExtra")
     }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        WrapRow(modifier = Modifier.fillMaxWidth(), horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
             PillChip(
                 label = summary,
                 palette = palette,
                 selected = expanded || activeExtra > 0,
                 onClick = onToggleExpanded
             )
-            Spacer(Modifier.weight(1f))
+            if (onToggleBlindDate != null) {
+                PillChip(
+                    label = if (blindDateAll) "🎁 Blind Date · on" else "🎁 Blind Date",
+                    palette = palette,
+                    selected = blindDateAll,
+                    onClick = onToggleBlindDate
+                )
+            }
+            if (heartfeltBoost) {
+                PillChip(label = "💔 Heartfelt first  ✕", palette = palette, selected = true, onClick = onClearHeartfeltBoost)
+            }
             PillChip(label = "↻ New picks", palette = palette, onClick = onNewPicks)
         }
         if (expanded) {
@@ -1794,8 +1840,16 @@ fun BookDiscoveryLayout(
     onNotInterested: () -> Unit,
     onAlreadyRead: () -> Unit,
     topContent: @Composable ColumnScope.() -> Unit,
-    belowActions: @Composable ColumnScope.() -> Unit = {}
+    belowActions: @Composable ColumnScope.() -> Unit = {},
+    blind: BlindDateCardState? = null,
+    onUnwrapped: () -> Unit = {},
+    hideNextTitle: Boolean = false,
+    pageCurl: Boolean = false,
+    extraContent: @Composable ColumnScope.() -> Unit = {}
 ) {
+    // A wrapped blind date keeps its secrets in the dossier too (the match reason can name the author).
+    val isWrapped = blind?.wrapped == true
+    val shownReason = if (isWrapped) BlindDate.wrappedReason(matchLabel) else reason
     if (isUnfolded) {
         val leftScroll = rememberScrollState()
         val rightScroll = rememberScrollState()
@@ -1820,7 +1874,11 @@ fun BookDiscoveryLayout(
                     matchLabel = matchLabel,
                     isNextInSeries = isNextInSeries,
                     onSwipeRight = onWantToRead,
-                    onSwipeLeft = onNotInterested
+                    onSwipeLeft = onNotInterested,
+                    blind = blind,
+                    onUnwrapped = onUnwrapped,
+                    hideNextTitle = hideNextTitle,
+                    pageCurl = pageCurl
                 )
                 ThreeOptionActionButtons(
                     palette = palette,
@@ -1859,7 +1917,7 @@ fun BookDiscoveryLayout(
                         ReadingFitCard(
                             palette = palette,
                             book = book,
-                            reason = reason,
+                            reason = shownReason,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -1871,6 +1929,10 @@ fun BookDiscoveryLayout(
                         stacked = false,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (!isWrapped) {
+                        FindOnPlayBooksButton(book = book, palette = palette, modifier = Modifier.fillMaxWidth())
+                    }
+                    extraContent()
                 }
                 ScrollRail(
                     state = rightScroll,
@@ -1900,7 +1962,11 @@ fun BookDiscoveryLayout(
                     matchLabel = matchLabel,
                     isNextInSeries = isNextInSeries,
                     onSwipeRight = onWantToRead,
-                    onSwipeLeft = onNotInterested
+                    onSwipeLeft = onNotInterested,
+                    blind = blind,
+                    onUnwrapped = onUnwrapped,
+                    hideNextTitle = hideNextTitle,
+                    pageCurl = pageCurl
                 )
                 ThreeOptionActionButtons(
                     palette = palette,
@@ -1912,8 +1978,12 @@ fun BookDiscoveryLayout(
                 Spacer(Modifier.height(4.dp))
                 DossierHeading(palette = palette, compact = true)
                 StoryCard(palette = palette, book = book, modifier = Modifier.fillMaxWidth())
-                ReadingFitCard(palette = palette, book = book, reason = reason, modifier = Modifier.fillMaxWidth())
+                ReadingFitCard(palette = palette, book = book, reason = shownReason, modifier = Modifier.fillMaxWidth())
                 RatingsDeskCard(palette = palette, book = book, stacked = true, modifier = Modifier.fillMaxWidth())
+                if (!isWrapped) {
+                    FindOnPlayBooksButton(book = book, palette = palette, modifier = Modifier.fillMaxWidth())
+                }
+                extraContent()
             }
             ScrollRail(
                 state = scroll,
@@ -1954,6 +2024,11 @@ private fun DossierHeading(palette: ThemePalette, compact: Boolean) {
     }
 }
 
+/** Page-curl progress for a horizontal drag offset (VINTAGE_STUDY and BOTANICAL only). */
+private fun pageCurlProgress(x: Float): Float = (abs(x) / 700f).coerceIn(0f, 1f)
+
+private const val PAGE_CURL_MAX_DEGREES = 165f
+
 @Composable
 fun SwipeableBookHero(
     palette: ThemePalette,
@@ -1964,10 +2039,17 @@ fun SwipeableBookHero(
     isNextInSeries: Boolean,
     onSwipeRight: () -> Unit,
     onSwipeLeft: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    blind: BlindDateCardState? = null,
+    onUnwrapped: () -> Unit = {},
+    hideNextTitle: Boolean = false,
+    pageCurl: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
     val offsetX = remember(book.id) { Animatable(0f) }
+    // Haptic tick state for the page curl (plain array: no recomposition while dragging).
+    val curlTicked = remember(book.id) { booleanArrayOf(false) }
     var isCoverFlipped by remember(book.id) { mutableStateOf(false) }
     val flipAngle by animateFloatAsState(
         targetValue = if (isCoverFlipped) 180f else 0f,
@@ -1983,8 +2065,47 @@ fun SwipeableBookHero(
             }
         }
     }
+    val curlPaper = palette.pageSurface
+    val curlPaperBack = remember(palette) { lerp(palette.storyCardTop, palette.pageSurface, 0.25f) }
+
+    val isWrapped = blind?.wrapped == true
+    val showPaper = blind != null && blind.paperVisible
+    val showCover = blind == null || blind.tear.value > 0f
+
+    fun unwrapNow() {
+        val wrap = blind ?: return
+        if (!wrap.wrapped || wrap.busy) return
+        wrap.busy = true
+        scope.launch {
+            wrap.unwrap { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+            onUnwrapped()
+            wrap.busy = false
+        }
+    }
 
     fun flyOff(right: Boolean) {
+        val wrap = blind
+        if (right && wrap != null && wrap.wrapped) {
+            if (wrap.busy) {
+                scope.launch { offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                return
+            }
+            // Want to Read on a blind date: settle, tear the paper open, show the book, then carry on.
+            wrap.busy = true
+            scope.launch {
+                offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
+                wrap.unwrap { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                onUnwrapped()
+                delay(650L)
+                offsetX.animateTo(
+                    targetValue = 1450f,
+                    animationSpec = tween(durationMillis = 310, easing = FastOutSlowInEasing)
+                )
+                wrap.busy = false
+                onSwipeRight()
+            }
+            return
+        }
         scope.launch {
             offsetX.animateTo(
                 targetValue = if (right) 1450f else -1450f,
@@ -2024,16 +2145,29 @@ fun SwipeableBookHero(
                 ) {
                     SectionLabel("Up next", palette)
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        nextBook.title,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 20.sp,
-                        color = palette.primaryText,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(nextBook.author, fontSize = 12.sp, color = palette.secondaryText, maxLines = 1)
+                    if (hideNextTitle) {
+                        BlindDateMiniParcel()
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "A blind date",
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 20.sp,
+                            color = palette.primaryText,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1
+                        )
+                    } else {
+                        Text(
+                            nextBook.title,
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 20.sp,
+                            color = palette.primaryText,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(nextBook.author, fontSize = 12.sp, color = palette.secondaryText, maxLines = 1)
+                    }
                 }
             }
         }
@@ -2043,12 +2177,75 @@ fun SwipeableBookHero(
                 .fillMaxWidth()
                 .graphicsLayer {
                     val x = offsetX.value
-                    val ratio = (abs(x) / 550f).coerceIn(0f, 1f)
-                    translationX = x
-                    rotationY = (x / 20f).coerceIn(-48f, 48f)
-                    rotationZ = (x / 34f).coerceIn(-16f, 16f)
-                    alpha = (1f - ratio * 0.4f).coerceIn(0.35f, 1f)
-                    cameraDistance = 13f * density
+                    if (pageCurl) {
+                        // Page turn: the block hinges on the edge opposite the drag, like a leaf of paper.
+                        val p = pageCurlProgress(x)
+                        transformOrigin = TransformOrigin(if (x < 0f) 0f else 1f, 0.5f)
+                        translationX = x * 0.12f
+                        rotationY = (if (x < 0f) 1f else -1f) * p * PAGE_CURL_MAX_DEGREES
+                        rotationZ = 0f
+                        alpha = (1f - p * 0.35f).coerceIn(0.4f, 1f)
+                        cameraDistance = 16f * density
+                    } else {
+                        val ratio = (abs(x) / 550f).coerceIn(0f, 1f)
+                        translationX = x
+                        rotationY = (x / 20f).coerceIn(-48f, 48f)
+                        rotationZ = (x / 34f).coerceIn(-16f, 16f)
+                        alpha = (1f - ratio * 0.4f).coerceIn(0.35f, 1f)
+                        cameraDistance = 13f * density
+                    }
+                }
+                .drawWithContent {
+                    if (!pageCurl) {
+                        drawContent()
+                        return@drawWithContent
+                    }
+                    val x = offsetX.value
+                    val p = pageCurlProgress(x)
+                    if (p <= 0.001f) {
+                        drawContent()
+                        return@drawWithContent
+                    }
+                    val corner = CornerRadius(22.dp.toPx(), 22.dp.toPx())
+                    val angle = p * PAGE_CURL_MAX_DEGREES
+                    val hingeLeft = x < 0f
+                    if (angle >= 90f) {
+                        // The back of the leaf: plain paper, a little darker towards the hinge.
+                        drawRoundRect(color = curlPaperBack, cornerRadius = corner)
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(
+                                if (hingeLeft) listOf(Color.Black.copy(alpha = 0.22f), Color.Transparent)
+                                else listOf(Color.Transparent, Color.Black.copy(alpha = 0.22f))
+                            ),
+                            cornerRadius = corner
+                        )
+                        return@drawWithContent
+                    }
+                    drawRoundRect(color = curlPaper.copy(alpha = (p * 5f).coerceIn(0f, 0.96f)), cornerRadius = corner)
+                    drawContent()
+                    val shade = (angle / 90f).coerceIn(0f, 1f)
+                    val band = 1f - 0.45f * shade
+                    val shadow = Color.Black.copy(alpha = 0.30f * shade)
+                    val light = Color.White.copy(alpha = 0.18f * shade)
+                    val backTint = curlPaperBack.copy(alpha = 0.30f * shade)
+                    val stops: Array<Pair<Float, Color>> = if (hingeLeft) {
+                        arrayOf(
+                            0f to shadow,
+                            0.25f to Color.Transparent,
+                            (band - 0.15f) to Color.Transparent,
+                            band to light,
+                            1f to backTint
+                        )
+                    } else {
+                        arrayOf(
+                            0f to backTint,
+                            (1f - band) to light,
+                            (1f - band + 0.15f) to Color.Transparent,
+                            0.75f to Color.Transparent,
+                            1f to shadow
+                        )
+                    }
+                    drawRoundRect(brush = Brush.horizontalGradient(*stops), cornerRadius = corner)
                 }
                 .pointerInput(book.id) {
                     detectHorizontalDragGestures(
@@ -2068,7 +2265,18 @@ fun SwipeableBookHero(
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
-                            scope.launch { offsetX.snapTo(offsetX.value + dragAmount) }
+                            scope.launch {
+                                offsetX.snapTo(offsetX.value + dragAmount)
+                                if (pageCurl) {
+                                    val past = abs(offsetX.value) > 145f
+                                    if (past && !curlTicked[0]) {
+                                        curlTicked[0] = true
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (!past && curlTicked[0]) {
+                                        curlTicked[0] = false
+                                    }
+                                }
+                            }
                         }
                     )
                 },
@@ -2079,7 +2287,7 @@ fun SwipeableBookHero(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SectionLabel("01 / The book", palette)
+                SectionLabel(if (isWrapped) "01 / A blind date" else "01 / The book", palette)
                 PillChip(label = matchLabel, palette = palette)
             }
 
@@ -2090,29 +2298,41 @@ fun SwipeableBookHero(
                 contentAlignment = Alignment.Center
             ) {
                 HaloRings(palette = palette, modifier = Modifier.size(haloSize))
-                Box(
-                    modifier = Modifier
-                        .width(coverWidth)
-                        .height(coverHeight)
-                        .graphicsLayer {
-                            rotationY = flipAngle
-                            cameraDistance = 12f * density
+                if (showCover) {
+                    Box(
+                        modifier = Modifier
+                            .width(coverWidth)
+                            .height(coverHeight)
+                            .graphicsLayer {
+                                rotationY = flipAngle
+                                cameraDistance = 12f * density
+                            }
+                            .clickable(onClickLabel = "Flip cover for the first-page hook") {
+                                isCoverFlipped = !isCoverFlipped
+                            }
+                    ) {
+                        if (flipAngle <= 90f) {
+                            HeroBook3D(book = book, modifier = Modifier.fillMaxSize())
+                        } else {
+                            FirstPageHookCard(
+                                palette = palette,
+                                book = book,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { rotationY = 180f }
+                            )
                         }
-                        .clickable(onClickLabel = "Flip cover for the first-page hook") {
-                            isCoverFlipped = !isCoverFlipped
-                        }
-                ) {
-                    if (flipAngle <= 90f) {
-                        HeroBook3D(book = book, modifier = Modifier.fillMaxSize())
-                    } else {
-                        FirstPageHookCard(
-                            palette = palette,
-                            book = book,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { rotationY = 180f }
-                        )
                     }
+                }
+                if (showPaper && blind != null) {
+                    KraftWrapping(
+                        progress = { blind.tear.value },
+                        seed = book.id.hashCode(),
+                        modifier = Modifier
+                            .width(coverWidth + 24.dp)
+                            .height(coverHeight + 16.dp)
+                            .clickable(onClickLabel = "Unwrap this blind date") { unwrapNow() }
+                    )
                 }
                 if (swipeHint != 0) {
                     SwipeHintBadge(
@@ -2123,70 +2343,86 @@ fun SwipeableBookHero(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .clip(RoundedCornerShape(50))
-                    .clickable { isCoverFlipped = !isCoverFlipped }
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Rounded.FlipToBack,
-                    contentDescription = null,
-                    tint = palette.accentGold,
-                    modifier = Modifier.size(13.dp)
+            if (isWrapped) {
+                OutlineButton(
+                    text = "Unwrap",
+                    onClick = { unwrapNow() },
+                    palette = palette,
+                    icon = Icons.Rounded.CardGiftcard,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    height = 38.dp,
+                    fontSize = 12
                 )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    if (isCoverFlipped) "Show front cover" else "Tap cover: first-page hook",
-                    fontSize = 11.sp,
-                    color = palette.secondaryText
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    book.title,
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 30.sp,
-                    lineHeight = 36.sp,
-                    color = palette.primaryText,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(book.author, fontSize = 13.sp, color = palette.secondaryText, maxLines = 2)
-            }
-
-            WrapRow {
-                PillChip(label = book.style.label, palette = palette)
-                PillChip(label = "${book.pages} pages", palette = palette)
-                PillChip(label = pacingText, palette = palette)
-                if (isNextInSeries) {
-                    PillChip(label = "Next in series", palette = palette, selected = true)
+            } else {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { isCoverFlipped = !isCoverFlipped }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Rounded.FlipToBack,
+                        contentDescription = null,
+                        tint = palette.accentGold,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (isCoverFlipped) "Show front cover" else "Tap cover: first-page hook",
+                        fontSize = 11.sp,
+                        color = palette.secondaryText
+                    )
                 }
             }
 
-            if (pitch.isNotBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(2.dp)
-                            .fillMaxHeight()
-                            .background(palette.accentGold)
-                    )
-                    Spacer(Modifier.width(12.dp))
+            if (isWrapped) {
+                BlindDateTag(book = book, palette = palette)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        pitch,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                        color = palette.primaryText.copy(alpha = 0.92f),
-                        modifier = Modifier.padding(vertical = 2.dp)
+                        book.title,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 30.sp,
+                        lineHeight = 36.sp,
+                        color = palette.primaryText,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    Text(book.author, fontSize = 13.sp, color = palette.secondaryText, maxLines = 2)
+                }
+
+                WrapRow {
+                    PillChip(label = book.style.label, palette = palette)
+                    PillChip(label = "${book.pages} pages", palette = palette)
+                    PillChip(label = pacingText, palette = palette)
+                    if (isNextInSeries) {
+                        PillChip(label = "Next in series", palette = palette, selected = true)
+                    }
+                }
+
+                if (pitch.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.dp)
+                                .fillMaxHeight()
+                                .background(palette.accentGold)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            pitch,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            color = palette.primaryText.copy(alpha = 0.92f),
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        )
+                    }
                 }
             }
         }
@@ -3248,43 +3484,5 @@ fun PostCalibrationSearchAndAddTab(
                 bookToRate = null
             }
         )
-    }
-}
-
-/** Footer mark: the concentric ring when quiet, softly dancing equaliser bars while music plays. */
-@Composable
-private fun MusicEqualizerMark(palette: ThemePalette, active: Boolean) {
-    if (!active) {
-        RingMark(palette = palette, active = false)
-        return
-    }
-    val transition = rememberInfiniteTransition(label = "equalizer")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
-        label = "equalizerPhase"
-    )
-    val gold = palette.accentGold
-    Canvas(modifier = Modifier.size(30.dp)) {
-        val r = size.minDimension / 2f
-        drawCircle(color = gold.copy(alpha = 0.85f), radius = r * 0.95f, style = Stroke(width = 1.dp.toPx()))
-        val bars = 4
-        val barW = r * 0.16f
-        val gap = r * 0.12f
-        val total = bars * barW + (bars - 1) * gap
-        val startX = center.x - total / 2f
-        val baseY = center.y + r * 0.42f
-        for (i in 0 until bars) {
-            val t = (phase * 2f * Math.PI.toFloat()) + i * 1.3f
-            val h = r * (0.28f + 0.5f * (0.5f + 0.5f * sin(t * (1f + i * 0.25f))))
-            val x = startX + i * (barW + gap)
-            drawRoundRect(
-                color = gold,
-                topLeft = Offset(x, baseY - h),
-                size = androidx.compose.ui.geometry.Size(barW, h),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW / 2f, barW / 2f)
-            )
-        }
     }
 }

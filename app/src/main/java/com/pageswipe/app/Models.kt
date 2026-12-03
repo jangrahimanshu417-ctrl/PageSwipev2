@@ -96,8 +96,22 @@ data class BookVolume(
     /** How many times the reader swiped this book away. Kept when skipped books are brought back. */
     val skipCount: Int = 0,
     /** When the book was last swiped away (epoch millis); 0 = never / unknown. */
-    val dismissedAt: Long = 0L
+    val dismissedAt: Long = 0L,
+    /** When the reader put this book on the Reading Desk (epoch millis); 0 = not being read. */
+    val readingStartedAt: Long = 0L,
+    /** Page the reader is on (0..pages). */
+    val currentPage: Int = 0,
+    /** Last time the page number was updated (epoch millis); 0 = never. */
+    val lastReadAt: Long = 0L,
+    /** Compact per-day reading log (one entry per day the page moved forward), newest last. */
+    val readingLog: List<ReadingLogEntry> = emptyList(),
+    /** The reader's own saved lines from this book (never generated). */
+    val highlights: List<BookHighlight> = emptyList()
 ) {
+    /** On the Reading Desk: started, still on the Want-to-Read shelf and not finished. */
+    fun isCurrentlyReading(): Boolean =
+        readingStartedAt > 0L && !completed && vibe == ShelfVibe.WANT_TO_READ
+
     fun resolvedCoverUrl(): String? {
         if (!customCoverUrl.isNullOrBlank()) return customCoverUrl.replace("http://", "https://")
         if (isbn.isNotBlank()) return "https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false"
@@ -195,6 +209,25 @@ data class BookVolume(
         }
     }
 }
+
+/**
+ * One calendar day of reading for one book. [day] is LocalDate.toEpochDay(). [timedPages]/[minutes] only
+ * count page updates whose reading time could be measured (two updates in the same sitting), for pace.
+ */
+data class ReadingLogEntry(
+    val day: Long,
+    val pages: Int,
+    val timedPages: Int = 0,
+    val minutes: Int = 0
+)
+
+/** A line the reader saved themselves. [page] 0 = no page given. */
+data class BookHighlight(
+    val id: String,
+    val text: String,
+    val page: Int = 0,
+    val createdAt: Long = 0L
+)
 
 data class ReadingDnaSnapshot(
     val openness: Int,
@@ -2266,6 +2299,33 @@ object CompleteProfileVault {
                 if (b.savedAt > 0L) put("savedAt", b.savedAt)
                 if (b.skipCount > 0) put("skipCount", b.skipCount)
                 if (b.dismissedAt > 0L) put("dismissedAt", b.dismissedAt)
+                if (b.readingStartedAt > 0L) put("readingStartedAt", b.readingStartedAt)
+                if (b.currentPage > 0) put("currentPage", b.currentPage)
+                if (b.lastReadAt > 0L) put("lastReadAt", b.lastReadAt)
+                if (b.readingLog.isNotEmpty()) {
+                    val logArr = JSONArray()
+                    b.readingLog.forEach { e ->
+                        logArr.put(JSONArray().apply {
+                            put(e.day)
+                            put(e.pages)
+                            put(e.timedPages)
+                            put(e.minutes)
+                        })
+                    }
+                    put("readingLog", logArr)
+                }
+                if (b.highlights.isNotEmpty()) {
+                    val hlArr = JSONArray()
+                    b.highlights.forEach { h ->
+                        hlArr.put(JSONObject().apply {
+                            put("id", h.id)
+                            put("text", h.text)
+                            if (h.page > 0) put("page", h.page)
+                            if (h.createdAt > 0L) put("at", h.createdAt)
+                        })
+                    }
+                    put("highlights", hlArr)
+                }
             })
         }
         root.put("books", booksArr)
@@ -2325,6 +2385,39 @@ object CompleteProfileVault {
 
                     val dnfVal = if (o.has("dnfPercent")) o.optInt("dnfPercent", -1).takeIf { it in 1..99 } else null
 
+                    val logList = mutableListOf<ReadingLogEntry>()
+                    o.optJSONArray("readingLog")?.let { lArr ->
+                        for (l in 0 until lArr.length()) {
+                            val row = lArr.optJSONArray(l) ?: continue
+                            val day = row.optLong(0, -1L)
+                            if (day < 0L) continue
+                            logList.add(
+                                ReadingLogEntry(
+                                    day = day,
+                                    pages = row.optInt(1, 0).coerceIn(0, 100000),
+                                    timedPages = row.optInt(2, 0).coerceIn(0, 100000),
+                                    minutes = row.optInt(3, 0).coerceIn(0, 100000)
+                                )
+                            )
+                        }
+                    }
+                    val highlightList = mutableListOf<BookHighlight>()
+                    o.optJSONArray("highlights")?.let { hArr ->
+                        for (h in 0 until hArr.length()) {
+                            val ho = hArr.optJSONObject(h) ?: continue
+                            val text = ho.optString("text", "").trim()
+                            if (text.isBlank()) continue
+                            highlightList.add(
+                                BookHighlight(
+                                    id = ho.optString("id", "").ifBlank { "hl_${id}_$h" },
+                                    text = text,
+                                    page = ho.optInt("page", 0).coerceAtLeast(0),
+                                    createdAt = ho.optLong("at", 0L).coerceAtLeast(0L)
+                                )
+                            )
+                        }
+                    }
+
                     parsedBooks.add(
                         BookVolume(
                             id = id,
@@ -2356,7 +2449,12 @@ object CompleteProfileVault {
                             isUserAdded = o.optBoolean("isUserAdded", false),
                             savedAt = o.optLong("savedAt", 0L).coerceAtLeast(0L),
                             skipCount = o.optInt("skipCount", 0).coerceIn(0, 999),
-                            dismissedAt = o.optLong("dismissedAt", 0L).coerceAtLeast(0L)
+                            dismissedAt = o.optLong("dismissedAt", 0L).coerceAtLeast(0L),
+                            readingStartedAt = o.optLong("readingStartedAt", 0L).coerceAtLeast(0L),
+                            currentPage = o.optInt("currentPage", 0).coerceAtLeast(0),
+                            lastReadAt = o.optLong("lastReadAt", 0L).coerceAtLeast(0L),
+                            readingLog = logList,
+                            highlights = highlightList
                         )
                     )
                 }

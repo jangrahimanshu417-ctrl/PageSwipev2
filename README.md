@@ -55,7 +55,7 @@ This APK is debug-signed for personal testing, not a Play Store release. GitHub 
 - Four read ratings: **Hooked!**, **Worth It!**, **Too Slow for Me!**, **Didn't Finish**. Rating opens **The Verdict**: press one of four wax seals, then tap **Seal the verdict**. Tap a seal again to undo it. For Didn't Finish, drag the ribbon bookmark along the page edge to where you stopped (5–85%, with the approximate page shown).
 - Matchmaker: one unrated pick at a time, filtered by pace (Slow Burn, Fast, Breakneck) and genre or "Surprise me". Books with unknown pacing are never picked here.
 - Series-aware picks, the Ex Libris card, and the 3D cover flip are kept from the 14.0-Studio build.
-- The focus timer was removed. The rain sound has been replaced by **Jazz Café music**: an original lo-fi jazz loop generated on your phone, with no audio file bundled. The first time it plays, it takes a few seconds to warm up. You can also choose **My own track…** to loop any audio file from your device. Music is off on first launch and remembers your last choice afterwards. It pauses when the app goes to the background and resumes when you return.
+- The focus timer was removed, and the library stays silent.
 - **Taste Engine v2** learns from every signal: Hooked! (strong +), Worth It! (+), Want to Read / swipe right (mild +), Too Slow (mainly a pace −), Didn't Finish (strong −, stronger when early) and swipe left (mild −; one skip is a nudge, repeated skips of similar books add up). It learns smoothed affinities for genre, pace, length, mood, author, series and synopsis keywords, plus a contrastive trait profile (toward what you like, away from what you reject). Reading DNA now moves away from skipped and abandoned books too, and says what it was computed from (e.g. "12 likes, 9 skips and 2 DNFs"). Genre traits are transparent editorial heuristics, not psychological measurements.
 - **Turn-offs:** when the evidence is clear (e.g. 3+ skips in a genre you never like, 2 DNF/Too Slow in a genre, a DNF by an author, 2 skips of an author, a DNF in a series), that genre/author/series is muted from For You, Matchmaker and web discovery, and close copies of books you hated are hidden. The Reading DNA tab lists everything under **What I've learned** with one-tap **Unmute**; an unmute sticks unless much stronger new evidence arrives. Picking a muted genre yourself in the filters (3 or fewer genres) still shows it. **Bring Back Skipped** only makes skipped books visible again — what was learned from them is kept.
 - For You mixes in variety (no long runs of one genre or author) and a **Wildcard** card about 1 in 8 from a genre you haven't explored much.
@@ -67,12 +67,25 @@ This APK is debug-signed for personal testing, not a Play Store release. GitHub 
 - Open Library search and manual add, plus public Google Play Books links. No Google Books API key is needed.
 - Five themes share one reading-room layout: Vintage Study (dark espresso and champagne gold), Clean & Modern, Botanical Conservatory, Midnight Lounge and **AMOLED Night Sky** (pure black with stars only, no moon).
 - The book screen shows a 3D cover on a halo, then a reading dossier: the spoiler-free story, your reading fit, and a ratings desk with reader ratings and notes from the catalogue or Google Books / Open Library. No critic reviews are shown. On an unfolded screen the dossier sits in a second column.
-- The round button at the top right opens the menu: theme, music (Jazz Café on/off, or My own track…), Save backup and Restore backup.
+- The round button at the top right opens the menu: theme, Save backup and Restore backup.
 - Local autosave and JSON backup/restore.
+
+## New in v2.4
+
+- **Quote of the Open:** a quote from a famous book each time you open the app, never repeated until you have seen them all. Phone: a quiet line at the top of For You (tap to open, ✕ to hide it for now). Unfolded: in the footer. The open card has **Share**.
+- **Reading Desk:** in a Bookshelf book's details tap **Start reading**. The desk sits at the top of the Bookshelf tab (tap the strip to open it) and a **Continue reading** card appears at the top of For You. Set your page with the stepper or by typing; see the ribbon bookmark, % done, time left (estimated at 40 pages an hour until your own pace is learned from timed sittings) and this week's reading streak as wax seals. **Finished!** opens the Verdict.
+- **Highlights journal:** save your own lines (with an optional page) from the desk or the book details. Tap a line to edit or delete it. PageSwipe never writes these for you.
+- **Blind Date with a Book:** the 🎁 Blind Date chip wraps every card in kraft paper; with it off, about one card in six still arrives wrapped (never two in a row). The tag shows only the genre, pace, moods, page count and the start of the spoiler-free premise. Want to Read or **Unwrap** tears the paper open.
+- **Page-curl swipe** on Vintage Study and Botanical Conservatory (other themes keep the slide).
+- **Daily mood check-in:** on the first open of each day, pick Cosy, Restless, Curious, Focused, Heartbroken or Surprise me to tune For You (or tap Not now).
+- **More shelves for you** under the deck: Because you loved…, Short reads for a busy week, Finish the series and Wildcards (only rows with at least three books; muted items never appear).
+- **Find on Google Play Books** wherever a book's details show (searches by ISBN when known, else title and author).
+- **Cover-tinted details** and **open the book:** book details pick up the cover's colour; tap the cover to open the hardback and read the premise inside.
+- Backups now include your page, reading log and highlights. Older backups restore with these empty.
 
 ## Local backup / restore
 
-Open the top-right menu and choose **Save backup** (also on the Reading DNA tab as **Save Local Backup**) to save a JSON file to a folder on your device. Choose **Restore backup** to load a saved file. The backup includes your books, reactions and ratings (including how often you skipped each book), selected genres, theme, Reading DNA baseline and any turn-offs you unmuted. Live DNA is recalculated on restore.
+Open the top-right menu and choose **Save backup** (also on the Reading DNA tab as **Save Local Backup**) to save a JSON file to a folder on your device. Choose **Restore backup** to load a saved file. The backup includes your books, reactions and ratings (including how often you skipped each book), what you are reading (page, reading log and highlights), selected genres, theme, Reading DNA baseline and any turn-offs you unmuted. Live DNA is recalculated on restore.
 
 Android automatic/cloud app backup is disabled. Backups saved by the V1 test build are not guaranteed to restore into V2.
 
@@ -81,7 +94,7 @@ Android automatic/cloud app backup is disabled. Backups saved by the V1 test bui
 - Curated summaries and pacing/chapter tags are editorial; live catalog pacing stays unknown. Page counts vary by edition. Recommendation percentages are heuristic scores, not probabilities.
 - Catalog pagination is not an endless guarantee: providers can fail, exhaust results or change ordering. Errors are visible; no saved/read/passed title is silently recycled.
 - This is not an ebook reader and does not contain full copyrighted books or verified late-act spoiler notes.
-- Actual native visual parity, hinge behavior, Android file permissions and audio require device testing.
+- Actual native visual parity, hinge behavior and Android file permissions require device testing.
 
 ## First-device test checklist
 
@@ -91,7 +104,7 @@ Android automatic/cloud app backup is disabled. Backups saved by the V1 test bui
 4. Open Matchmaker, change pace and genre, and tap **Show me another pick**.
 5. Tap the cover to flip it in 3D, and open the Ex Libris card.
 6. Open Bookshelf (The Library) and check saved books appear as spines. Tap a spine and a plaque, try Curate, and switch to the list view.
-7. Turn on Jazz Café music from the top-right menu: you should see "Warming up the jazz café…" and then hear the music. Leave the app and return. Then try My own track….
+7. Close the app fully and reopen it a few times: a different book quote greets you each time (top of For You on a phone, bottom-left footer when unfolded). Tap it to open the card and try Share.
 8. Save a JSON backup, change something, restore it and compare.
 9. Rotate the phone and, if you have one, unfold a foldable; check nothing is hidden behind controls.
 
