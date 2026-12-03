@@ -288,7 +288,7 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
     val ink = Color(0xFFF4ECDD)
     val gold = lerp(palette.accentHighlight, palette.accentGold, 0.35f)
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -356,14 +356,21 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                     }
                 }
                 val last = pagerState.currentPage >= pages.size - 1
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     if (last) {
                         OutlineButton(
                             text = "Close",
                             onClick = onDismiss,
                             palette = palette,
                             modifier = Modifier.weight(1f),
-                            height = 46.dp
+                            height = 46.dp,
+                            maxLines = 2
                         )
                         GoldButton(
                             text = "Share my year",
@@ -371,7 +378,8 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                             palette = palette,
                             icon = Icons.Rounded.Share,
                             modifier = Modifier.weight(1f),
-                            height = 46.dp
+                            height = 46.dp,
+                            maxLines = 2
                         )
                     } else {
                         if (pagerState.currentPage > 0) {
@@ -380,7 +388,8 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                                 onClick = { scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) } },
                                 palette = palette,
                                 modifier = Modifier.weight(1f),
-                                height = 46.dp
+                                height = 46.dp,
+                            maxLines = 2
                             )
                         }
                         GoldButton(
@@ -388,7 +397,8 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                             onClick = { scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) } },
                             palette = palette,
                             modifier = Modifier.weight(1f),
-                            height = 46.dp
+                            height = 46.dp,
+                            maxLines = 2
                         )
                     }
                 }

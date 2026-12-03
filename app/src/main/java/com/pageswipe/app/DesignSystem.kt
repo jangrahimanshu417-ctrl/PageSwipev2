@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -668,11 +669,11 @@ fun GoldButton(
     }
     Box(
         modifier = modifier
-            .height(height)
+            .heightIn(min = height)
             .clip(shape)
             .background(brush)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -710,12 +711,12 @@ fun OutlineButton(
     val shape = RoundedCornerShape(14.dp)
     Box(
         modifier = modifier
-            .height(height)
+            .heightIn(min = height)
             .clip(shape)
             .background(palette.cardSurface)
             .border(1.dp, borderColor, shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

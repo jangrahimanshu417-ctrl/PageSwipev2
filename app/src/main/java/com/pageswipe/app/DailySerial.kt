@@ -143,7 +143,7 @@ internal class SerialText(val id: Int, val paragraphs: List<String>, val starts:
 
 /** Download, cleaning, splitting and caching. Everything here runs on Dispatchers.IO. */
 internal object SerialStore {
-    private const val USER_AGENT = "PageSwipe/2.7 (personal reading app)"
+    private const val USER_AGENT = "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36 PageSwipe/2.7"
     private const val TARGET_WORDS = 1250
     private const val PARTS_VERSION = 1
 
@@ -166,22 +166,45 @@ internal object SerialStore {
         0
     }
 
-    /** Downloads the book once from Project Gutenberg (one retry). Returns false when offline or on failure. */
+    /** Short reason for the last failed download, shown under the retry button (e.g. "HTTP 403 · gutenberg.org"). */
+    @Volatile
+    var lastError: String = ""
+
+    private fun sourcesFor(id: Int): List<String> = listOf(
+        "https://www.gutenberg.org/cache/epub/$id/pg$id.txt",
+        "https://www.gutenberg.org/ebooks/$id.txt.utf-8",
+        "https://gutenberg.org/cache/epub/$id/pg$id.txt",
+        "https://www.gutenberg.org/files/$id/$id-0.txt",
+        "https://aleph.gutenberg.org/cache/epub/$id/pg$id.txt",
+    )
+
+    /** Downloads the book once from Project Gutenberg, trying several addresses. Returns false when offline or on failure. */
     fun download(context: Context, id: Int): Boolean {
         if (isDownloaded(context, id)) return true
-        val url = "https://www.gutenberg.org/cache/epub/$id/pg$id.txt"
-        var raw = fetch(url)
-        if (raw == null) {
-            try {
-                Thread.sleep(1_500L)
-            } catch (_: InterruptedException) {
-                return false
-            }
+        lastError = ""
+        var raw: String? = null
+        for ((index, url) in sourcesFor(id).withIndex()) {
             raw = fetch(url)
+            if (raw != null) break
+            if (index == 0) {
+                try {
+                    Thread.sleep(800L)
+                } catch (_: InterruptedException) {
+                    return false
+                }
+            }
         }
         if (raw == null) return false
-        val cleaned = clean(raw)
-        if (cleaned.length < 2_000) return false
+        val cleaned = try {
+            clean(raw)
+        } catch (e: Exception) {
+            lastError = "Couldn't prepare the text (${e.javaClass.simpleName})"
+            return false
+        }
+        if (cleaned.length < 2_000) {
+            lastError = "The downloaded text looked too short"
+            return false
+        }
         return try {
             val d = dir(context)
             if (!d.exists()) d.mkdirs()
@@ -194,28 +217,71 @@ internal object SerialStore {
             }
             partsFile(context, id).delete()
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastError = "Couldn't save the book on this phone"
             false
         }
     }
 
-    private fun fetch(url: String): String? {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Accept", "text/plain")
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                instanceFollowRedirects = true
+    /** GET with manual redirects (also across hosts), a browser-like agent, and a check that we got text, not a web page. */
+    private fun fetch(startUrl: String): String? {
+        var url = startUrl
+        var hops = 0
+        while (hops < 6) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", USER_AGENT)
+                    setRequestProperty("Accept", "text/plain,*/*;q=0.8")
+                    setRequestProperty("Accept-Language", "en")
+                    connectTimeout = 20_000
+                    readTimeout = 45_000
+                    instanceFollowRedirects = false
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location")
+                    if (loc.isNullOrBlank()) {
+                        lastError = "HTTP $code · ${URL(url).host}"
+                        return null
+                    }
+                    var next = URL(URL(url), loc).toString()
+                    if (next.startsWith("http://")) next = "https://" + next.removePrefix("http://")
+                    url = next
+                    hops++
+                    continue
+                }
+                if (code != 200) {
+                    lastError = "HTTP $code · ${URL(url).host}"
+                    return null
+                }
+                val bytes = conn.inputStream.use { it.readBytes() }
+                val text = bytes.decodeToString()
+                val head = text.take(600).lowercase()
+                if (head.contains("<!doctype html") || head.contains("<html")) {
+                    lastError = "Got a web page instead of the book · ${URL(url).host}"
+                    return null
+                }
+                return text
+            } catch (e: java.net.UnknownHostException) {
+                lastError = "No internet, or this network blocks ${runCatching { URL(url).host }.getOrDefault("the site")}"
+                return null
+            } catch (e: java.net.SocketTimeoutException) {
+                lastError = "The connection timed out"
+                return null
+            } catch (e: javax.net.ssl.SSLException) {
+                lastError = "Secure connection failed (${e.javaClass.simpleName})"
+                return null
+            } catch (e: Exception) {
+                lastError = "${e.javaClass.simpleName}${e.message?.let { ": " + it.take(60) } ?: ""}"
+                return null
+            } finally {
+                conn?.disconnect()
             }
-            if (conn.responseCode == 200) conn.inputStream.bufferedReader().use { it.readText() } else null
-        } catch (_: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
         }
+        lastError = "Too many redirects"
+        return null
     }
 
     private val CREDIT_PREFIXES = listOf(
@@ -493,6 +559,16 @@ fun DailySerialCard(
                         fontSize = 14.sp,
                         lineHeight = 20.sp
                     )
+                    val reason = SerialStore.lastError
+                    if (reason.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Details: $reason",
+                            color = palette.secondaryText.copy(alpha = 0.75f),
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         MorningButton(palette, "Try again") { reloadTick += 1 }

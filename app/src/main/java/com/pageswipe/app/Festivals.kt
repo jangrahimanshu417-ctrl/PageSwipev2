@@ -349,41 +349,51 @@ private fun DrawScope.drawFairyLights(t: Float, calm: Boolean, dp1: Float, glow:
 }
 
 private fun DrawScope.drawFrostCorners(dp1: Float, frost: Brush, t: Float, calm: Boolean) {
+    // v2.7.1: a classy winter corner instead of crystal strokes: a soft frosted haze and a slim
+    // antique-gold bracket, like the corner of a fine book plate. No sparkles.
     val w = size.width
     val h = size.height
-    val ice = Color(0xFFF4F9FF).copy(alpha = 0.45f)
+    val breathe = if (calm) 1f else 0.85f + 0.15f * sin(t * 0.25f)
+    val gold = Color(0xFFC9A45C)
+    val outer = gold.copy(alpha = 0.55f)
+    val inner = gold.copy(alpha = 0.32f)
+    val inset = 14f * dp1
+    val armLong = 46f * dp1
+    val armShort = 28f * dp1
+    val gap = 4f * dp1
     for (corner in 0 until 4) {
         val c = Offset(if (corner % 2 == 0) 0f else w, if (corner < 2) 0f else h)
         translate(left = c.x, top = c.y) {
-            drawCircle(frost, radius = 110f * dp1, center = Offset.Zero)
+            scale(scale = 0.8f * breathe, pivot = Offset.Zero) {
+                drawCircle(frost, radius = 110f * dp1, center = Offset.Zero, alpha = 0.55f)
+            }
         }
         val sx = if (c.x == 0f) 1f else -1f
         val sy = if (c.y == 0f) 1f else -1f
-        // A few fern-like crystal strokes reaching in from the corner.
-        for (k in 0 until 4) {
-            val ang = 0.25f + k * 0.35f
-            val len = (34f + k * 9f) * dp1
-            val ex = c.x + sx * len * kotlin.math.cos(ang)
-            val ey = c.y + sy * len * kotlin.math.sin(ang)
-            drawLine(ice, c, Offset(ex, ey), strokeWidth = 0.9f * dp1, cap = StrokeCap.Round)
-            for (b in 1..3) {
-                val f = b / 4f
-                val bx = c.x + (ex - c.x) * f
-                val by = c.y + (ey - c.y) * f
-                val bl = (8f - b) * dp1
-                drawLine(ice, Offset(bx, by), Offset(bx + sx * bl, by - sy * bl * 0.4f), strokeWidth = 0.7f * dp1)
-                drawLine(ice, Offset(bx, by), Offset(bx - sx * bl * 0.4f, by + sy * bl), strokeWidth = 0.7f * dp1)
-            }
-            if (!calm) {
-                // The frost glistens: a glint wanders along each crystal.
-                val g = abs(sin(t * 0.7f + k * 1.9f + c.x * 0.01f + c.y * 0.003f))
-                if (g > 0.75f) {
-                    val a = (g - 0.75f) / 0.25f
-                    val f = 0.3f + 0.6f * abs(sin(t * 0.21f + k))
-                    drawSparkle(c.x + (ex - c.x) * f, c.y + (ey - c.y) * f, 3.5f * dp1 * a, Color.White.copy(alpha = 0.8f * a))
-                }
-            }
+        val ox = c.x + sx * inset
+        val oy = c.y + sy * inset
+        // Outer bracket.
+        drawLine(outer, Offset(ox, oy), Offset(ox + sx * armLong, oy), strokeWidth = 1.1f * dp1, cap = StrokeCap.Round)
+        drawLine(outer, Offset(ox, oy), Offset(ox, oy + sy * armLong), strokeWidth = 1.1f * dp1, cap = StrokeCap.Round)
+        // Inner hairline bracket.
+        val ix = ox + sx * gap
+        val iy = oy + sy * gap
+        drawLine(inner, Offset(ix, iy), Offset(ix + sx * armShort, iy), strokeWidth = 0.7f * dp1, cap = StrokeCap.Round)
+        drawLine(inner, Offset(ix, iy), Offset(ix, iy + sy * armShort), strokeWidth = 0.7f * dp1, cap = StrokeCap.Round)
+        // Small terminal dots and a tiny diamond at the corner.
+        drawCircle(outer, radius = 1.4f * dp1, center = Offset(ox + sx * armLong, oy))
+        drawCircle(outer, radius = 1.4f * dp1, center = Offset(ox, oy + sy * armLong))
+        val d = 2.6f * dp1
+        val cx = ix + sx * (gap + d)
+        val cy = iy + sy * (gap + d)
+        val diamond = Path().apply {
+            moveTo(cx, cy - d)
+            lineTo(cx + d, cy)
+            lineTo(cx, cy + d)
+            lineTo(cx - d, cy)
+            close()
         }
+        drawPath(diamond, outer)
     }
 }
 

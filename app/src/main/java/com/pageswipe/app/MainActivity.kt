@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -1727,10 +1728,15 @@ private fun TopBarActions(
                 )
             }
 
+            // v2.7.1: the menu grew long; cap its height so it always scrolls fully, and the last
+            // items (Save / Restore backup) stay reachable above the navigation bar.
+            val menuMaxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp - 190).coerceAtLeast(260).dp
             DropdownMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
-                modifier = Modifier.widthIn(min = 236.dp)
+                modifier = Modifier
+                    .widthIn(min = 236.dp)
+                    .heightIn(max = menuMaxHeight)
             ) {
                 val rm = roomMenu
                 val changeRoom = rm?.onChangeRoom
@@ -2011,6 +2017,7 @@ private fun TopBarActions(
                         Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = palette.accentGold)
                     }
                 )
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
