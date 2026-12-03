@@ -47,6 +47,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.sin
+import kotlin.math.PI
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.clickable
 
 // ---------------------------------------------------------------------------
 // Blind Date with a Book: cards wrapped in kraft paper that tear open.
@@ -401,5 +409,98 @@ fun BlindDateMiniParcel(modifier: Modifier = Modifier) {
         drawLine(TwineLight, Offset(0f, knot.y), Offset(size.width, knot.y), strokeWidth = 2f)
         drawCircle(TwineLight, radius = 3f, center = knot)
         drawRect(Color.Black.copy(alpha = 0.06f), topLeft = Offset(0f, size.height * 0.9f), size = Size(size.width, size.height * 0.1f))
+    }
+}
+
+private val RibbonWine = Color(0xFFA3242B)
+
+/**
+ * The obvious way into Blind Date: a gift-wrapped toggle card at the top of For You.
+ * On = every card arrives wrapped; off = about one card in six still does.
+ */
+@Composable
+fun BlindDateRibbonCard(palette: ThemePalette, on: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(16.dp)
+    val wiggle = remember { Animatable(0f) }
+    LaunchedEffect(on) {
+        if (on) {
+            wiggle.snapTo(0f)
+            wiggle.animateTo(1f, tween(durationMillis = 650, easing = FastOutSlowInEasing))
+        }
+    }
+    val paperTint = lerp(palette.cardSurface, KraftMid, if (palette.isDarkTheme) 0.16f else 0.22f)
+    val ribbon = lerp(RibbonWine, palette.accentGold, 0.12f)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Brush.horizontalGradient(listOf(paperTint, palette.cardSurface)))
+            .border(1.dp, if (on) palette.accentGold else palette.hairline(0.45f), shape)
+            .drawBehind {
+                // A satin ribbon runs down the card; the on/off tag sits on it like a knot.
+                val x = size.width - 38.dp.toPx()
+                val band = 11.dp.toPx()
+                drawRect(ribbon.copy(alpha = 0.85f), topLeft = Offset(x - band / 2f, 0f), size = Size(band, size.height))
+                drawRect(Color.White.copy(alpha = 0.18f), topLeft = Offset(x - band / 2f + 2f, 0f), size = Size(2f, size.height))
+            }
+            .clickable(
+                role = Role.Switch,
+                onClickLabel = if (on) "Turn Blind Date off" else "Turn Blind Date on",
+                onClick = onToggle
+            )
+            .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BlindDateMiniParcel(
+            modifier = Modifier.graphicsLayer {
+                val t = wiggle.value
+                rotationZ = if (t in 0.001f..0.999f) sin(t * 3f * PI.toFloat()) * 9f * (1f - t) else 0f
+            }
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "🎁 Blind Date with a Book",
+                fontFamily = FontFamily.Serif,
+                fontSize = 15.sp,
+                color = palette.primaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "Judge it by its tag, not its cover.",
+                fontSize = 11.sp,
+                fontStyle = FontStyle.Italic,
+                color = palette.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                if (on) "On: every card arrives wrapped" else "Tap to wrap every card (1 in 6 still surprise you)",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.accentGold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .width(56.dp)
+                .clip(RoundedCornerShape(50))
+                .background(if (on) palette.accentGold else palette.elevatedSurface)
+                .border(1.dp, palette.accentGold.copy(alpha = 0.8f), RoundedCornerShape(50))
+                .padding(vertical = 5.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                if (on) "ON" else "OFF",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+                color = if (on) palette.onAccent else palette.primaryText
+            )
+        }
     }
 }

@@ -106,7 +106,9 @@ data class BookVolume(
     /** Compact per-day reading log (one entry per day the page moved forward), newest last. */
     val readingLog: List<ReadingLogEntry> = emptyList(),
     /** The reader's own saved lines from this book (never generated). */
-    val highlights: List<BookHighlight> = emptyList()
+    val highlights: List<BookHighlight> = emptyList(),
+    /** When the reader marked this book as read in PageSwipe (epoch millis); 0 = unknown / older data. */
+    val finishedAt: Long = 0L
 ) {
     /** On the Reading Desk: started, still on the Want-to-Read shelf and not finished. */
     fun isCurrentlyReading(): Boolean =
@@ -2202,7 +2204,9 @@ object CompleteProfileVault {
         val selectedStyles: Set<BookThemeStyle> = BookThemeStyle.entries.toSet(),
         val books: List<BookVolume> = Top100Catalog.allTop100Books,
         val baselineDna: ReadingDnaSnapshot? = null,
-        val tasteOverrides: TasteOverrides = TasteOverrides()
+        val tasteOverrides: TasteOverrides = TasteOverrides(),
+        /** v2.5 reader extras (bookplates, friends, reminder, lighting); null = not present in this backup. */
+        val extras: ReaderExtras? = null
     )
 
     private fun mapToJson(map: Map<String, Int>): JSONObject {
@@ -2269,6 +2273,8 @@ object CompleteProfileVault {
             })
         }
 
+        state.extras?.let { ex -> ReaderExtrasJson.toJson(ex)?.let { root.put("readerExtras", it) } }
+
         val booksArr = JSONArray()
         state.books.forEach { b ->
             booksArr.put(JSONObject().apply {
@@ -2302,6 +2308,7 @@ object CompleteProfileVault {
                 if (b.readingStartedAt > 0L) put("readingStartedAt", b.readingStartedAt)
                 if (b.currentPage > 0) put("currentPage", b.currentPage)
                 if (b.lastReadAt > 0L) put("lastReadAt", b.lastReadAt)
+                if (b.finishedAt > 0L) put("finishedAt", b.finishedAt)
                 if (b.readingLog.isNotEmpty()) {
                     val logArr = JSONArray()
                     b.readingLog.forEach { e ->
@@ -2454,7 +2461,8 @@ object CompleteProfileVault {
                             currentPage = o.optInt("currentPage", 0).coerceAtLeast(0),
                             lastReadAt = o.optLong("lastReadAt", 0L).coerceAtLeast(0L),
                             readingLog = logList,
-                            highlights = highlightList
+                            highlights = highlightList,
+                            finishedAt = o.optLong("finishedAt", 0L).coerceAtLeast(0L)
                         )
                     )
                 }
@@ -2477,7 +2485,8 @@ object CompleteProfileVault {
                 selectedStyles = styles,
                 books = if (mergedBooks.isNotEmpty()) mergedBooks else Top100Catalog.allTop100Books,
                 baselineDna = baseline,
-                tasteOverrides = tasteOverrides
+                tasteOverrides = tasteOverrides,
+                extras = root.optJSONObject("readerExtras")?.let { ReaderExtrasJson.fromJson(it) }
             )
         }.getOrNull()
     }

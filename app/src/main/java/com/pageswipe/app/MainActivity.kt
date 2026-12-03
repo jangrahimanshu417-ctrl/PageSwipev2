@@ -1,10 +1,12 @@
 package com.pageswipe.app
 
+import android.Manifest
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -65,6 +67,10 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.CardGiftcard
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -97,6 +103,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -133,6 +140,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import kotlinx.coroutines.delay
@@ -149,6 +159,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        ReadingReminder.ensureChannel(this)
         // Quote of the Open advances once per real app open; rotation / fold / restore keep the same quote.
         val quoteOfTheOpen: BookQuote? = if (savedInstanceState == null) {
             QuoteOfTheOpen.advance(this)
@@ -302,6 +313,15 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
     var unwrappedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var deskOpen by rememberSaveable { mutableStateOf(false) }
 
+    // v2.5: reader extras (bookplates, friends, reminder, lighting) and the screens that open over the app.
+    var extras by remember { mutableStateOf(initialBundle.extras ?: ReaderExtras()) }
+    var yearOpen by rememberSaveable { mutableStateOf(false) }
+    var platesOpen by rememberSaveable { mutableStateOf(false) }
+    var tasteMatchOpen by rememberSaveable { mutableStateOf(false) }
+    var reminderOpen by rememberSaveable { mutableStateOf(false) }
+    var plateReveal by remember { mutableStateOf<List<String>>(emptyList()) }
+    val yearStats = remember(books) { YearInBooksEngine.compute(books) }
+
     val readingBooks = remember(books) {
         books.filter { it.isCurrentlyReading() }.sortedByDescending { maxOf(it.lastReadAt, it.readingStartedAt) }
     }
@@ -314,6 +334,45 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
 
     fun updateBook(id: String, transform: (BookVolume) -> BookVolume) {
         books = books.map { if (it.id == id) transform(it) else it }
+    }
+
+    /** First time a book is rated as read (Hooked / Worth it / Too slow) its date is kept for Year in Books. */
+    fun readDateFor(vibe: ShelfVibe, existing: Long, now: Long): Long =
+        if ((vibe == ShelfVibe.LOVED || vibe == ShelfVibe.GOOD || vibe == ShelfVibe.TOO_SLOW) && existing <= 0L) now else existing
+
+    fun toggleBlindDate() {
+        blindDateAll = !blindDateAll
+        statusToast = if (blindDateAll) {
+            "Blind Date on: every card arrives wrapped. Judge it by its tag."
+        } else {
+            "Blind Date off: about one card in six still arrives wrapped."
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            statusToast = "Notifications are off for PageSwipe, so the reminder can't appear. You can allow them in Android Settings → Apps → PageSwipe."
+        }
+    }
+
+    // Bookplates: award newly reached milestones once (dated today) and queue the reveal.
+    LaunchedEffect(books, extras.blindDatesUnwrapped) {
+        val fresh = Bookplates.newlyQualified(books, extras)
+        if (fresh.isNotEmpty()) {
+            extras = extras.withPlates(fresh, System.currentTimeMillis())
+            plateReveal = plateReveal + fresh
+        }
+    }
+
+    // Daily reminder: keep the alarm in step with the settings, and the message with the desk.
+    LaunchedEffect(extras.reminderEnabled, extras.reminderHour, extras.reminderMinute) {
+        ReadingReminder.configure(context, extras.reminderEnabled, extras.reminderHour, extras.reminderMinute)
+    }
+    LaunchedEffect(readingBooks) {
+        val b = readingBooks.firstOrNull()
+        ReadingReminder.updateSnapshot(context, b?.title, b?.currentPage ?: 0, b?.pages ?: 0)
     }
 
     fun applyCheckIn(mood: CheckInMood) {
@@ -357,7 +416,7 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
 
     val palette = remember(visualTheme) { paletteForTheme(visualTheme) }
 
-    LaunchedEffect(phase, visualTheme, selectedStyles, books, baselineDna, tasteOverrides) {
+    LaunchedEffect(phase, visualTheme, selectedStyles, books, baselineDna, tasteOverrides, extras) {
         CompleteProfileVault.saveToDevice(
             context,
             CompleteProfileVault.AppStateBundle(
@@ -366,7 +425,8 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                 selectedStyles = selectedStyles,
                 books = books,
                 baselineDna = baselineDna,
-                tasteOverrides = tasteOverrides
+                tasteOverrides = tasteOverrides,
+                extras = extras
             )
         )
     }
@@ -436,7 +496,8 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                         selectedStyles = selectedStyles,
                         books = books,
                         baselineDna = baselineDna,
-                        tasteOverrides = tasteOverrides
+                        tasteOverrides = tasteOverrides,
+                        extras = extras
                     )
                 )
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
@@ -462,7 +523,10 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                 books = restored.books
                 baselineDna = restored.baselineDna ?: ReadingDnaSnapshot.neutralBaseline
                 tasteOverrides = restored.tasteOverrides
-                CompleteProfileVault.saveToDevice(context, restored)
+                // Older backups have no extras: keep this device's bookplates, friends and settings.
+                val mergedExtras = restored.extras?.mergedOnto(extras) ?: extras
+                extras = mergedExtras
+                CompleteProfileVault.saveToDevice(context, restored.copy(extras = mergedExtras))
                 statusToast = "Restored backup: ${restored.books.count { it.vibe != ShelfVibe.UNRATED }} rated books loaded."
             }.onFailure { err ->
                 statusToast = "Restore failed: ${err.message ?: "unable to read file"}"
@@ -551,6 +615,29 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                         val wantList = remember(books) {
                             books.filter { it.vibe == ShelfVibe.WANT_TO_READ }
                         }
+                        val constellation = remember(books, tasteProfile) { ConstellationEngine.build(books, tasteProfile) }
+                        val myTasteVector = remember(tasteProfile, liveDna) { TasteCode.vectorOf(tasteProfile, liveDna) }
+
+                        // Home-screen widget: the current top pick (kept a secret while Blind Date is on).
+                        val tonightTop = if (blindDateAll) null else deckRecommendations.firstOrNull()
+                        val latestTonight = rememberUpdatedState(tonightTop)
+                        LaunchedEffect(tonightTop?.book?.id, tonightTop?.reason) {
+                            val t = tonightTop ?: return@LaunchedEffect
+                            delay(1200L)
+                            TonightWidget.publish(context, t.book.id, t.book.title, t.book.author, t.reason)
+                        }
+                        val lifecycleOwner = LocalLifecycleOwner.current
+                        DisposableEffect(lifecycleOwner) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                if (event == Lifecycle.Event.ON_STOP) {
+                                    latestTonight.value?.let { t ->
+                                        TonightWidget.publish(context, t.book.id, t.book.title, t.book.author, t.reason)
+                                    }
+                                }
+                            }
+                            lifecycleOwner.lifecycle.addObserver(observer)
+                            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                        }
 
                         Column(modifier = Modifier.fillMaxSize()) {
                             StudioTopBar(
@@ -566,7 +653,32 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                 },
                                 onLoadBackup = {
                                     importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                }
+                                },
+                                roomMenu = ReadingRoomMenu(
+                                    blindDateOn = blindDateAll,
+                                    onToggleBlindDate = {
+                                        toggleBlindDate()
+                                        activeTab = 0
+                                    },
+                                    onYearInBooks = { yearOpen = true },
+                                    onBookplates = { platesOpen = true },
+                                    onTasteMatch = { tasteMatchOpen = true },
+                                    lightingOn = extras.ambientLighting,
+                                    onToggleLighting = {
+                                        extras = extras.copy(ambientLighting = !extras.ambientLighting)
+                                        statusToast = if (extras.ambientLighting) {
+                                            "Lighting follows the clock: ${AmbientLight.description(AmbientLight.phaseAt())} right now."
+                                        } else {
+                                            "Lighting by time of day is off."
+                                        }
+                                    },
+                                    reminderLabel = if (extras.reminderEnabled) {
+                                        ReadingReminder.timeLabel(extras.reminderHour, extras.reminderMinute)
+                                    } else {
+                                        "Off"
+                                    },
+                                    onReminder = { reminderOpen = true }
+                                )
                             )
 
                             Box(
@@ -605,18 +717,16 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                             activeTab = 4
                                         },
                                         blindDateAll = blindDateAll,
-                                        onToggleBlindDate = {
-                                            blindDateAll = !blindDateAll
-                                            statusToast = if (blindDateAll) {
-                                                "Blind Date on: every card arrives wrapped. Judge it by its tag."
-                                            } else {
-                                                "Blind Date off: about one card in six still arrives wrapped."
-                                            }
-                                        },
+                                        onToggleBlindDate = { toggleBlindDate() },
                                         blindDeck = blindDeck,
                                         blindSessionSeed = blindSessionSeed,
                                         unwrappedIds = unwrappedIds,
-                                        onUnwrapped = { id -> unwrappedIds = unwrappedIds + id },
+                                        onUnwrapped = { id ->
+                                            if (id !in unwrappedIds) {
+                                                unwrappedIds = unwrappedIds + id
+                                                extras = extras.copy(blindDatesUnwrapped = extras.blindDatesUnwrapped + 1)
+                                            }
+                                        },
                                         heartfeltBoost = heartfeltBoost,
                                         onClearHeartfeltBoost = { heartfeltBoost = false },
                                         isRefreshing = isRefreshingDeck,
@@ -672,7 +782,23 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                         onSaveBackup = {
                                             exportBackupLauncher.launch("PageSwipe-ReadingProfile-Backup.json")
                                         },
-                                        onGoToRecommendations = { activeTab = 0 }
+                                        onGoToRecommendations = { activeTab = 0 },
+                                        v25Content = {
+                                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                ReadingConstellationCard(
+                                                    palette = palette,
+                                                    constellation = constellation,
+                                                    onShare = {
+                                                        if (!ConstellationShare.share(context, palette, constellation, personality.archetypeTitle)) {
+                                                            statusToast = "Couldn't create the constellation image on this device."
+                                                        }
+                                                    }
+                                                )
+                                                YearInBooksEntryCard(palette = palette, stats = yearStats, onOpen = { yearOpen = true })
+                                                BookplatesEntryCard(palette = palette, earned = extras.bookplates.size, onOpen = { platesOpen = true })
+                                                TasteMatchEntryCard(palette = palette, friendsSaved = extras.friends.size, onOpen = { tasteMatchOpen = true })
+                                            }
+                                        }
                                     )
 
                                     2 -> MatchmakerTab(
@@ -717,74 +843,101 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                             }
                                             books = if (existingIdx >= 0) {
                                                 books.mapIndexed { idx, b ->
-                                                    if (idx == existingIdx) b.copy(vibe = vibe, dnfPercent = dnfPct, isDismissed = false) else b
+                                                    if (idx == existingIdx) {
+                                                        b.copy(
+                                                            vibe = vibe,
+                                                            dnfPercent = dnfPct,
+                                                            isDismissed = false,
+                                                            finishedAt = readDateFor(vibe, b.finishedAt, System.currentTimeMillis())
+                                                        )
+                                                    } else {
+                                                        b
+                                                    }
                                                 }
                                             } else {
-                                                listOf(newBook.copy(vibe = vibe, dnfPercent = dnfPct, isUserAdded = true)) + books
+                                                listOf(
+                                                    newBook.copy(
+                                                        vibe = vibe,
+                                                        dnfPercent = dnfPct,
+                                                        isUserAdded = true,
+                                                        finishedAt = readDateFor(vibe, newBook.finishedAt, System.currentTimeMillis())
+                                                    )
+                                                ) + books
                                             }
                                             statusToast = "Added ${newBook.title} — Reading DNA updated!"
                                         }
                                     )
 
-                                    4 -> WantToReadShelfTab(
-                                        palette = palette,
-                                        visualTheme = visualTheme,
-                                        isUnfolded = isUnfolded,
-                                        wantBooks = wantList,
-                                        liveDna = liveDna,
-                                        curate = libraryCurate,
-                                        onTogglePinPriority = { id ->
-                                            books = books.map {
-                                                if (it.id == id) it.copy(isPinnedPriority = !it.isPinnedPriority) else it
-                                            }
-                                        },
-                                        onMarkFinishedAndRate = { book ->
-                                            finishedWantBookPrompt = book
-                                        },
-                                        onRemoveFromWant = { id ->
-                                            books = books.map {
-                                                if (it.id == id) {
-                                                    it.copy(vibe = ShelfVibe.UNRATED, completed = false, isPinnedPriority = false, readingStartedAt = 0L)
-                                                } else {
-                                                    it
-                                                }
-                                            }
-                                        },
-                                        onOpenInPlayBooks = { book -> openInGooglePlayBooks(context, book) },
-                                        readingPace = readingPace,
-                                        readDays = readDays,
-                                        deskOpen = deskOpen && readingBooks.isNotEmpty(),
-                                        onSetDeskOpen = { open -> deskOpen = open },
-                                        onStartReading = { id ->
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            val now = System.currentTimeMillis()
-                                            updateBook(id) { ReadingDeskLogic.startReading(it, now) }
-                                            statusToast = "On your desk. Update your page as you read — your pace and streak build from there."
-                                        },
-                                        onStopReading = { id ->
-                                            updateBook(id) { ReadingDeskLogic.stopReading(it) }
-                                            statusToast = "Back on the shelf — your bookmark is kept."
-                                        },
-                                        onUpdatePage = { id, page ->
-                                            val now = System.currentTimeMillis()
-                                            updateBook(id) { ReadingDeskLogic.applyPage(it, page, now) }
-                                        },
-                                        onSaveHighlight = { id, highlight ->
-                                            updateBook(id) { b ->
-                                                val exists = b.highlights.any { it.id == highlight.id }
-                                                b.copy(
-                                                    highlights = if (exists) {
-                                                        b.highlights.map { if (it.id == highlight.id) highlight else it }
-                                                    } else {
-                                                        b.highlights + highlight
+                                    4 -> Column(modifier = Modifier.fillMaxSize()) {
+                                        ShelfKeepsakesStrip(
+                                            palette = palette,
+                                            year = yearStats.year,
+                                            platesEarned = extras.bookplates.size,
+                                            onOpenYear = { yearOpen = true },
+                                            onOpenPlates = { platesOpen = true }
+                                        )
+                                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                            WantToReadShelfTab(
+                                                palette = palette,
+                                                visualTheme = visualTheme,
+                                                isUnfolded = isUnfolded,
+                                                wantBooks = wantList,
+                                                liveDna = liveDna,
+                                                curate = libraryCurate,
+                                                onTogglePinPriority = { id ->
+                                                    books = books.map {
+                                                        if (it.id == id) it.copy(isPinnedPriority = !it.isPinnedPriority) else it
                                                     }
-                                                )
-                                            }
-                                        },
-                                        onDeleteHighlight = { id, highlightId ->
-                                            updateBook(id) { b -> b.copy(highlights = b.highlights.filterNot { it.id == highlightId }) }
+                                                },
+                                                onMarkFinishedAndRate = { book ->
+                                                    finishedWantBookPrompt = book
+                                                },
+                                                onRemoveFromWant = { id ->
+                                                    books = books.map {
+                                                        if (it.id == id) {
+                                                            it.copy(vibe = ShelfVibe.UNRATED, completed = false, isPinnedPriority = false, readingStartedAt = 0L)
+                                                        } else {
+                                                            it
+                                                        }
+                                                    }
+                                                },
+                                                onOpenInPlayBooks = { book -> openInGooglePlayBooks(context, book) },
+                                                readingPace = readingPace,
+                                                readDays = readDays,
+                                                deskOpen = deskOpen && readingBooks.isNotEmpty(),
+                                                onSetDeskOpen = { open -> deskOpen = open },
+                                                onStartReading = { id ->
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    val now = System.currentTimeMillis()
+                                                    updateBook(id) { ReadingDeskLogic.startReading(it, now) }
+                                                    statusToast = "On your desk. Update your page as you read — your pace and streak build from there."
+                                                },
+                                                onStopReading = { id ->
+                                                    updateBook(id) { ReadingDeskLogic.stopReading(it) }
+                                                    statusToast = "Back on the shelf — your bookmark is kept."
+                                                },
+                                                onUpdatePage = { id, page ->
+                                                    val now = System.currentTimeMillis()
+                                                    updateBook(id) { ReadingDeskLogic.applyPage(it, page, now) }
+                                                },
+                                                onSaveHighlight = { id, highlight ->
+                                                    updateBook(id) { b ->
+                                                        val exists = b.highlights.any { it.id == highlight.id }
+                                                        b.copy(
+                                                            highlights = if (exists) {
+                                                                b.highlights.map { if (it.id == highlight.id) highlight else it }
+                                                            } else {
+                                                                b.highlights + highlight
+                                                            }
+                                                        )
+                                                    }
+                                                },
+                                                onDeleteHighlight = { id, highlightId ->
+                                                    updateBook(id) { b -> b.copy(highlights = b.highlights.filterNot { it.id == highlightId }) }
+                                                }
+                                            )
                                         }
-                                    )
+                                    }
                                 }
 
                                 androidx.compose.animation.AnimatedVisibility(
@@ -818,9 +971,76 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                 onOpenQuote = { quoteCardOpen = true }
                             )
                         }
+
+                        if (tasteMatchOpen) {
+                            TasteMatchDialog(
+                                palette = palette,
+                                myVector = myTasteVector,
+                                friends = extras.friends,
+                                recommendations = deckRecommendations,
+                                books = books,
+                                onSaveFriend = { friend -> extras = extras.withFriend(friend) },
+                                onRemoveFriend = { code -> extras = extras.withoutFriend(code) },
+                                onDismiss = { tasteMatchOpen = false }
+                            )
+                        }
                     }
                 }
+
+                // Time-of-day lighting: drawn over the room, never takes a touch.
+                AmbientLightingOverlay(enabled = extras.ambientLighting, palette = palette)
             }
+        }
+
+        if (yearOpen) {
+            YearInBooksDialog(palette = palette, stats = yearStats, onDismiss = { yearOpen = false })
+        }
+
+        if (platesOpen) {
+            BookplateCollectionDialog(palette = palette, earned = extras.bookplates, onDismiss = { platesOpen = false })
+        }
+
+        if (reminderOpen) {
+            ReadingReminderDialog(
+                palette = palette,
+                enabled = extras.reminderEnabled,
+                hour = extras.reminderHour,
+                minute = extras.reminderMinute,
+                readingBook = readingBooks.firstOrNull(),
+                onSave = { on, hour, minute ->
+                    extras = extras.copy(reminderEnabled = on, reminderHour = hour, reminderMinute = minute)
+                    reminderOpen = false
+                    statusToast = if (on) {
+                        "A gentle reminder will arrive around ${ReadingReminder.timeLabel(hour, minute)} each day."
+                    } else {
+                        "Daily reminder is off."
+                    }
+                    if (on && Build.VERSION.SDK_INT >= 33 && !ReadingReminder.hasPermission(context)) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                onDismiss = { reminderOpen = false }
+            )
+        }
+
+        // A newly earned bookplate is revealed once, when nothing else is open.
+        val revealId = plateReveal.lastOrNull()
+        val revealDef = revealId?.let { Bookplates.byId(it) }
+        if (revealDef != null && !yearOpen && !platesOpen && !tasteMatchOpen && !reminderOpen &&
+            alreadyReadDialogBook == null && finishedWantBookPrompt == null && !quoteCardOpen
+        ) {
+            BookplateRevealDialog(
+                palette = palette,
+                def = revealDef,
+                earnedAt = extras.bookplates[revealDef.id] ?: System.currentTimeMillis(),
+                extraCount = plateReveal.size - 1,
+                celebrate = true,
+                onDismiss = { plateReveal = emptyList() },
+                onViewCollection = {
+                    plateReveal = emptyList()
+                    platesOpen = true
+                }
+            )
         }
 
         alreadyReadDialogBook?.let { target ->
@@ -832,8 +1052,18 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                 onDismiss = { alreadyReadDialogBook = null },
                 onSelectVibe = { chosenVibe, dnfPct ->
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    val now = System.currentTimeMillis()
                     books = books.map {
-                        if (it.id == target.id) it.copy(vibe = chosenVibe, dnfPercent = dnfPct, isDismissed = false) else it
+                        if (it.id == target.id) {
+                            it.copy(
+                                vibe = chosenVibe,
+                                dnfPercent = dnfPct,
+                                isDismissed = false,
+                                finishedAt = readDateFor(chosenVibe, it.finishedAt, now)
+                            )
+                        } else {
+                            it
+                        }
                     }
                     statusToast = "Reading DNA updated from ${target.title}!"
                     alreadyReadDialogBook = null
@@ -858,7 +1088,8 @@ fun PageSwipeV14App(isUnfolded: Boolean, quoteOfTheOpen: BookQuote? = null) {
                                 dnfPercent = dnfPct,
                                 completed = done,
                                 currentPage = if (done && it.pages > 0) it.pages else it.currentPage,
-                                readingStartedAt = 0L
+                                readingStartedAt = 0L,
+                                finishedAt = if (done) System.currentTimeMillis() else it.finishedAt
                             )
                         } else {
                             it
@@ -890,7 +1121,8 @@ fun StudioTopBar(
     onClearStatus: () -> Unit,
     onSelectTheme: (AppVisualTheme) -> Unit,
     onSaveBackup: () -> Unit,
-    onLoadBackup: () -> Unit
+    onLoadBackup: () -> Unit,
+    roomMenu: ReadingRoomMenu? = null
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -949,7 +1181,8 @@ fun StudioTopBar(
                         savedCount = savedCount,
                         onSelectTheme = onSelectTheme,
                         onSaveBackup = onSaveBackup,
-                        onLoadBackup = onLoadBackup
+                        onLoadBackup = onLoadBackup,
+                        roomMenu = roomMenu
                     )
                 }
             } else {
@@ -959,7 +1192,8 @@ fun StudioTopBar(
                     savedCount = savedCount,
                     onSelectTheme = onSelectTheme,
                     onSaveBackup = onSaveBackup,
-                    onLoadBackup = onLoadBackup
+                    onLoadBackup = onLoadBackup,
+                    roomMenu = roomMenu
                 )
             }
         }
@@ -1002,6 +1236,19 @@ fun StudioTopBar(
     }
 }
 
+/** v2.5 entries in the top menu: the reading-room extras and comfort settings. */
+class ReadingRoomMenu(
+    val blindDateOn: Boolean,
+    val onToggleBlindDate: () -> Unit,
+    val onYearInBooks: () -> Unit,
+    val onBookplates: () -> Unit,
+    val onTasteMatch: () -> Unit,
+    val lightingOn: Boolean,
+    val onToggleLighting: () -> Unit,
+    val reminderLabel: String,
+    val onReminder: () -> Unit
+)
+
 @Composable
 private fun TopBarActions(
     palette: ThemePalette,
@@ -1009,7 +1256,8 @@ private fun TopBarActions(
     savedCount: Int,
     onSelectTheme: (AppVisualTheme) -> Unit,
     onSaveBackup: () -> Unit,
-    onLoadBackup: () -> Unit
+    onLoadBackup: () -> Unit,
+    roomMenu: ReadingRoomMenu? = null
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1071,6 +1319,84 @@ private fun TopBarActions(
                     color = palette.hairline(0.25f),
                     modifier = Modifier.padding(vertical = 4.dp)
                 )
+
+                if (roomMenu != null) {
+                    SectionLabel(
+                        "Your reading room",
+                        palette,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (roomMenu.blindDateOn) "Blind Date with a Book · on" else "Blind Date with a Book",
+                                fontSize = 14.sp,
+                                color = palette.primaryText
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            roomMenu.onToggleBlindDate()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.CardGiftcard, contentDescription = null, tint = palette.accentGold) },
+                        trailingIcon = {
+                            if (roomMenu.blindDateOn) Icon(Icons.Rounded.Check, contentDescription = "On", tint = palette.accentGold)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Year in Books", fontSize = 14.sp, color = palette.primaryText) },
+                        onClick = {
+                            menuOpen = false
+                            roomMenu.onYearInBooks()
+                        },
+                        leadingIcon = { Icon(Icons.Outlined.AutoStories, contentDescription = null, tint = palette.accentGold) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Ex Libris bookplates", fontSize = 14.sp, color = palette.primaryText) },
+                        onClick = {
+                            menuOpen = false
+                            roomMenu.onBookplates()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.EmojiEvents, contentDescription = null, tint = palette.accentGold) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Taste match with a friend", fontSize = 14.sp, color = palette.primaryText) },
+                        onClick = {
+                            menuOpen = false
+                            roomMenu.onTasteMatch()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.People, contentDescription = null, tint = palette.accentGold) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Lighting by time of day", fontSize = 14.sp, color = palette.primaryText) },
+                        onClick = {
+                            menuOpen = false
+                            roomMenu.onToggleLighting()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.WbSunny, contentDescription = null, tint = palette.accentGold) },
+                        trailingIcon = {
+                            if (roomMenu.lightingOn) Icon(Icons.Rounded.Check, contentDescription = "On", tint = palette.accentGold)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                "Daily reading reminder · ${roomMenu.reminderLabel}",
+                                fontSize = 14.sp,
+                                color = palette.primaryText
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            roomMenu.onReminder()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Notifications, contentDescription = null, tint = palette.accentGold) }
+                    )
+                    HorizontalDivider(
+                        color = palette.hairline(0.25f),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
 
                 DropdownMenuItem(
                     text = { Text("Save backup", fontSize = 14.sp, color = palette.primaryText) },
@@ -1629,6 +1955,8 @@ fun ForYouRecommendationsTab(
                 }
             }
         }
+        // v2.5: Blind Date gets its own gift-wrapped card (the small chip used to hide beside Filters).
+        BlindDateRibbonCard(palette = palette, on = blindDateAll, onToggle = onToggleBlindDate)
         DiscoveryFilterPanel(
             palette = palette,
             selectedStyles = selectedStyles,
@@ -1641,7 +1969,7 @@ fun ForYouRecommendationsTab(
             expanded = filtersOpen,
             onToggleExpanded = { filtersOpen = !filtersOpen },
             blindDateAll = blindDateAll,
-            onToggleBlindDate = onToggleBlindDate,
+            onToggleBlindDate = null,
             heartfeltBoost = heartfeltBoost,
             onClearHeartfeltBoost = onClearHeartfeltBoost
         )
@@ -2772,7 +3100,8 @@ fun ReadingDnaAndPersonalityTab(
     onGoToRecommendations: () -> Unit,
     tasteProfile: TasteProfile? = null,
     onUnmute: (TasteMute) -> Unit = {},
-    onRemute: (TasteMute) -> Unit = {}
+    onRemute: (TasteMute) -> Unit = {},
+    v25Content: (@Composable () -> Unit)? = null
 ) {
     val shelfBooks = remember(ratedBooks) {
         ratedBooks.filter { it.vibe == ShelfVibe.LOVED || it.vibe == ShelfVibe.GOOD }
@@ -2825,6 +3154,10 @@ fun ReadingDnaAndPersonalityTab(
                         color = palette.secondaryText
                     )
                 }
+            }
+
+            if (v25Content != null) {
+                item { v25Content() }
             }
 
             if (tasteProfile != null) {

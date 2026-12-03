@@ -67,7 +67,7 @@ This APK is debug-signed for personal testing, not a Play Store release. GitHub 
 - Open Library search and manual add, plus public Google Play Books links. No Google Books API key is needed.
 - Five themes share one reading-room layout: Vintage Study (dark espresso and champagne gold), Clean & Modern, Botanical Conservatory, Midnight Lounge and **AMOLED Night Sky** (pure black with stars only, no moon).
 - The book screen shows a 3D cover on a halo, then a reading dossier: the spoiler-free story, your reading fit, and a ratings desk with reader ratings and notes from the catalogue or Google Books / Open Library. No critic reviews are shown. On an unfolded screen the dossier sits in a second column.
-- The round button at the top right opens the menu: theme, Save backup and Restore backup.
+- The round button at the top right opens the menu: theme, Blind Date, Year in Books, bookplates, Taste match, lighting, the daily reminder, Save backup and Restore backup.
 - Local autosave and JSON backup/restore.
 
 ## New in v2.4
@@ -83,9 +83,21 @@ This APK is debug-signed for personal testing, not a Play Store release. GitHub 
 - **Cover-tinted details** and **open the book:** book details pick up the cover's colour; tap the cover to open the hardback and read the premise inside.
 - Backups now include your page, reading log and highlights. Older backups restore with these empty.
 
+## New in v2.5
+
+- **Reading constellation:** on the Reading DNA tab, your genres, favourite authors, recurring themes and favourite pace appear as a twinkling night sky (bigger star = stronger pull). Tap a star to read it. **Share** makes a picture card (constellation, top traits, PageSwipe).
+- **Year in Books:** a swipeable story of the current year: books finished or marked read, pages turned, minutes timed at the desk, top genre, longest streak, longest and quickest book, the books you loved, and a line from your own highlights. The last card has **Share my year**. Open it from the Reading DNA card, the strip at the top of the Bookshelf, or the menu. Books rated before v2.5 have no finish date, so they are listed as undated rather than counted in the year.
+- **Ex Libris bookplates:** 18 engraved bookplates with wax seals for milestones (first book, 5/10/25/50/100 books, 1,000/5,000/10,000 pages, 3/7/30-day streaks, first and 10 highlights, first Blind Date unwrapped, first Didn't Finish, 5 genres, first Hooked!). A new one is revealed once; the collection (Reading DNA, Bookshelf strip or menu) shows locked ones as faint outlines with a hint.
+- **Home-screen widget "Tonight's pick":** long-press your home screen → Widgets → PageSwipe. It shows the current top pick and why it was picked; tap to open the app. It stays secret while Blind Date is on.
+- **Taste match:** menu → Taste match (or the Reading DNA card). Share your code (PS1-…) or QR; paste a friend's code or **Scan QR** (Google's scanner, no camera permission). You see a match %, shared loves, where you differ and three books from your own deck/shelf you could both enjoy. The code holds only learned leanings, never titles or names. Save friends with a nickname.
+- **Lighting by time of day:** a faint rose-gold dawn, clear day, amber golden hour and a warmer night vignette. Toggle in the menu (on by default).
+- **Gentle daily reminder:** menu → Daily reading reminder. Off by default; pick a time (21:00 suggested), see a preview, save. Android 13+ asks for notification permission only when you turn it on. One notification a day at most, rescheduled after a reboot.
+- **Blind Date** now has its own gift-wrapped card at the top of For You, and a menu entry.
+- Backups now include finish dates, earned bookplates, saved friends' codes, reminder and lighting settings. Older backups still restore (this phone's bookplates, friends and settings are kept).
+
 ## Local backup / restore
 
-Open the top-right menu and choose **Save backup** (also on the Reading DNA tab as **Save Local Backup**) to save a JSON file to a folder on your device. Choose **Restore backup** to load a saved file. The backup includes your books, reactions and ratings (including how often you skipped each book), what you are reading (page, reading log and highlights), selected genres, theme, Reading DNA baseline and any turn-offs you unmuted. Live DNA is recalculated on restore.
+Open the top-right menu and choose **Save backup** (also on the Reading DNA tab as **Save Local Backup**) to save a JSON file to a folder on your device. Choose **Restore backup** to load a saved file. The backup includes your books, reactions and ratings (including how often you skipped each book), what you are reading (page, reading log and highlights), finish dates, bookplates, saved friends' taste codes, reminder and lighting settings, selected genres, theme, Reading DNA baseline and any turn-offs you unmuted. Live DNA is recalculated on restore.
 
 Android automatic/cloud app backup is disabled. Backups saved by the V1 test build are not guaranteed to restore into V2.
 

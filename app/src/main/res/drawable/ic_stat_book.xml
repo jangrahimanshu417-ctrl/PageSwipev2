@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Notification small icon: a simple open book, white on transparent (Android tints it). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M12,6.2C10.3,4.9 7.9,4.3 5.4,4.3C4.3,4.3 3.2,4.4 2.2,4.7L2,4.8L2,19L2.5,18.9C3.4,18.6 4.4,18.5 5.4,18.5C7.7,18.5 10,19.1 11.6,20.4L12,20.7L12.4,20.4C14,19.1 16.3,18.5 18.6,18.5C19.6,18.5 20.6,18.6 21.5,18.9L22,19L22,4.8L21.8,4.7C20.8,4.4 19.7,4.3 18.6,4.3C16.1,4.3 13.7,4.9 12,6.2ZM11.2,18.3C9.5,17.3 7.4,16.9 5.4,16.9C4.9,16.9 4.3,16.9 3.7,17L3.7,6.1C4.3,6 4.8,6 5.4,6C7.5,6 9.6,6.6 11.2,7.7L11.2,18.3ZM20.3,17C19.7,16.9 19.1,16.9 18.6,16.9C16.6,16.9 14.5,17.3 12.8,18.3L12.8,7.7C14.4,6.6 16.5,6 18.6,6C19.2,6 19.7,6 20.3,6.1L20.3,17Z" />
+</vector>
