@@ -39,6 +39,9 @@ object LockScreenLine {
     private const val KEY_SET_THEME = "set_theme"
     private const val KEY_SET_NIGHT = "set_night"
     private const val KEY_ALARM_QUOTE_PENDING = "alarm_quote_pending"
+    // v2.8.1: the morning notification chose today's quote before the first open.
+    private const val KEY_DIGEST_DAY = "digest_quote_day"
+    private const val KEY_DIGEST_PENDING = "digest_quote_pending"
     private const val REQUEST_ALARM = 4121
     const val ACTION_REFRESH = "com.pageswipe.app.action.LOCK_SCREEN_LINE"
 
@@ -70,6 +73,13 @@ object LockScreenLine {
      */
     fun takeAlarmQuoteForOpen(context: Context): Boolean = runCatching {
         val p = prefs(context)
+        if (p.getBoolean(KEY_DIGEST_PENDING, false)) {
+            p.edit().putBoolean(KEY_DIGEST_PENDING, false).apply()
+            if (p.getLong(KEY_DIGEST_DAY, -1L) == today()) {
+                if (p.getBoolean(KEY_ALARM_QUOTE_PENDING, false)) p.edit().putBoolean(KEY_ALARM_QUOTE_PENDING, false).apply()
+                return@runCatching true
+            }
+        }
         if (!p.getBoolean(KEY_ALARM_QUOTE_PENDING, false)) return@runCatching false
         p.edit().putBoolean(KEY_ALARM_QUOTE_PENDING, false).apply()
         p.getBoolean(KEY_ENABLED, false) && p.getLong(KEY_DAY, -1L) == today()
@@ -100,6 +110,30 @@ object LockScreenLine {
             }.getOrDefault(false)
         }
 
+    /**
+     * v2.8.1: the quote for the morning notification. Today's lock-screen quote when it is set; otherwise the
+     * quote of the day's first open (chosen now, before that open, so the Morning Edition shows the same one).
+     * Background thread; never throws.
+     */
+    fun quoteForDigest(context: Context): BookQuote? = runCatching {
+        val p = prefs(context)
+        val day = today()
+        var locked: BookQuote? = null
+        if (p.getBoolean(KEY_ENABLED, false) && p.getLong(KEY_DAY, -1L) == day && p.contains(KEY_HASH)) {
+            val wanted = p.getInt(KEY_HASH, 0)
+            locked = BookQuoteLibrary.all.firstOrNull { QuoteOfTheOpen.quoteHash(it) == wanted }
+        }
+        if (locked != null) {
+            locked
+        } else if (MorningEditionDay.openedToday(context) || p.getLong(KEY_DIGEST_DAY, -1L) == day) {
+            QuoteOfTheOpen.current(context)
+        } else {
+            val q = QuoteOfTheOpen.advance(context)
+            if (q != null) p.edit().putLong(KEY_DIGEST_DAY, day).putBoolean(KEY_DIGEST_PENDING, true).apply()
+            q
+        }
+    }.getOrNull()
+
     /** The reader turned it off: the lock screen goes back to matching the home-screen wallpaper. */
     suspend fun turnOff(context: Context) {
         withContext(Dispatchers.IO) {
@@ -127,7 +161,7 @@ object LockScreenLine {
             if (!p.getBoolean(KEY_ENABLED, false)) return@runCatching
             if (p.getLong(KEY_DAY, -1L) == today()) return@runCatching
             val theme = runCatching { AppVisualTheme.valueOf(p.getString(KEY_THEME, null) ?: "") }
-                .getOrDefault(AppVisualTheme.MIDNIGHT)
+                .getOrDefault(AppVisualTheme.MIDNIGHT).retiredMapped()
             val night = p.getBoolean(KEY_NIGHT, false)
             val quote = QuoteOfTheOpen.advance(context) ?: return@runCatching
             if (setQuote(context, quote, theme, night)) record(context, quote, theme, night, fromAlarm = true)

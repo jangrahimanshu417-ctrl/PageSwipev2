@@ -54,8 +54,16 @@ enum class AppVisualTheme(val label: String, val description: String) {
     MONSOON_HAVELI("Monsoon Haveli", "Carved jharokha arches, brass diyas and rain on terracotta"),
     PARIS_BOOKSHOP("Paris Bookshop", "Stacked books, chalkboards and a green-and-gold shopfront at dusk"),
     SCRIPTORIUM("Scriptorium", "Parchment, red-ink rubrics and quiet candlelight"),
-    ART_DECO_SALON("Art Deco Salon", "Black lacquer, gold sunbursts and geometric frames")
+    ART_DECO_SALON("Art Deco Salon", "Black lacquer, gold sunbursts and geometric frames"),
+    CASTLE_LIBRARY("Castle Library", "Floating candles, owls and moving staircases in an old castle school")
 }
+
+/** Themes offered in pickers. AMOLED_STARS is retired (kept only so saved data still parses). */
+val selectableVisualThemes: List<AppVisualTheme> = AppVisualTheme.entries.filter { it != AppVisualTheme.AMOLED_STARS }
+
+/** Maps retired themes onto their replacement; use wherever a saved theme is read. */
+fun AppVisualTheme.retiredMapped(): AppVisualTheme =
+    if (this == AppVisualTheme.AMOLED_STARS) AppVisualTheme.MIDNIGHT else this
 
 /** Painted reading rooms: a backdrop, ambience, the pull-chain lamp and day / night palettes. */
 val AppVisualTheme.isRoomTheme: Boolean
@@ -67,7 +75,8 @@ val AppVisualTheme.isRoomTheme: Boolean
         AppVisualTheme.MONSOON_HAVELI,
         AppVisualTheme.PARIS_BOOKSHOP,
         AppVisualTheme.SCRIPTORIUM,
-        AppVisualTheme.ART_DECO_SALON -> true
+        AppVisualTheme.ART_DECO_SALON,
+        AppVisualTheme.CASTLE_LIBRARY -> true
         AppVisualTheme.CLEAN_MODERN,
         AppVisualTheme.MIDNIGHT,
         AppVisualTheme.AMOLED_STARS -> false
@@ -1453,7 +1462,9 @@ object ReadingDnaEngine {
         val matchPercent: Int,
         val reason: String,
         val isNextInSeries: Boolean = false,
-        val isWildcard: Boolean = false
+        val isWildcard: Boolean = false,
+        /** v2.8.1: a standout from a "show less often" genre / author / series (counts toward the 1-in-12 cap). */
+        val isSoftMuted: Boolean = false
     )
 
     private class ScoredCandidate(
@@ -1462,7 +1473,8 @@ object ReadingDnaEngine {
         val sortKey: Double,
         val taste: TasteEngine.TasteScore,
         val isNextInSeries: Boolean,
-        val genreExplicit: Boolean
+        val genreExplicit: Boolean,
+        val mute: TasteEngine.SoftMute
     )
 
     private const val DIVERSE_SLOTS = 24
@@ -1492,8 +1504,11 @@ object ReadingDnaEngine {
                 PacingFilter.BREAKNECK -> book.pacingCategory() == PacingFilter.BREAKNECK
             }
             val moodOk = book.matchesMood(moodFilter)
+            // v2.8.1: "show less often" sources are never dropped outright; only their standouts and
+            // look-alikes of loved books qualify (see TasteEngine.softMute).
             unratedActive && styleOk && pacingOk && moodOk &&
-                !TasteEngine.isHardAvoided(book, profile, book.style in explicitGenres)
+                !TasteEngine.isHardAvoided(book, profile, book.style in explicitGenres) &&
+                TasteEngine.softMute(book, profile, book.style in explicitGenres).allowed
         }
 
         val baselineDeltaPull = (
@@ -1540,9 +1555,10 @@ object ReadingDnaEngine {
 
             val raw = (dnaAlignment * 0.60) + 26 + styleBoost + seriesContinuityAdjustment +
                 freshDiscoveryBoost + baselineDeltaPull * 0.25 + jitter + 16.0 * taste.learned
+            val mute = TasteEngine.softMute(book, profile, genreExplicit)
             // With no signals yet, keep the original ordering (by the displayed, clamped percent).
-            val sortKey = if (profile.hasSignals) raw else raw.toInt().coerceIn(58, 99).toDouble()
-            ScoredCandidate(book, raw, sortKey, taste, isNextInSeries, genreExplicit)
+            val sortKey = if (profile.hasSignals) TasteEngine.softMuteScore(raw, mute) else raw.toInt().coerceIn(58, 99).toDouble()
+            ScoredCandidate(book, raw, sortKey, taste, isNextInSeries, genreExplicit, mute)
         }.sortedByDescending { it.sortKey }
 
         // Diversity re-rank of the top slots (aware of the last few swipes) plus a ~1-in-8 wildcard slot.
@@ -1569,23 +1585,32 @@ object ReadingDnaEngine {
                     val window = minOf(remaining.size, DIVERSE_WINDOW)
                     for (i in 0 until window) {
                         val c = remaining[i]
+                        // Capped soft-muted standouts are placed by spreadCapped below, never here.
+                        if (c.mute.capped) continue
                         val sameGenre = lastStyles.count { it == c.book.style }
                         val aKey = TasteEngine.authorKey(c.book.author)
                         val sameAuthor = if (aKey.isEmpty()) 0 else lastAuthors.count { it == aKey }
-                        val adjusted = c.raw - 2.0 * sameGenre * sameGenre - 6.0 * sameAuthor
+                        val adjusted = TasteEngine.softMuteScore(c.raw, c.mute) - 2.0 * sameGenre * sameGenre - 6.0 * sameAuthor
                         if (adjusted > best) {
                             best = adjusted
                             pickIdx = i
                         }
                     }
                 }
+                if (pickIdx < 0) break
                 ordered.add(remaining.removeAt(pickIdx))
                 slot += 1
             }
         }
         ordered.addAll(remaining)
+        // v2.8.1: at most about one card in twelve comes from a "show less often" source.
+        val deck: List<ScoredCandidate> = if (profile.hasSignals) {
+            TasteEngine.spreadCapped(ordered, TasteEngine.SOFT_MUTE_EVERY) { it.mute.capped }
+        } else {
+            ordered
+        }
 
-        return ordered.mapIndexed { idx, c ->
+        return deck.mapIndexed { idx, c ->
             // Learned scores are squashed into a readable 52–98% band; cold start keeps the original formula.
             val percent = if (profile.hasSignals) {
                 (52.0 + 46.0 / (1.0 + exp(-(c.raw - 88.0) / 9.0)) + 0.5).toInt().coerceIn(50, 99)
@@ -1593,9 +1618,11 @@ object ReadingDnaEngine {
                 c.raw.toInt().coerceIn(58, 99)
             }
             val isWildcard = c.book.id in wildcardIds
+            val softReason = if (c.mute.muted && !c.isNextInSeries) TasteEngine.softMuteReason(c.book, c.mute, percent) else null
             val reason = when {
                 c.isNextInSeries ->
                     "$percent% Match — Next in Series! Continues a universe you already loved."
+                softReason != null -> softReason
                 isWildcard -> TasteEngine.wildcardReason(c.book, profile, percent)
                 !profile.hasSignals -> "$percent% Match — ${c.book.whyMatch}"
                 idx < 30 -> TasteEngine.reasonFor(c.book, c.taste, profile, dna, percent, c.genreExplicit)
@@ -1606,12 +1633,13 @@ object ReadingDnaEngine {
                 matchPercent = percent,
                 reason = reason,
                 isNextInSeries = c.isNextInSeries,
-                isWildcard = isWildcard
+                isWildcard = isWildcard,
+                isSoftMuted = c.mute.capped
             )
         }
     }
 
-    /** Best non-muted candidate from the least-explored genre that differs from the previous card. */
+    /** Best candidate (not from a "show less often" source) from the least-explored genre that differs from the previous card. */
     private fun wildcardIndex(
         remaining: List<ScoredCandidate>,
         profile: TasteProfile,
@@ -1623,7 +1651,7 @@ object ReadingDnaEngine {
         for (i in remaining.indices) {
             val c = remaining[i]
             val style = c.book.style
-            if (style == previousStyle || style in profile.mutedGenres) continue
+            if (style == previousStyle || c.mute.muted) continue
             if ((profile.genreAffinity[style] ?: 0.0) <= -0.2) continue
             if (c.taste.nearDuplicate != null || c.taste.learned < -0.5) continue
             if (TasteEngine.effectiveSkips(c.book) > 0 || c.isNextInSeries) continue
@@ -2187,9 +2215,9 @@ object OnePickMatchmaker {
     fun hasKnownPacing(book: BookVolume): Boolean = book.pacing !in inferredPacingLabels
 
     /**
-     * Unrated, non-skipped books of this pace (and genre). With a taste profile, muted genres (unless this genre
-     * was picked explicitly), muted authors/series and near-copies of hated reads are left out, and the pool is
-     * ordered best-fit first.
+     * Unrated, non-skipped books of this pace (and genre). With a taste profile, near-copies of hated reads are
+     * left out and the pool is ordered best-fit first. v2.8.1: "show less often" genres (unless this genre was
+     * picked explicitly), authors and series keep only their standouts / loved look-alikes, ranked far lower.
      */
     fun eligible(
         books: List<BookVolume>,
@@ -2204,7 +2232,12 @@ object OnePickMatchmaker {
         if (profile == null || !profile.hasSignals) return base
         return base
             .filter { !TasteEngine.isHardAvoided(it, profile, genreExplicit = genre != null && it.style == genre) }
-            .map { it to TasteEngine.score(it, profile, genreExplicit = genre != null, paceExplicit = true).learned }
+            .mapNotNull { b ->
+                val mute = TasteEngine.softMute(b, profile, genreExplicit = genre != null && b.style == genre)
+                if (!mute.allowed) return@mapNotNull null
+                val learned = TasteEngine.score(b, profile, genreExplicit = genre != null, paceExplicit = true).learned
+                b to (if (mute.capped) learned - 1.5 else if (mute.muted) learned - 0.2 else learned)
+            }
             .sortedByDescending { it.second }
             .map { it.first }
     }
@@ -2389,7 +2422,7 @@ object CompleteProfileVault {
             // Older backups may hold removed phases or themes; fall back to the current defaults.
             val phase = AppPhase.MAIN_STUDIO
             val visualTheme = runCatching { AppVisualTheme.valueOf(root.optString("visualTheme", "MIDNIGHT")) }
-                .getOrDefault(AppVisualTheme.MIDNIGHT)
+                .getOrDefault(AppVisualTheme.MIDNIGHT).retiredMapped()
 
             val styles = mutableSetOf<BookThemeStyle>()
             root.optJSONArray("selectedStyles")?.let { arr ->

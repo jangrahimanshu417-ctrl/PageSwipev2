@@ -6,13 +6,13 @@ plugins {
 
 android {
     namespace = "com.pageswipe.app"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
         applicationId = "com.pageswipe.app"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 14
-        versionName = "2.7.3"
+        targetSdk = 36
+        versionCode = 15
+        versionName = "2.8.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // One permanent signing key for every build, so new APKs install over the old app (no uninstall).
@@ -28,6 +28,10 @@ android {
     }
     buildTypes {
         getByName("debug") { signingConfig = signingConfigs.getByName("debug") }
+        // v2.8.1 Play groundwork: an unsigned release build for `bundleRelease` (Play App Signing signs it later).
+        getByName("release") {
+            isMinifyEnabled = false
+        }
     }
     buildFeatures { compose = true }
     compileOptions {

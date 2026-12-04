@@ -91,6 +91,11 @@ object MorningEditionDay {
         }
     }.getOrDefault(false)
 
+    /** v2.8.1: the app has already had its first open today (read-only). */
+    fun openedToday(context: Context): Boolean = runCatching {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST_OPEN_DAY, -1L) == LocalDate.now().toEpochDay()
+    }.getOrDefault(false)
+
     /** "Thursday, 3 December" in the phone's language. */
     fun dateLabel(date: LocalDate = LocalDate.now()): String =
         runCatching { date.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault())) }
@@ -276,7 +281,7 @@ fun MorningEditionDialog(
                         fontSize = 14
                     )
                     Text(
-                        "The Morning Edition greets you on your first visit each day. You can turn that off in the menu.",
+                        "The Morning Edition greets you on your first visit each day and can arrive as a morning notification. Both are in the menu under Daily notifications and Morning Edition.",
                         fontSize = 10.sp,
                         lineHeight = 14.sp,
                         color = palette.secondaryText.copy(alpha = 0.85f),

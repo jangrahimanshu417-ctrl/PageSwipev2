@@ -1,12 +1,10 @@
 package com.pageswipe.app
 
-import android.Manifest
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,7 +15,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -62,7 +59,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.HourglassBottom
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FlipToBack
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SaveAlt
@@ -106,6 +102,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
+import kotlin.math.roundToInt
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -120,6 +118,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -140,7 +139,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -291,7 +289,7 @@ private fun shareExLibrisCardBitmap(
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
 
-        canvas.drawText("EX LIBRIS • PAGESWIPE READING DNA", 120f, 175f, goldText)
+        canvas.drawText("PAGESWIPE • READING DNA", 120f, 175f, goldText)
         canvas.drawText(personality.archetypeTitle, 120f, 265f, titleText)
         canvas.drawText("Blend: ${personality.secondaryBlend}", 120f, 325f, bodyText)
         canvas.drawLine(120f, 370f, width - 120f, 370f, borderPaint)
@@ -315,7 +313,7 @@ private fun shareExLibrisCardBitmap(
         canvas.drawText("PageSwipe Clothbound Studio", 120f, 1210f, goldText)
 
         val shareDir = File(context.cacheDir, "shared_ex_libris").apply { mkdirs() }
-        val file = File(shareDir, "PageSwipe-ExLibris-Card.png")
+        val file = File(shareDir, "PageSwipe-Reading-DNA-Card.png")
         FileOutputStream(file).use { out ->
             bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
@@ -325,7 +323,7 @@ private fun shareExLibrisCardBitmap(
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Share Ex Libris Reading DNA Card"))
+        context.startActivity(Intent.createChooser(intent, "Share PageSwipe Reading DNA Card"))
     }
 }
 
@@ -384,7 +382,6 @@ fun PageSwipeV14App(
     var platesOpen by rememberSaveable { mutableStateOf(false) }
     var tasteMatchOpen by rememberSaveable { mutableStateOf(false) }
     var reminderOpen by rememberSaveable { mutableStateOf(false) }
-    var plateReveal by remember { mutableStateOf<List<String>>(emptyList()) }
     val yearStats = remember(books) { YearInBooksEngine.compute(books) }
 
     // v2.7 Morning Edition, Focus Session and Scroll Swap's three-minute passage.
@@ -448,7 +445,22 @@ fun PageSwipeV14App(
     }
 
     fun updateBook(id: String, transform: (BookVolume) -> BookVolume) {
-        books = books.map { if (it.id == id) transform(it) else it }
+        var gained = 0
+        books = books.map {
+            if (it.id == id) {
+                val next = transform(it)
+                gained += (next.currentPage - it.currentPage).coerceAtLeast(0)
+                next
+            } else {
+                it
+            }
+        }
+        // v2.8.1 bookplates: pages read count toward the weekly plate, streaks and page milestones.
+        if (gained > 0) {
+            extras = extras.copy(
+                plateLedger = extras.plateLedger.withPages(ReadingDeskLogic.today(), gained).withRoom(visualTheme.retiredMapped().name)
+            )
+        }
     }
 
     /** First time a book is rated as read (Hooked / Worth it / Too slow) its date is kept for Year in Books. */
@@ -458,6 +470,10 @@ fun PageSwipeV14App(
     /** v2.7: a finished Morning Edition / Quick Read session teaches the reading speed. */
     fun learnReadingSpeed(words: Int, activeMillis: Long) {
         extras = ReadingSpeed.learn(extras, words, activeMillis)
+        // v2.8.1 bookplates: Morning Edition, serial and story reading count as a reading day.
+        extras = extras.copy(
+            plateLedger = extras.plateLedger.withActivity(ReadingDeskLogic.today()).withRoom(visualTheme.retiredMapped().name)
+        )
     }
 
     /** v2.7 Book Pharmacy: "for later" goes onto the Want-to-read shelf (an existing copy is reused). */
@@ -537,30 +553,56 @@ fun PageSwipeV14App(
         }
     }
 
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (!granted) {
-            statusToast = "Notifications are off for PageSwipe, so the reminder can't appear. You can allow them in Android Settings → Apps → PageSwipe."
+    // Bookplates (v2.8.1): award newly reached plates once (dated today) and queue one reveal for them.
+    // The first run on 2.8.1 backfills from existing data into a single combined reveal.
+    // Plates earned during a visit are revealed the next time the app comes to the foreground; the start-up
+    // check (and the first-run backfill) is shown straight away.
+    var plateRevealsReady by remember { mutableIntStateOf(extras.plateLedger.revealQueue.size) }
+    var foregroundAt by remember { mutableStateOf(System.currentTimeMillis()) }
+    DisposableEffect(appLifecycleOwner) {
+        val plateObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                foregroundAt = System.currentTimeMillis()
+                plateRevealsReady = extras.plateLedger.revealQueue.size
+            }
+        }
+        appLifecycleOwner.lifecycle.addObserver(plateObserver)
+        onDispose { appLifecycleOwner.lifecycle.removeObserver(plateObserver) }
+    }
+    // Rooms earn their plate once the reader reads in them; on the first 2.8.1 run the current room counts for past reading.
+    LaunchedEffect(Unit) {
+        if (!extras.plateLedger.backfilled && BookplateAwards.readingDays(books, extras).isNotEmpty()) {
+            extras = extras.copy(plateLedger = extras.plateLedger.withRoom(visualTheme.retiredMapped().name))
         }
     }
-
-    // Bookplates: award newly reached milestones once (dated today) and queue the reveal.
-    LaunchedEffect(books, extras.blindDatesUnwrapped) {
-        val fresh = Bookplates.newlyQualified(books, extras)
-        if (fresh.isNotEmpty()) {
-            extras = extras.withPlates(fresh, System.currentTimeMillis())
-            plateReveal = plateReveal + fresh
+    LaunchedEffect(books, extras.blindDatesUnwrapped, extras.plateLedger, extras.focusLog) {
+        delay(400L)
+        val serialDone = extras.plateLedger.serialFinished ||
+            withContext(Dispatchers.IO) { BookplateAwards.serialFinished(context) }
+        val wasBackfilled = extras.plateLedger.backfilled
+        val next = BookplateAwards.evaluate(books, extras, serialDone, System.currentTimeMillis())
+        if (next != extras) {
+            extras = next
+            if (!wasBackfilled || System.currentTimeMillis() - foregroundAt < 6000L) {
+                plateRevealsReady = next.plateLedger.revealQueue.size
+            }
         }
     }
 
     // Daily reminder: keep the alarm in step with the settings, and the message with the desk.
-    LaunchedEffect(extras.reminderEnabled, extras.reminderHour, extras.reminderMinute) {
-        ReadingReminder.configure(context, extras.reminderEnabled, extras.reminderHour, extras.reminderMinute)
+    // v2.8.1: Morning Edition + evening nudge, rescheduled on start and on every change.
+    LaunchedEffect(extras.notifyDefaultsApplied) {
+        if (!extras.notifyDefaultsApplied) extras = ReadingReminder.withFirstRunDefaults(context, extras)
     }
-    LaunchedEffect(readingBooks) {
+    LaunchedEffect(
+        extras.morningNotify, extras.morningNotifyHour, extras.morningNotifyMinute,
+        extras.reminderEnabled, extras.reminderHour, extras.reminderMinute
+    ) {
+        ReadingReminder.configure(context, DailyNotifySettings.of(extras))
+    }
+    LaunchedEffect(readingBooks, readDays) {
         val b = readingBooks.firstOrNull()
-        ReadingReminder.updateSnapshot(context, b?.title, b?.currentPage ?: 0, b?.pages ?: 0)
+        ReadingReminder.updateSnapshot(context, b, readDays.maxOrNull() ?: -1L)
     }
 
     fun applyCheckIn(mood: CheckInMood) {
@@ -607,8 +649,14 @@ fun PageSwipeV14App(
     val systemAnimOff = rememberSystemAnimationsOff()
     val calmMotion = extras.calmMotion || systemAnimOff
     val roomLighting = RoomLighting.fromName(extras.roomLighting)
-    val clockNight = rememberClockNight()
-    val roomNight = visualTheme.isRoomTheme && roomLighting.isNight(clockNight)
+    // v2.8.1: day ↔ night is a blend: a 45-minute dusk and dawn in AUTO, a 1.2 s crossfade when switched by hand.
+    val roomLightMix = rememberRoomLightMix(visualTheme, roomLighting, calmMotion)
+    val roomNightState = remember(roomLightMix) { derivedStateOf { roomLightMix.backdrop.value >= 0.5f } }
+    val roomPaletteStep = remember(roomLightMix) { derivedStateOf { (roomLightMix.palette.value * 12f).roundToInt() } }
+    val roomNight = visualTheme.isRoomTheme && roomNightState.value
+    // v2.8.1: the page scroll drives a slow parallax of the painted room; each tab starts the room at rest.
+    val roomScroll = remember { RoomScrollState() }
+    LaunchedEffect(activeTab) { roomScroll.settleHome() }
     val lightWash = rememberLightWashState()
     val seasonDecor = rememberSeasonDecor(extras.festivalDecorations)
     val tilt = rememberTiltState(enabled = !calmMotion)
@@ -628,7 +676,8 @@ fun PageSwipeV14App(
         }
     }
 
-    val palette = remember(visualTheme, roomNight) { paletteForTheme(visualTheme, roomNight) }
+    val paletteStep = roomPaletteStep.value
+    val palette = remember(visualTheme, paletteStep) { roomPaletteFor(visualTheme, paletteStep / 12f) }
 
     // v2.7 Lock Screen Line: today's quote on the lock screen in this room's colours (drawn and set off the main thread).
     LaunchedEffect(extras.lockScreenLine, visualTheme, roomNight, dayQuote) {
@@ -692,7 +741,7 @@ fun PageSwipeV14App(
     fun loadMoreBooksFromWeb(targetPacing: PacingFilter = pacingFilter) {
         scope.launch {
             isRefreshingDeck = true
-            // Discovery follows learned taste: liked genres more often, muted genres never (unless picked), some exploration.
+            // Discovery follows learned taste: liked genres more often, "show less often" genres rarely, some exploration.
             val profile = TasteEngine.buildProfile(books, tasteOverrides)
             val activeStyle = TasteEngine.pickDiscoveryStyle(profile, selectedStyles, discoveryCycle)
             val (queryStr, startOffset) = PublicBookSearchService.nextDiscoveryQuery(
@@ -814,6 +863,7 @@ fun PageSwipeV14App(
 
     // v2.6 swipes that land somewhere: one overlay at the root, shared with the swipe card and the bottom bar.
     val swipeLanding = remember { SwipeLandingState() }
+    val roomTypography = remember(palette, visualTheme) { roomTypographyFor(palette, visualTheme.isRoomTheme) }
 
     CompositionLocalProvider(
         LocalSwipeLanding provides swipeLanding,
@@ -821,7 +871,7 @@ fun PageSwipeV14App(
         LocalTilt provides tiltOrNull,
         LocalReadingWpm provides ReadingSpeed.wpm(extras)
     ) {
-    MaterialTheme(colorScheme = colorScheme) {
+    MaterialTheme(colorScheme = colorScheme, typography = roomTypography) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -836,7 +886,9 @@ fun PageSwipeV14App(
                 night = roomNight,
                 palette = palette,
                 calmMotion = calmMotion,
-                clock = lifeClock
+                clock = lifeClock,
+                nightMix = roomLightMix.backdrop,
+                scroll = roomScroll
             )
 
             val frameShape = RoundedCornerShape(if (isUnfolded) 26.dp else 22.dp)
@@ -847,7 +899,7 @@ fun PageSwipeV14App(
                     .navigationBarsPadding()
                     .padding(if (isUnfolded) 12.dp else 6.dp)
                     .clip(frameShape)
-                    .background(containerBrush)
+                    .then(if (visualTheme.isRoomTheme) Modifier.roomPageScrim(palette, visualTheme) else Modifier.background(containerBrush))
                     .border(1.dp, palette.hairline(0.38f), frameShape)
             ) {
                 if (visualTheme == AppVisualTheme.AMOLED_STARS) {
@@ -883,7 +935,6 @@ fun PageSwipeV14App(
                         val wantList = remember(books) {
                             books.filter { it.vibe == ShelfVibe.WANT_TO_READ }
                         }
-                        val constellation = remember(books, tasteProfile) { ConstellationEngine.build(books, tasteProfile) }
                         val myTasteVector = remember(tasteProfile, liveDna) { TasteCode.vectorOf(tasteProfile, liveDna) }
 
                         // Home-screen widget: the current top pick (kept a secret while Blind Date is on).
@@ -949,11 +1000,7 @@ fun PageSwipeV14App(
                                             "Lighting by time of day is off."
                                         }
                                     },
-                                    reminderLabel = if (extras.reminderEnabled) {
-                                        ReadingReminder.timeLabel(extras.reminderHour, extras.reminderMinute)
-                                    } else {
-                                        "Off"
-                                    },
+                                    reminderLabel = ReadingReminder.menuLabel(extras),
                                     onReminder = { reminderOpen = true },
                                     onChangeRoom = {
                                         if (!extras.corridorHintSeen) extras = extras.copy(corridorHintSeen = true)
@@ -1022,6 +1069,7 @@ fun PageSwipeV14App(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
+                                    .nestedScroll(roomScroll.connection)
                             ) {
                                 when (activeTab) {
                                     0 -> ForYouRecommendationsTab(
@@ -1109,7 +1157,7 @@ fun PageSwipeV14App(
                                         tasteProfile = tasteProfile,
                                         onUnmute = { mute ->
                                             tasteOverrides = tasteOverrides.withUnmute(mute.kind, mute.key, mute.evidence)
-                                            statusToast = "Unmuted ${mute.label} — it can show up again."
+                                            statusToast = "${mute.label} is back to normal in your deck."
                                         },
                                         onRemute = { mute ->
                                             tasteOverrides = tasteOverrides.withoutUnmute(mute.kind, mute.key)
@@ -1124,13 +1172,12 @@ fun PageSwipeV14App(
                                         onGoToRecommendations = { activeTab = 0 },
                                         v25Content = {
                                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                                ReadingConstellationCard(
+                                                ReadingSkyCard(
                                                     palette = palette,
-                                                    constellation = constellation,
-                                                    onShare = {
-                                                        if (!ConstellationShare.share(context, palette, constellation, personality.archetypeTitle)) {
-                                                            statusToast = "Couldn't create the constellation image on this device."
-                                                        }
+                                                    books = books,
+                                                    calmMotion = calmMotion,
+                                                    onShareFailed = {
+                                                        statusToast = "Couldn't create the reading sky image on this device."
                                                     }
                                                 )
                                                 YearInBooksEntryCard(palette = palette, stats = yearStats, onOpen = { yearOpen = true })
@@ -1382,42 +1429,41 @@ fun PageSwipeV14App(
         if (reminderOpen) {
             ReadingReminderDialog(
                 palette = palette,
-                enabled = extras.reminderEnabled,
-                hour = extras.reminderHour,
-                minute = extras.reminderMinute,
-                readingBook = readingBooks.firstOrNull(),
-                onSave = { on, hour, minute ->
-                    extras = extras.copy(reminderEnabled = on, reminderHour = hour, reminderMinute = minute)
+                settings = DailyNotifySettings.of(extras),
+                onSave = { chosen ->
+                    extras = chosen.applyTo(extras)
                     reminderOpen = false
-                    statusToast = if (on) {
-                        "A gentle reminder will arrive around ${ReadingReminder.timeLabel(hour, minute)} each day."
-                    } else {
-                        "Daily reminder is off."
-                    }
-                    if (on && Build.VERSION.SDK_INT >= 33 && !ReadingReminder.hasPermission(context)) {
-                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    val morning = ReadingReminder.timeLabel(chosen.morningHour, chosen.morningMinute)
+                    val evening = ReadingReminder.timeLabel(chosen.eveningHour, chosen.eveningMinute)
+                    statusToast = when {
+                        chosen.morningOn && chosen.eveningOn -> "Morning Edition around $morning, evening nudge around $evening."
+                        chosen.morningOn -> "Your Morning Edition will arrive around $morning each day."
+                        chosen.eveningOn -> "A gentle evening nudge will arrive around $evening each day."
+                        else -> "Daily notifications are off."
                     }
                 },
                 onDismiss = { reminderOpen = false }
             )
         }
 
-        // A newly earned bookplate is revealed once, when nothing else is open.
-        val revealId = plateReveal.lastOrNull()
-        val revealDef = revealId?.let { Bookplates.byId(it) }
-        if (revealDef != null && !yearOpen && !platesOpen && !tasteMatchOpen && !reminderOpen &&
+        // v2.8.1: earned bookplates are revealed one queued reveal at a time, when nothing else is open.
+        val revealBatch = extras.plateLedger.revealQueue.firstOrNull()
+        if (revealBatch != null && plateRevealsReady > 0 && !corridorOpen && !yearOpen && !platesOpen && !tasteMatchOpen && !reminderOpen &&
             alreadyReadDialogBook == null && finishedWantBookPrompt == null && !quoteCardOpen &&
             !morningOpen && !focusOpen && !quickReadOpen
         ) {
-            BookplateRevealDialog(
+            BookplateEnvelopeReveal(
                 palette = palette,
-                def = revealDef,
-                earnedAt = extras.bookplates[revealDef.id] ?: System.currentTimeMillis(),
-                extraCount = plateReveal.size - 1,
-                celebrate = true,
-                onDismiss = { plateReveal = emptyList() },
+                ids = revealBatch,
+                earned = extras.bookplates,
+                calmMotion = calmMotion,
+                onDismiss = {
+                    extras = extras.copy(plateLedger = extras.plateLedger.poppedReveal())
+                    plateRevealsReady = (plateRevealsReady - 1).coerceAtLeast(0)
+                },
                 onViewCollection = {
-                    plateReveal = emptyList()
+                    extras = extras.copy(plateLedger = extras.plateLedger.poppedReveal())
+                    plateRevealsReady = (plateRevealsReady - 1).coerceAtLeast(0)
                     platesOpen = true
                 }
             )
@@ -1779,7 +1825,7 @@ private fun TopBarActions(
                         )
                     }
                 }
-                if (changeRoom == null) AppVisualTheme.entries.forEach { theme ->
+                if (changeRoom == null) selectableVisualThemes.forEach { theme ->
                     val isCurrent = theme == visualTheme
                     DropdownMenuItem(
                         text = {
@@ -1921,7 +1967,7 @@ private fun TopBarActions(
                         leadingIcon = { Icon(Icons.Outlined.AutoStories, contentDescription = null, tint = palette.accentGold) }
                     )
                     DropdownMenuItem(
-                        text = { Text("Ex Libris bookplates", fontSize = 14.sp, color = palette.primaryText) },
+                        text = { Text("PageSwipe bookplates", fontSize = 14.sp, color = palette.primaryText) },
                         onClick = {
                             menuOpen = false
                             roomMenu.onBookplates()
@@ -1950,7 +1996,7 @@ private fun TopBarActions(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                "Daily reading reminder · ${roomMenu.reminderLabel}",
+                                "Daily notifications · ${roomMenu.reminderLabel}",
                                 fontSize = 14.sp,
                                 color = palette.primaryText
                             )
@@ -3055,12 +3101,10 @@ fun SwipeableBookHero(
     // The cover box's coordinates: a right swipe lifts the cover out of the card from exactly where it is.
     val coverCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     var coverDeparted by remember(book.id) { mutableStateOf(false) }
-    var isCoverFlipped by remember(book.id) { mutableStateOf(false) }
-    val flipAngle by animateFloatAsState(
-        targetValue = if (isCoverFlipped) 180f else 0f,
-        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
-        label = "coverFlip"
-    )
+    // v2.8.1: tapping the cover opens the book (BookOpening.kt) from exactly where the cover sits.
+    var coverOpening by remember(book.id) { mutableStateOf(false) }
+    var coverOrigin by remember(book.id) { mutableStateOf<Rect?>(null) }
+    val coverToScreen = rememberScreenRectOf()
     val swipeHint by remember(book.id) {
         derivedStateOf {
             when {
@@ -3445,29 +3489,27 @@ fun SwipeableBookHero(
                         modifier = Modifier
                             .width(coverWidth)
                             .height(coverHeight)
-                            // Before the flip layer: the cover box as placed in the (moving) card.
+                            // Before the layer: the cover box as placed in the (moving) card.
                             .onGloballyPositioned { coords -> coverCoords[0] = coords }
                             .graphicsLayer {
-                                rotationY = flipAngle
-                                cameraDistance = 12f * density
-                                // Hidden once the cover has lifted off to the shelf (it is flying in the overlay).
-                                alpha = if (coverDeparted) 0f else 1f
+                                // Hidden once the cover has lifted off to the shelf (it is flying in the overlay)
+                                // and while the opened book is showing.
+                                alpha = if (coverDeparted || coverOpening) 0f else 1f
                             }
-                            .clickable(onClickLabel = "Flip cover for the first-page hook") {
-                                isCoverFlipped = !isCoverFlipped
+                            .clickable(onClickLabel = "Open the book") {
+                                coverOrigin = coverToScreen(coverCoords[0])
+                                coverOpening = true
                             }
                     ) {
-                        if (flipAngle <= 90f) {
-                            HeroBook3D(book = book, modifier = Modifier.fillMaxSize())
-                        } else {
-                            FirstPageHookCard(
-                                palette = palette,
-                                book = book,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer { rotationY = 180f }
-                            )
-                        }
+                        HeroBook3D(book = book, modifier = Modifier.fillMaxSize())
+                    }
+                    if (coverOpening) {
+                        BookOpeningDialog(
+                            book = book,
+                            palette = palette,
+                            onDismiss = { coverOpening = false },
+                            origin = coverOrigin
+                        )
                     }
                 }
                 if (showPaper && blind != null) {
@@ -3504,19 +3546,22 @@ fun SwipeableBookHero(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
                         .clip(RoundedCornerShape(50))
-                        .clickable { isCoverFlipped = !isCoverFlipped }
+                        .clickable(onClickLabel = "Open the book") {
+                            coverOrigin = coverToScreen(coverCoords[0])
+                            coverOpening = true
+                        }
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        Icons.Rounded.FlipToBack,
+                        Icons.Outlined.AutoStories,
                         contentDescription = null,
                         tint = palette.accentGold,
                         modifier = Modifier.size(13.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (isCoverFlipped) "Show front cover" else "Tap cover: first-page hook",
+                        "Tap the cover to open the book",
                         fontSize = 11.sp,
                         color = palette.secondaryText
                     )
@@ -3595,39 +3640,6 @@ private fun SwipeHintBadge(palette: ThemePalette, positive: Boolean, modifier: M
             letterSpacing = 1.sp,
             color = color
         )
-    }
-}
-
-@Composable
-private fun FirstPageHookCard(palette: ThemePalette, book: BookVolume, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(8.dp)
-    val brush = remember(palette) { Brush.verticalGradient(listOf(palette.storyCardTop, palette.storyCardBottom)) }
-    Column(
-        modifier = modifier
-            .clip(shape)
-            .background(brush)
-            .border(1.dp, palette.storyAccent.copy(alpha = 0.5f), shape)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            "FIRST PAGE HOOK",
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.5.sp,
-            color = palette.storyAccent
-        )
-        Text(
-            book.effectiveOpeningHook(),
-            fontFamily = FontFamily.Serif,
-            fontStyle = FontStyle.Italic,
-            fontSize = 11.sp,
-            lineHeight = 16.sp,
-            color = palette.storyText,
-            maxLines = 9,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text("Tap to flip back", fontSize = 9.sp, color = palette.storyText.copy(alpha = 0.65f))
     }
 }
 
@@ -3944,7 +3956,7 @@ fun ReadingDnaAndPersonalityTab(
                         SectionLabel("01 / Your reading personality", palette, modifier = Modifier.weight(1f))
                         Spacer(Modifier.width(8.dp))
                         OutlineButton(
-                            text = "Ex Libris Card",
+                            text = "DNA Card",
                             onClick = onShareExLibris,
                             palette = palette,
                             icon = Icons.Rounded.Share,
@@ -3991,42 +4003,10 @@ fun ReadingDnaAndPersonalityTab(
                 }
             }
 
-            // Visual mini-spine bookshelf of loved & liked books
+            // v2.8.1: the favourites as a real clothbound shelf (ReadingDnaShelf.kt).
             if (shelfBooks.isNotEmpty()) {
                 item {
-                    DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
-                        SectionLabel("03 / Your clothbound bookshelf • ${shelfBooks.size} favourites", palette)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            shelfBooks.take(24).forEach { sb ->
-                                val spineHeight = (88 + (sb.pages / 22)).coerceIn(92, 126).dp
-                                Box(
-                                    modifier = Modifier
-                                        .width(26.dp)
-                                        .height(spineHeight)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(sb.bindingColor)
-                                        .border(1.dp, sb.foilColor.copy(alpha = 0.8f), RoundedCornerShape(4.dp))
-                                        .padding(vertical = 6.dp, horizontal = 2.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        sb.title.take(14),
-                                        fontSize = 8.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = sb.foilColor,
-                                        maxLines = 4,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    ClothboundShelf(palette = palette, books = shelfBooks, modifier = Modifier.fillMaxWidth())
                 }
             }
 
@@ -4234,7 +4214,7 @@ fun ReadingDnaAndPersonalityTab(
     }
 }
 
-/** "What I've learned": signals used, leanings, and every auto-mute with a one-tap Unmute. */
+/** "What I've learned": signals used, leanings, and every "show less often" item with a one-tap undo. */
 @Composable
 private fun TasteTurnOffsCard(
     palette: ThemePalette,
@@ -4252,7 +4232,7 @@ private fun TasteTurnOffsCard(
     DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
         SectionLabel("02 / What I've learned • turn-offs", palette)
         SerifHeading(
-            if (nothingMuted) "Nothing muted yet" else "Kept out of your deck",
+            if (nothingMuted) "Nothing turned down yet" else "Shown less often",
             palette,
             fontSize = 20
         )
@@ -4281,32 +4261,32 @@ private fun TasteTurnOffsCard(
         }
         if (nothingMuted) {
             Text(
-                "When the evidence is clear — e.g. 3 skips in a genre you never like, or a DNF by an author — " +
-                    "I'll stop recommending that kind of book and list it here so you can undo it.",
+                "When the evidence is clear — e.g. 3 skips in a genre you never like, or two books by an author that didn't work — " +
+                    "I'll show that kind of book less often and list it here so you can undo it. Nothing is ever blocked.",
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 color = palette.secondaryText
             )
         } else {
             Text(
-                "Muted items never appear in For You, Matchmaker or new web finds — unless you pick that genre yourself. Tap a chip to unmute.",
+                "You'll still see standout books from these, just rarely — and anything close to a book you loved always gets through. Tap a chip to show it normally again.",
                 fontSize = 11.sp,
                 lineHeight = 16.sp,
                 color = palette.secondaryText
             )
         }
         if (genres.isNotEmpty()) {
-            TasteChipGroup(title = "Muted genres", palette = palette) {
+            TasteChipGroup(title = "Genres · show less often", palette = palette) {
                 genres.forEach { m -> MuteChip(mute = m, palette = palette, onClick = { onUnmute(m) }) }
             }
         }
         if (authors.isNotEmpty()) {
-            TasteChipGroup(title = "Muted authors", palette = palette) {
+            TasteChipGroup(title = "Authors · show less often", palette = palette) {
                 authors.forEach { m -> MuteChip(mute = m, palette = palette, onClick = { onUnmute(m) }) }
             }
         }
         if (series.isNotEmpty()) {
-            TasteChipGroup(title = "Muted series", palette = palette) {
+            TasteChipGroup(title = "Series · show less often", palette = palette) {
                 series.forEach { m -> MuteChip(mute = m, palette = palette, onClick = { onUnmute(m) }) }
             }
         }
@@ -4316,7 +4296,7 @@ private fun TasteTurnOffsCard(
             }
         }
         if (profile.unmutedByUser.isNotEmpty()) {
-            TasteChipGroup(title = "Unmuted by you • tap to let me learn again", palette = palette) {
+            TasteChipGroup(title = "Back to normal by you • tap to let me learn again", palette = palette) {
                 profile.unmutedByUser.take(12).forEach { m ->
                     PillChip(
                         label = "↺ ${m.label}",
@@ -4351,7 +4331,7 @@ private fun TasteChipGroup(
 private fun MuteChip(mute: TasteMute, palette: ThemePalette, onClick: () -> Unit) {
     val detail = if (mute.why.isNotBlank()) " · ${mute.why}" else ""
     PillChip(
-        label = "✕ ${mute.label}$detail · Unmute",
+        label = "↓ ${mute.label}$detail · Show normally",
         palette = palette,
         selected = true,
         onClick = onClick,

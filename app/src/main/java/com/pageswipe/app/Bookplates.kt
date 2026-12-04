@@ -2,9 +2,6 @@ package com.pageswipe.app
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -22,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,15 +34,17 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.Create
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.LocalLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,15 +52,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -74,15 +79,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.delay
 import java.time.Instant
+import java.time.LocalDate
+import java.time.Month
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 // ---------------------------------------------------------------------------
-// Ex Libris bookplates: engraved paper plates with a wax seal, earned for reading
-// milestones. Computed from the reader's own data; the earned date is stored once.
+// PageSwipe bookplates: engraved paper plates with a wax seal, earned for reading
+// milestones, streaks, discoveries, rooms and every week with reading. Computed
+// from the reader's own data (see BookplateLedger.kt); the earned date is stored once.
 // ---------------------------------------------------------------------------
+
+enum class PlateGroup(val label: String) {
+    WEEKLY("Weekly plates"),
+    MILESTONES("Milestones"),
+    STREAKS("Streaks"),
+    DISCOVERY("Discoveries"),
+    ROOMS("Rooms")
+}
 
 data class BookplateDef(
     /** Persisted id: never rename. */
@@ -91,7 +109,13 @@ data class BookplateDef(
     val line: String,
     val hint: String,
     val icon: ImageVector,
-    val wax: Color
+    val wax: Color,
+    val kind: PlateKind = PlateKind.CLASSIC,
+    /** Week season, room theme or genre name for drawn motifs. */
+    val motif: String = "",
+    val group: PlateGroup = PlateGroup.MILESTONES,
+    /** Streak length shown under the lamp; 0 = none. */
+    val number: Int = 0
 )
 
 object Bookplates {
@@ -101,6 +125,11 @@ object Bookplates {
     private val PLUM = Color(0xFF5A3368)
     private val FOREST = Color(0xFF3E6B3A)
 
+    private const val WEEK = "week_"
+    private const val GENRE = "genre_"
+    private const val ROOM = "room_"
+
+    /** The fixed plates (weekly, genre and room plates are made on demand by [byId]). */
     val all: List<BookplateDef> = listOf(
         BookplateDef("first_book", "First Finish", "Your first book, read to the last page.", "Finish or mark your first book as read", Icons.Rounded.AutoStories, WINE),
         BookplateDef("books_5", "Five Spines", "Five books read. A shelf is forming.", "Read 5 books", Icons.Rounded.AutoStories, UMBER),
@@ -111,18 +140,119 @@ object Bookplates {
         BookplateDef("pages_1000", "A Thousand Pages", "1,000 pages behind you.", "Read 1,000 pages", Icons.Rounded.Description, UMBER),
         BookplateDef("pages_5000", "Five Thousand Pages", "5,000 pages behind you.", "Read 5,000 pages", Icons.Rounded.Description, TEAL),
         BookplateDef("pages_10000", "Ten Thousand Pages", "10,000 pages. A small library, read.", "Read 10,000 pages", Icons.Rounded.Description, PLUM),
-        BookplateDef("streak_3", "Three Evenings", "Three days of reading in a row.", "Log reading 3 days in a row at the Reading Desk", Icons.Rounded.LocalFireDepartment, UMBER),
-        BookplateDef("streak_7", "A Week of Pages", "Seven days of reading in a row.", "Log reading 7 days in a row", Icons.Rounded.LocalFireDepartment, WINE),
-        BookplateDef("streak_30", "The Lamp Stays Lit", "Thirty days of reading in a row.", "Log reading 30 days in a row", Icons.Rounded.LocalFireDepartment, PLUM),
+        BookplateDef("streak_3", "Three Evenings", "Three days of reading in a row.", "Read 3 days in a row", Icons.Rounded.LocalFireDepartment, UMBER, PlateKind.STREAK, group = PlateGroup.STREAKS, number = 3),
+        BookplateDef("streak_7", "A Week of Pages", "Seven days of reading in a row.", "Read 7 days in a row", Icons.Rounded.LocalFireDepartment, WINE, PlateKind.STREAK, group = PlateGroup.STREAKS, number = 7),
+        BookplateDef("streak_30", "The Lamp Stays Lit", "Thirty days of reading in a row.", "Read 30 days in a row", Icons.Rounded.LocalFireDepartment, PLUM, PlateKind.STREAK, group = PlateGroup.STREAKS, number = 30),
+        BookplateDef("streak_100", "A Hundred Lamps", "One hundred days of reading in a row.", "Read 100 days in a row", Icons.Rounded.LocalFireDepartment, TEAL, PlateKind.STREAK, group = PlateGroup.STREAKS, number = 100),
         BookplateDef("highlight_first", "First Ink", "The first line you kept.", "Save a highlight from a book you're reading", Icons.Rounded.Create, TEAL),
         BookplateDef("highlights_10", "Commonplace Book", "Ten lines kept in your own hand.", "Save 10 highlights", Icons.Rounded.Edit, FOREST),
-        BookplateDef("blind_date_first", "Blind Date", "You judged a book by its tag.", "Unwrap a Blind Date book on For You", Icons.Rounded.CardGiftcard, WINE),
+        BookplateDef("blind_date_first", "Blind Date", "You judged a book by its tag.", "Unwrap a Blind Date book on For You", Icons.Rounded.CardGiftcard, WINE, group = PlateGroup.DISCOVERY),
+        BookplateDef("serial_first", "The Last Instalment", "A Daily Serial, read to its final part.", "Finish a Daily Serial in the Morning Edition", Icons.Rounded.LocalLibrary, TEAL, group = PlateGroup.DISCOVERY),
         BookplateDef("dnf_first", "Life's Too Short", "You set a book down gracefully. Not every story is yours.", "Mark a book as Didn't Finish", Icons.Rounded.Bookmark, PLUM),
-        BookplateDef("genres_5", "Cartographer", "Five genres explored.", "Read or try books in 5 different genres", Icons.Rounded.Explore, FOREST),
+        BookplateDef("genres_5", "Cartographer", "Five genres explored.", "Read or try books in 5 different genres", Icons.Rounded.Explore, FOREST, group = PlateGroup.DISCOVERY),
         BookplateDef("loved_first", "Hooked", "Your first Hooked! verdict.", "Give a book the Hooked! seal", Icons.Rounded.Favorite, WINE)
     )
 
-    fun byId(id: String): BookplateDef? = all.firstOrNull { it.id == id }
+    fun weekId(monday: Long): String = "$WEEK$monday"
+    fun genreId(style: BookThemeStyle): String = "$GENRE${style.name}"
+    fun roomId(theme: AppVisualTheme): String = "$ROOM${theme.name}"
+
+    fun weekOf(id: String): Long? = if (id.startsWith(WEEK)) id.removePrefix(WEEK).toLongOrNull() else null
+
+    private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault())
+
+    fun weekLabel(monday: Long): String = runCatching { "Week of " + LocalDate.ofEpochDay(monday).format(DATE) }.getOrDefault("A reading week")
+
+    /** Festival first (any day of the week), else the season of the week's Thursday. */
+    fun weekSeason(monday: Long): WeekSeason {
+        val decor = runCatching {
+            (0L..6L).mapNotNull { FestivalCalendar.decorFor(LocalDate.ofEpochDay(monday + it)) }.toSet()
+        }.getOrDefault(emptySet())
+        return when {
+            SeasonDecor.DIWALI in decor -> WeekSeason.DIWALI
+            SeasonDecor.HOLI in decor -> WeekSeason.HOLI
+            SeasonDecor.EID_AL_FITR in decor -> WeekSeason.EID
+            SeasonDecor.CHRISTMAS in decor -> WeekSeason.CHRISTMAS
+            SeasonDecor.NEW_YEAR in decor -> WeekSeason.NEW_YEAR
+            else -> {
+                val m = runCatching { LocalDate.ofEpochDay(monday + 3L).month }.getOrDefault(Month.JANUARY)
+                when (m) {
+                    Month.JUNE, Month.JULY, Month.AUGUST, Month.SEPTEMBER -> WeekSeason.MONSOON
+                    Month.DECEMBER, Month.JANUARY, Month.FEBRUARY -> WeekSeason.WINTER
+                    Month.OCTOBER, Month.NOVEMBER -> WeekSeason.AUTUMN
+                    Month.MARCH, Month.APRIL -> WeekSeason.SPRING
+                    else -> WeekSeason.SUMMER
+                }
+            }
+        }
+    }
+
+    fun weekDef(monday: Long): BookplateDef {
+        val season = weekSeason(monday)
+        return BookplateDef(
+            id = weekId(monday),
+            title = season.title,
+            line = weekLabel(monday),
+            hint = "Read at least one page this week",
+            icon = Icons.Rounded.AutoStories,
+            wax = season.wax,
+            kind = PlateKind.WEEK,
+            motif = season.name,
+            group = PlateGroup.WEEKLY
+        )
+    }
+
+    fun genreDef(style: BookThemeStyle): BookplateDef = BookplateDef(
+        id = genreId(style),
+        title = style.label,
+        line = "New territory: your first ${style.label} book, read.",
+        hint = "Read a ${style.label} book",
+        icon = Icons.Rounded.Explore,
+        wax = FOREST,
+        kind = PlateKind.GENRE,
+        motif = style.name,
+        group = PlateGroup.DISCOVERY
+    )
+
+    fun roomDef(theme: AppVisualTheme): BookplateDef = BookplateDef(
+        id = roomId(theme),
+        title = theme.label,
+        line = "A keepsake from ${theme.label}.",
+        hint = "Spend some reading time in ${theme.label}",
+        icon = Icons.Rounded.AccountBalance,
+        wax = UMBER,
+        kind = PlateKind.ROOM,
+        motif = theme.name,
+        group = PlateGroup.ROOMS
+    )
+
+    fun byId(id: String): BookplateDef? {
+        all.firstOrNull { it.id == id }?.let { return it }
+        weekOf(id)?.let { return weekDef(it) }
+        if (id.startsWith(GENRE)) {
+            val name = id.removePrefix(GENRE)
+            return BookThemeStyle.entries.firstOrNull { it.name == name }?.let { genreDef(it) }
+        }
+        if (id.startsWith(ROOM)) {
+            val name = id.removePrefix(ROOM)
+            return AppVisualTheme.entries.firstOrNull { it.name == name }?.let { roomDef(it) }
+        }
+        return null
+    }
+
+    /** Every plate that can be earned once (weekly plates excluded). */
+    fun catalogue(): List<BookplateDef> =
+        all + BookThemeStyle.entries.map { genreDef(it) } + selectableVisualThemes.map { roomDef(it) }
+
+    /** Order inside a combined reveal: milestones, then discoveries and rooms, then the newest weeks. */
+    fun revealRank(id: String): Int {
+        val i = all.indexOfFirst { it.id == id }
+        if (i >= 0) return i
+        weekOf(id)?.let { return 1_000_000 - it.toInt().coerceIn(0, 900_000) }
+        if (id.startsWith(GENRE)) return 100
+        if (id.startsWith(ROOM)) return 200
+        return 500
+    }
 
     data class PlateStats(
         val read: Int,
@@ -175,18 +305,18 @@ object Bookplates {
         return out
     }
 
-    /** Plates the reader qualifies for but has not been awarded yet, in collection order. */
+    /** Plates the reader qualifies for but has not been awarded yet. */
     fun newlyQualified(books: List<BookVolume>, extras: ReaderExtras): List<String> {
-        val q = qualified(stats(books), extras)
-        return all.map { it.id }.filter { it in q && it !in extras.bookplates }
+        val q = BookplateAwards.qualified(books, extras)
+        return q.filter { it !in extras.bookplates }.sortedBy { revealRank(it) }
     }
-
-    private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault())
 
     fun dateLabel(epochMillis: Long): String =
         if (epochMillis <= 0L) "" else runCatching {
             Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).toLocalDate().format(DATE)
         }.getOrDefault("")
+
+    fun earnedCount(earned: Map<String, Long>): Int = earned.keys.count { byId(it) != null }
 }
 
 private val PlatePaper = Color(0xFFF4EAD3)
@@ -199,8 +329,8 @@ private fun DrawScope.drawLeaf(center: Offset, angleDeg: Float, len: Float, colo
     }
 }
 
-/** Draws the engraved paper plate: borders, corner ornaments, hatched arch and a laurel around [laurelCenter]. */
-private fun DrawScope.drawPlatePaper(ink: Color, laurelCenter: Offset, laurelRadius: Float) {
+/** The engraved paper: double rule border with corner rosettes. */
+private fun DrawScope.drawPlatePaper(ink: Color) {
     val w = size.width
     val h = size.height
     drawRect(Brush.verticalGradient(listOf(PlatePaper, PlatePaperShade)))
@@ -220,29 +350,83 @@ private fun DrawScope.drawPlatePaper(ink: Color, laurelCenter: Offset, laurelRad
         drawCircle(ink.copy(alpha = 0.75f), radius = r, center = c, style = Stroke(width = 0.8.dp.toPx()))
         drawCircle(ink, radius = 1.6.dp.toPx(), center = c)
     }
-    // Engraved hatching behind the motif.
-    val step = 2.6.dp.toPx()
-    var y = laurelCenter.y - laurelRadius
-    while (y <= laurelCenter.y + laurelRadius) {
-        val dy = y - laurelCenter.y
-        val half = kotlin.math.sqrt((laurelRadius * laurelRadius - dy * dy).coerceAtLeast(0f)) * 0.82f
-        drawLine(ink.copy(alpha = 0.13f), Offset(laurelCenter.x - half, y), Offset(laurelCenter.x + half, y), strokeWidth = 0.6.dp.toPx())
-        y += step
-    }
-    // Laurel: two arcs of leaves.
-    val leaf = laurelRadius * 0.34f
-    for (k in 0 until 7) {
-        val t = 200f + k * 22f
-        val rad = Math.toRadians(t.toDouble())
-        val lx = laurelCenter.x + (laurelRadius * kotlin.math.cos(rad)).toFloat()
-        val ly = laurelCenter.y - (laurelRadius * kotlin.math.sin(rad)).toFloat()
-        drawLeaf(Offset(lx, ly), -t + 90f + 35f, leaf, ink.copy(alpha = 0.55f))
-        val rx = laurelCenter.x - (laurelRadius * kotlin.math.cos(rad)).toFloat()
-        drawLeaf(Offset(rx, ly), t - 90f - 35f, leaf, ink.copy(alpha = 0.55f))
-    }
 }
 
-/** One bookplate. Locked plates are faint embossed outlines with a hint. */
+/** The crest in its own square: engraved hatching, a laurel (or an oval cartouche) and the motif. */
+private fun DrawScope.drawPlateCrest(def: BookplateDef, ink: Color): Boolean {
+    val c = center
+    val radius = size.minDimension / 2f
+    val hatchR = radius * 0.78f
+    val step = 2.4.dp.toPx()
+    var y = c.y - hatchR
+    while (y <= c.y + hatchR) {
+        val dy = y - c.y
+        val half = kotlin.math.sqrt((hatchR * hatchR - dy * dy).coerceAtLeast(0f)) * 0.86f
+        drawLine(ink.copy(alpha = ink.alpha * 0.12f), Offset(c.x - half, y), Offset(c.x + half, y), strokeWidth = 0.6.dp.toPx())
+        y += step
+    }
+    val laurel = def.kind == PlateKind.CLASSIC || def.kind == PlateKind.STREAK || def.kind == PlateKind.GENRE
+    if (laurel) {
+        val lr = radius * 0.86f
+        val leaf = lr * 0.32f
+        for (k in 0 until 7) {
+            val t = 200f + k * 22f
+            val rad = Math.toRadians(t.toDouble())
+            val lx = c.x + (lr * kotlin.math.cos(rad)).toFloat()
+            val ly = c.y - (lr * kotlin.math.sin(rad)).toFloat()
+            drawLeaf(Offset(lx, ly), -t + 90f + 35f, leaf, ink.copy(alpha = ink.alpha * 0.55f))
+            val rx = c.x - (lr * kotlin.math.cos(rad)).toFloat()
+            drawLeaf(Offset(rx, ly), t - 90f - 35f, leaf, ink.copy(alpha = ink.alpha * 0.55f))
+        }
+    } else {
+        val ow = radius * 1.84f
+        val oh = radius * 1.84f
+        drawOval(ink, topLeft = Offset(c.x - ow / 2f, c.y - oh / 2f), size = Size(ow, oh), style = Stroke(width = 1.1.dp.toPx()))
+        val iw = ow - 5.dp.toPx()
+        drawOval(ink.copy(alpha = ink.alpha * 0.6f), topLeft = Offset(c.x - iw / 2f, c.y - iw / 2f), size = Size(iw, iw), style = Stroke(width = 0.6.dp.toPx()))
+        for (k in 0 until 4) {
+            val a = (k * kotlin.math.PI / 2.0).toFloat()
+            drawCircle(ink, radius = 1.6.dp.toPx(), center = Offset(c.x + kotlin.math.cos(a) * ow / 2f, c.y + kotlin.math.sin(a) * oh / 2f))
+        }
+    }
+    return drawPlateMotif(def, ink, c, radius * 0.6f)
+}
+
+/** The "PAGESWIPE" ribbon banner across the top of a plate. */
+private fun DrawScope.drawBanner(ink: Color, fill: Color) {
+    val w = size.width
+    val h = size.height
+    val tail = h * 0.55f
+    val band = Path()
+    band.moveTo(tail, 0f)
+    band.lineTo(w - tail, 0f)
+    band.lineTo(w - tail, h)
+    band.lineTo(tail, h)
+    band.close()
+    val left = Path()
+    left.moveTo(tail, h * 0.18f)
+    left.lineTo(0f, h * 0.18f)
+    left.lineTo(tail * 0.55f, h * 0.6f)
+    left.lineTo(0f, h * 1.02f)
+    left.lineTo(tail, h * 1.02f)
+    left.close()
+    val right = Path()
+    right.moveTo(w - tail, h * 0.18f)
+    right.lineTo(w, h * 0.18f)
+    right.lineTo(w - tail * 0.55f, h * 0.6f)
+    right.lineTo(w, h * 1.02f)
+    right.lineTo(w - tail, h * 1.02f)
+    right.close()
+    drawPath(left, fill.copy(alpha = fill.alpha * 0.8f))
+    drawPath(right, fill.copy(alpha = fill.alpha * 0.8f))
+    drawPath(band, fill)
+    val sw = 0.7.dp.toPx()
+    drawPath(left, ink, style = Stroke(width = sw))
+    drawPath(right, ink, style = Stroke(width = sw))
+    drawPath(band, ink, style = Stroke(width = sw))
+}
+
+/** One bookplate. Locked plates are faint debossed outlines with their hint. */
 @Composable
 fun BookplateArt(
     def: BookplateDef,
@@ -252,25 +436,26 @@ fun BookplateArt(
     modifier: Modifier = Modifier,
     large: Boolean = false,
     sealScale: Float = 1f,
-    sealAlpha: Float = 1f
+    sealAlpha: Float = 1f,
+    textScale: Float = if (large) 1.45f else 1f
 ) {
     val ink = lerp(PlateInk, palette.accentGold, 0.12f)
-    val k = if (large) 1.45f else 1f
+    val k = textScale
+    val lockedInk = if (palette.isDarkTheme) Color.Black.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.16f)
+    val lockedLight = if (palette.isDarkTheme) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.7f)
     Box(modifier = modifier.aspectRatio(0.74f)) {
         if (earned) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawPlatePaper(ink, Offset(size.width / 2f, size.height * 0.36f), size.width * 0.23f)
-            }
+            Canvas(modifier = Modifier.fillMaxSize()) { drawPlatePaper(ink) }
         } else {
-            val outline = palette.hairline(0.45f)
+            val outline = palette.hairline(0.4f)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val o = 5.dp.toPx()
                 val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
                 drawRect(palette.cardSurface)
-                // Embossed: a light edge above-left and a dark edge below-right of the same outline.
+                // Debossed: a light edge below-right and a dark edge above-left of the same pressed outline.
                 drawRect(
-                    Color.White.copy(alpha = if (palette.isDarkTheme) 0.05f else 0.5f),
-                    topLeft = Offset(o - 1f, o - 1f),
+                    lockedLight,
+                    topLeft = Offset(o + 1f, o + 1f),
                     size = Size(size.width - 2 * o, size.height - 2 * o),
                     style = Stroke(width = 1.dp.toPx())
                 )
@@ -280,59 +465,93 @@ fun BookplateArt(
                     size = Size(size.width - 2 * o, size.height - 2 * o),
                     style = Stroke(width = 1.dp.toPx(), pathEffect = dash)
                 )
-                drawCircle(outline.copy(alpha = 0.3f), radius = size.width * 0.19f, center = Offset(size.width / 2f, size.height * 0.36f), style = Stroke(width = 1.dp.toPx()))
             }
         }
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = (14 * k).dp, vertical = (14 * k).dp),
+                .padding(horizontal = (13 * k).dp, vertical = (13 * k).dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                "EX LIBRIS",
-                fontFamily = FontFamily.Serif,
-                fontSize = (9 * k).sp,
-                letterSpacing = (2.5 * k).sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (earned) ink else palette.secondaryText.copy(alpha = 0.55f),
-                maxLines = 1
-            )
-            Spacer(Modifier.weight(0.55f))
-            Icon(
-                def.icon,
-                contentDescription = null,
-                tint = if (earned) ink.copy(alpha = 0.88f) else palette.secondaryText.copy(alpha = 0.35f),
-                modifier = Modifier.size((26 * k).dp)
-            )
-            Spacer(Modifier.weight(0.6f))
+            val bannerFill = if (earned) lerp(PlatePaper, palette.accentGold, 0.18f) else Color.Transparent
+            val bannerInk = if (earned) ink.copy(alpha = 0.8f) else palette.secondaryText.copy(alpha = 0.3f)
+            Box(
+                modifier = Modifier
+                    .drawBehind { drawBanner(bannerInk, bannerFill) }
+                    .padding(horizontal = (14 * k).dp, vertical = (1.5f * k).dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "PAGESWIPE",
+                    fontFamily = FontFamily.Serif,
+                    fontSize = (8.5f * k).sp,
+                    letterSpacing = (2.2f * k).sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (earned) ink else palette.secondaryText.copy(alpha = 0.55f),
+                    maxLines = 1
+                )
+            }
+            Spacer(Modifier.weight(0.5f))
+            Box(modifier = Modifier.size((46 * k).dp), contentAlignment = Alignment.Center) {
+                val drawn = def.kind != PlateKind.CLASSIC
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    if (earned) {
+                        drawPlateCrest(def, ink)
+                    } else {
+                        translate(left = 1f, top = 1f) { drawPlateCrest(def, lockedLight) }
+                        drawPlateCrest(def, lockedInk)
+                    }
+                }
+                if (!drawn) {
+                    Icon(
+                        def.icon,
+                        contentDescription = null,
+                        tint = if (earned) ink.copy(alpha = 0.88f) else palette.secondaryText.copy(alpha = 0.35f),
+                        modifier = Modifier.size((20 * k).dp)
+                    )
+                }
+                if (def.number > 0) {
+                    Text(
+                        def.number.toString(),
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = (8 * k).sp,
+                        color = if (earned) ink else palette.secondaryText.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .offset(y = (2 * k).dp)
+                    )
+                }
+            }
+            Spacer(Modifier.weight(0.5f))
             Text(
                 def.title,
                 fontFamily = FontFamily.Serif,
-                fontSize = (14 * k).sp,
-                lineHeight = (17 * k).sp,
+                fontSize = (13.5f * k).sp,
+                lineHeight = (16.5f * k).sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (earned) ink else palette.secondaryText.copy(alpha = 0.7f),
+                color = if (earned) ink else palette.secondaryText.copy(alpha = 0.72f),
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height((3 * k).dp))
             Text(
-                if (earned) def.line else "🔒 ${def.hint}",
+                if (earned) def.line else def.hint,
+                fontFamily = FontFamily.Serif,
                 fontSize = (9.5f * k).sp,
                 lineHeight = (12.5f * k).sp,
-                fontStyle = if (earned) FontStyle.Italic else FontStyle.Normal,
-                color = if (earned) ink.copy(alpha = 0.8f) else palette.secondaryText.copy(alpha = 0.75f),
+                fontStyle = FontStyle.Italic,
+                color = if (earned) ink.copy(alpha = 0.82f) else palette.secondaryText.copy(alpha = 0.8f),
                 textAlign = TextAlign.Center,
-                maxLines = 3,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.weight(0.4f))
+            Spacer(Modifier.weight(0.35f))
             if (earned) {
                 Box(
                     modifier = Modifier
-                        .size((30 * k).dp)
+                        .size((26 * k).dp)
                         .graphicsLayer {
                             scaleX = sealScale
                             scaleY = sealScale
@@ -341,22 +560,22 @@ fun BookplateArt(
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawWaxSealBody(def.wax, def.id.length * 0.9f, null, detailed = large)
+                        drawWaxSealBody(def.wax, def.id.length * 0.9f, null, detailed = k > 1.2f)
                     }
-                    Text("PS", fontFamily = FontFamily.Serif, fontSize = (8 * k).sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.7f))
+                    Text("PS", fontFamily = FontFamily.Serif, fontSize = (7.5f * k).sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.72f))
                 }
-                val date = Bookplates.dateLabel(earnedAt)
+                val date = if (def.kind == PlateKind.WEEK) "" else Bookplates.dateLabel(earnedAt)
                 if (date.isNotEmpty()) {
                     Text(date, fontSize = (8 * k).sp, color = ink.copy(alpha = 0.65f), maxLines = 1)
                 }
             } else {
-                Spacer(Modifier.height((30 * k).dp))
+                Spacer(Modifier.height((26 * k).dp))
             }
         }
     }
 }
 
-/** Compact entry used on Reading DNA and the Bookshelf strip. */
+/** Compact entry used on Reading DNA. */
 @Composable
 fun BookplatesEntryCard(palette: ThemePalette, earned: Int, onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(18.dp)
@@ -372,13 +591,13 @@ fun BookplatesEntryCard(palette: ThemePalette, earned: Int, onOpen: () -> Unit, 
     ) {
         Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
             Canvas(modifier = Modifier.fillMaxSize()) { drawWaxSealBody(palette.accentGold, 1.3f, null, detailed = false) }
-            Text("EL", fontFamily = FontFamily.Serif, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.onAccent)
+            Text("PS", fontFamily = FontFamily.Serif, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.onAccent)
         }
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            SectionLabel("Ex Libris bookplates", palette)
+            SectionLabel("PageSwipe bookplates", palette)
             Text(
-                "$earned of ${Bookplates.all.size} earned · milestones in your reading life",
+                "$earned earned · milestones, streaks, rooms and every week you read",
                 fontFamily = FontFamily.Serif,
                 fontSize = 14.sp,
                 color = palette.primaryText,
@@ -393,6 +612,20 @@ fun BookplatesEntryCard(palette: ThemePalette, earned: Int, onOpen: () -> Unit, 
 @Composable
 fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, onDismiss: () -> Unit) {
     var focus by remember { mutableStateOf<BookplateDef?>(null) }
+    val sections = remember(earned) {
+        val thisMonday = BookplateAwards.weekStart(ReadingDeskLogic.today())
+        val weeks = earned.keys.mapNotNull { Bookplates.weekOf(it) }.sortedDescending().take(104).map { Bookplates.weekDef(it) }
+        val weekly = if (Bookplates.weekId(thisMonday) in earned) weeks else listOf(Bookplates.weekDef(thisMonday)) + weeks
+        val catalogue = Bookplates.catalogue()
+        listOf(
+            PlateGroup.WEEKLY to weekly,
+            PlateGroup.MILESTONES to catalogue.filter { it.group == PlateGroup.MILESTONES },
+            PlateGroup.STREAKS to catalogue.filter { it.group == PlateGroup.STREAKS },
+            PlateGroup.DISCOVERY to catalogue.filter { it.group == PlateGroup.DISCOVERY },
+            PlateGroup.ROOMS to catalogue.filter { it.group == PlateGroup.ROOMS }
+        )
+    }
+    val total = remember(earned) { Bookplates.earnedCount(earned) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             modifier = Modifier
@@ -425,10 +658,10 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        SectionLabel("Ex Libris", palette)
+                        SectionLabel("PageSwipe", palette)
                         SerifHeading("Your bookplates", palette, fontSize = 24)
                         Text(
-                            "${earned.keys.count { id -> Bookplates.byId(id) != null }} of ${Bookplates.all.size} earned",
+                            "$total earned",
                             fontSize = 12.sp,
                             color = palette.secondaryText
                         )
@@ -445,27 +678,47 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
                         modifier = Modifier.verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Bookplates.all.chunked(columns).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                row.forEach { def ->
-                                    val at = earned[def.id]
-                                    val tileShape = RoundedCornerShape(6.dp)
-                                    BookplateArt(
-                                        def = def,
-                                        earned = at != null,
-                                        earnedAt = at ?: 0L,
-                                        palette = palette,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(tileShape)
-                                            .clickable(enabled = at != null, role = Role.Button, onClickLabel = "View ${def.title}") { focus = def }
+                        sections.forEach { (group, defs) ->
+                            if (defs.isNotEmpty()) {
+                                val got = defs.count { it.id in earned }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    SectionLabel(group.label, palette, modifier = Modifier.weight(1f))
+                                    Text(
+                                        if (group == PlateGroup.WEEKLY) "$got kept" else "$got of ${defs.size}",
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Serif,
+                                        fontStyle = FontStyle.Italic,
+                                        color = palette.secondaryText
                                     )
                                 }
-                                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                                defs.chunked(columns).forEach { row ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        row.forEach { def ->
+                                            val at = earned[def.id]
+                                            val tileShape = RoundedCornerShape(6.dp)
+                                            BookplateArt(
+                                                def = def,
+                                                earned = at != null,
+                                                earnedAt = at ?: 0L,
+                                                palette = palette,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(tileShape)
+                                                    .clickable(enabled = at != null, role = Role.Button, onClickLabel = "View ${def.title}") { focus = def }
+                                            )
+                                        }
+                                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                                    }
+                                }
                             }
                         }
                         Text(
-                            "Bookplates are worked out from your own shelf, Reading Desk and highlights. Each one is dated the day PageSwipe first saw the milestone.",
+                            "Bookplates are worked out from your own shelf, Reading Desk, Morning Edition reading and rooms. A week counts from Monday to Sunday once you read at least a page. Each plate is dated the day PageSwipe first saw it.",
                             fontSize = 10.sp,
                             lineHeight = 14.sp,
                             color = palette.secondaryText
@@ -476,39 +729,20 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
         }
     }
     focus?.let { def ->
-        BookplateRevealDialog(
+        BookplateCloseUpDialog(
             palette = palette,
             def = def,
             earnedAt = earned[def.id] ?: 0L,
-            extraCount = 0,
-            celebrate = false,
-            onDismiss = { focus = null },
-            onViewCollection = null
+            onDismiss = { focus = null }
         )
     }
 }
 
-/** The celebratory reveal (once per newly earned plate) or a quiet close-up from the collection. */
+/** A quiet close-up of one plate from the collection. */
 @Composable
-fun BookplateRevealDialog(
-    palette: ThemePalette,
-    def: BookplateDef,
-    earnedAt: Long,
-    extraCount: Int,
-    celebrate: Boolean,
-    onDismiss: () -> Unit,
-    onViewCollection: (() -> Unit)?
-) {
-    val paper = remember(def.id) { Animatable(if (celebrate) 0f else 1f) }
-    val seal = remember(def.id) { Animatable(if (celebrate) 0f else 1f) }
-    val shine = remember(def.id) { Animatable(if (celebrate) 0f else 1f) }
-    LaunchedEffect(def.id, celebrate) {
-        if (celebrate) {
-            paper.animateTo(1f, tween(durationMillis = 650, easing = FastOutSlowInEasing))
-            seal.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow))
-            shine.animateTo(1f, tween(durationMillis = 900, easing = LinearEasing))
-        }
-    }
+fun BookplateCloseUpDialog(palette: ThemePalette, def: BookplateDef, earnedAt: Long, onDismiss: () -> Unit) {
+    val paper = remember(def.id) { Animatable(0f) }
+    LaunchedEffect(def.id) { paper.animateTo(1f, tween(durationMillis = 280, easing = FastOutSlowInEasing)) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             modifier = Modifier
@@ -524,81 +758,247 @@ fun BookplateRevealDialog(
             Column(
                 modifier = Modifier
                     .padding(24.dp)
+                    .widthIn(max = 420.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                BookplateArt(
+                    def = def,
+                    earned = true,
+                    earnedAt = earnedAt,
+                    palette = palette,
+                    large = true,
+                    modifier = Modifier
+                        .width(250.dp)
+                        .graphicsLayer {
+                            alpha = paper.value
+                            val s = 0.96f + 0.04f * paper.value
+                            scaleX = s
+                            scaleY = s
+                            shadowElevation = 16f * paper.value
+                        }
+                )
+                GoldButton(text = "Close", onClick = onDismiss, palette = palette, height = 44.dp, fontSize = 12)
+            }
+        }
+    }
+}
+
+private val EnvelopeBack = Color(0xFFCDB993)
+private val EnvelopeFront = Color(0xFFEDE1C6)
+private val EnvelopeFlap = Color(0xFFE3D4B2)
+private val EnvelopeLine = Color(0xFF8C7454)
+
+/**
+ * The award moment: the plate slides out of a paper envelope and settles on the page (calm motion: a fade).
+ * [ids] is one queued reveal; several plates become one combined reveal.
+ */
+@Composable
+fun BookplateEnvelopeReveal(
+    palette: ThemePalette,
+    ids: List<String>,
+    earned: Map<String, Long>,
+    calmMotion: Boolean,
+    onDismiss: () -> Unit,
+    onViewCollection: () -> Unit
+) {
+    val defs = remember(ids) { ids.mapNotNull { Bookplates.byId(it) } }
+    val key = remember(ids) { ids.joinToString(",") }
+    if (defs.isEmpty()) {
+        LaunchedEffect(key) { onDismiss() }
+        return
+    }
+    val appear = remember(key) { Animatable(0f) }
+    val flap = remember(key) { Animatable(0f) }
+    val rise = remember(key) { Animatable(0f) }
+    val settle = remember(key) { Animatable(0f) }
+    LaunchedEffect(key, calmMotion) {
+        if (calmMotion) {
+            flap.snapTo(1f)
+            rise.snapTo(1f)
+            settle.snapTo(1f)
+            appear.animateTo(1f, tween(durationMillis = 320))
+        } else {
+            appear.animateTo(1f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
+            delay(150L)
+            flap.animateTo(1f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
+            rise.animateTo(1f, tween(durationMillis = 950, easing = FastOutSlowInEasing))
+            delay(120L)
+            settle.animateTo(1f, tween(durationMillis = 760, easing = FastOutSlowInEasing))
+        }
+    }
+    val flapOpen by remember(key) { derivedStateOf { flap.value > 0.5f } }
+    val settling by remember(key) { derivedStateOf { settle.value > 0.02f } }
+    val shown = defs.take(3)
+    val count = defs.size
+    val wax = defs.first().wax
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = appear.value }
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
                     .widthIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {}
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (celebrate) {
-                    Text(
-                        "A NEW BOOKPLATE",
-                        fontSize = 11.sp,
-                        letterSpacing = 3.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.accentHighlight,
-                        modifier = Modifier.graphicsLayer { alpha = paper.value }
-                    )
-                }
-                Box(contentAlignment = Alignment.Center) {
-                    BookplateArt(
-                        def = def,
-                        earned = true,
-                        earnedAt = earnedAt,
-                        palette = palette,
-                        large = true,
-                        sealScale = 2.2f - 1.2f * seal.value,
-                        sealAlpha = seal.value,
-                        modifier = Modifier
-                            .width(250.dp)
-                            .graphicsLayer {
-                                val p = paper.value
-                                scaleX = 0.82f + 0.18f * p
-                                scaleY = 0.55f + 0.45f * p
-                                rotationZ = (1f - p) * -6f
-                                alpha = p
-                                shadowElevation = 18f * p
-                            }
-                    )
-                    // A single gold glint sweeping across the plate once it is stamped.
-                    Canvas(modifier = Modifier.width(250.dp).aspectRatio(0.74f)) {
-                        val s = shine.value
-                        if (celebrate && s > 0f && s < 1f) {
-                            val x = -size.width * 0.4f + s * size.width * 1.8f
-                            drawRect(
-                                brush = Brush.linearGradient(
-                                    listOf(Color.Transparent, Color.White.copy(alpha = 0.35f), Color.Transparent),
-                                    start = Offset(x - size.width * 0.25f, 0f),
-                                    end = Offset(x + size.width * 0.25f, size.height)
-                                )
-                            )
+                Text(
+                    if (count == 1) "A NEW BOOKPLATE" else "A PARCEL OF BOOKPLATES",
+                    fontSize = 11.sp,
+                    letterSpacing = 3.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.accentHighlight
+                )
+                Text(
+                    if (count == 1) defs.first().title else "You've earned $count bookplates",
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 24.sp,
+                    lineHeight = 29.sp,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                // The stage: envelope back, the open flap, the plates, the envelope pocket and the closed flap.
+                Box(modifier = Modifier.width(300.dp).height(380.dp)) {
+                    val envMod = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 16.dp)
+                        .width(264.dp)
+                        .height(168.dp)
+                        .graphicsLayer {
+                            val s = settle.value
+                            translationY = (1f - appear.value) * 40.dp.toPx() + s * 240.dp.toPx()
+                            alpha = (1f - s).coerceIn(0f, 1f)
                         }
-                    }
-                }
-                if (celebrate && extraCount > 0) {
-                    Text(
-                        "+ $extraCount more ${if (extraCount == 1) "bookplate" else "bookplates"} added to your collection",
-                        fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.85f),
-                        textAlign = TextAlign.Center
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (onViewCollection != null) {
-                        OutlineButton(
-                            text = "View collection",
-                            onClick = onViewCollection,
-                            palette = palette,
-                            modifier = Modifier.weight(1f),
-                            height = 44.dp,
-                            fontSize = 12
+                    Canvas(modifier = envMod.zIndex(0f)) {
+                        drawRoundRect(EnvelopeBack, cornerRadius = CornerRadius(5.dp.toPx()))
+                        drawRect(
+                            Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.22f), Color.Transparent), endY = size.height * 0.5f)
                         )
                     }
+                    // Flap: hinged on the envelope's top edge; behind the plates once open.
+                    Canvas(
+                        modifier = envMod
+                            .zIndex(if (flapOpen) 0.5f else 3f)
+                            .graphicsLayer {
+                                transformOrigin = TransformOrigin(0.5f, 0f)
+                                rotationX = 180f * flap.value
+                                cameraDistance = 14f * density
+                            }
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        val p = Path()
+                        p.moveTo(0f, 0f)
+                        p.lineTo(w, 0f)
+                        p.lineTo(w * 0.5f, h * 0.6f)
+                        p.close()
+                        drawPath(p, EnvelopeFlap)
+                        drawPath(p, EnvelopeLine.copy(alpha = 0.55f), style = Stroke(width = 1.dp.toPx()))
+                        if (!flapOpen) {
+                            val sealR = 17.dp.toPx()
+                            translate(left = w * 0.5f - sealR, top = h * 0.6f - sealR * 1.1f) {
+                                drawWaxSealBodyAt(wax, sealR * 2f)
+                            }
+                        }
+                    }
+                    // Plates (first one on top).
+                    shown.indices.reversed().forEach { i ->
+                        val def = shown[i]
+                        val n = shown.size
+                        val spread = i - (n - 1) / 2f
+                        BookplateArt(
+                            def = def,
+                            earned = true,
+                            earnedAt = earned[def.id] ?: System.currentTimeMillis(),
+                            palette = palette,
+                            textScale = 1.15f,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 52.dp)
+                                .width(190.dp)
+                                .zIndex(if (settling) 4f + (n - i) else 1f + (n - i) * 0.1f)
+                                .graphicsLayer {
+                                    val r = rise.value
+                                    val s = settle.value
+                                    val inside = 110.dp.toPx()
+                                    val out = (-20).dp.toPx()
+                                    translationY = (inside + (out - inside) * r) * (1f - s)
+                                    translationX = spread * 34.dp.toPx() * s
+                                    rotationZ = spread * 6f * s
+                                    val sc = 0.58f + 0.42f * s
+                                    scaleX = sc
+                                    scaleY = sc
+                                    alpha = (r * 5f).coerceIn(0f, 1f) * appear.value
+                                    shadowElevation = 10f + 8f * s
+                                }
+                        )
+                    }
+                    // Pocket: the front of the envelope, in front of the plates while they are inside.
+                    Canvas(modifier = envMod.zIndex(2f)) {
+                        val w = size.width
+                        val h = size.height
+                        val pocket = Path()
+                        pocket.moveTo(0f, h * 0.3f)
+                        pocket.lineTo(w * 0.5f, h * 0.62f)
+                        pocket.lineTo(w, h * 0.3f)
+                        pocket.lineTo(w, h)
+                        pocket.lineTo(0f, h)
+                        pocket.close()
+                        drawPath(pocket, EnvelopeFront)
+                        drawPath(pocket, EnvelopeLine.copy(alpha = 0.5f), style = Stroke(width = 1.dp.toPx()))
+                        drawLine(EnvelopeLine.copy(alpha = 0.3f), Offset(0f, h), Offset(w * 0.5f, h * 0.62f), strokeWidth = 0.8.dp.toPx())
+                        drawLine(EnvelopeLine.copy(alpha = 0.3f), Offset(w, h), Offset(w * 0.5f, h * 0.62f), strokeWidth = 0.8.dp.toPx())
+                    }
+                }
+                val detail = if (count == 1) {
+                    defs.first().line
+                } else {
+                    val names = defs.take(4).joinToString(" · ") { it.title }
+                    if (count > 4) "$names and ${count - 4} more" else names
+                }
+                Text(
+                    detail,
+                    fontFamily = FontFamily.Serif,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = Color.White.copy(alpha = 0.88f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlineButton(
+                        text = "View collection",
+                        onClick = onViewCollection,
+                        palette = palette,
+                        modifier = Modifier.weight(1f),
+                        height = 44.dp,
+                        fontSize = 12,
+                        contentColor = Color.White,
+                        borderColor = Color.White.copy(alpha = 0.5f)
+                    )
                     GoldButton(
-                        text = if (celebrate) "Lovely" else "Close",
+                        text = "Lovely",
                         onClick = onDismiss,
                         palette = palette,
                         modifier = Modifier.weight(1f),
@@ -609,6 +1009,15 @@ fun BookplateRevealDialog(
             }
         }
     }
+}
+
+/** A wax seal of diameter [d] drawn at the current origin. */
+private fun DrawScope.drawWaxSealBodyAt(wax: Color, d: Float) {
+    val r = d / 2f
+    drawCircle(Color.Black.copy(alpha = 0.25f), radius = r * 0.92f, center = Offset(r + r * 0.05f, r + r * 0.1f))
+    drawCircle(wax, radius = r * 0.9f, center = Offset(r, r))
+    drawCircle(lerp(wax, Color.Black, 0.25f), radius = r * 0.62f, center = Offset(r, r), style = Stroke(width = r * 0.08f))
+    drawCircle(lerp(wax, Color.White, 0.25f).copy(alpha = 0.5f), radius = r * 0.25f, center = Offset(r * 0.72f, r * 0.7f))
 }
 
 /** Slim strip above the Bookshelf: the year's story and the bookplate collection. */
@@ -628,7 +1037,7 @@ fun ShelfKeepsakesStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         KeepsakeChip(palette, "📜", "Your $year in Books", onOpenYear, Modifier.weight(1f))
-        KeepsakeChip(palette, "❦", "Ex Libris · $platesEarned/${Bookplates.all.size}", onOpenPlates, Modifier.weight(1f))
+        KeepsakeChip(palette, "❦", "Bookplates · $platesEarned", onOpenPlates, Modifier.weight(1f))
     }
 }
 

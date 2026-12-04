@@ -51,8 +51,9 @@ object AmbientLight {
 }
 
 /**
- * [roomLit]: a painted room already shows its own day / night lighting (v2.6), so the night wash and
- * vignette are skipped there and the room is never darkened twice; dawn and golden hour still tint.
+ * [roomLit]: a painted room already shows its own day / night lighting (v2.6), so the flat tint and the
+ * vignette are skipped there and the room is never washed or darkened twice; only the soft corner glow of
+ * dawn and golden hour remains (v2.8.1).
  */
 @Composable
 fun AmbientLightingOverlay(enabled: Boolean, palette: ThemePalette, modifier: Modifier = Modifier, roomLit: Boolean = false) {
@@ -65,8 +66,9 @@ fun AmbientLightingOverlay(enabled: Boolean, palette: ThemePalette, modifier: Mo
     }
     val phase = if (roomLit && clockPhase == DayLight.NIGHT) DayLight.DAY else clockPhase
     val dark = palette.isDarkTheme
+    // v2.8.1: no flat tint over a painted room (it read as a veil); the room's own light does that job.
     val targetTint = when {
-        !enabled -> Color.Transparent
+        !enabled || roomLit -> Color.Transparent
         phase == DayLight.DAWN -> Color(0xFFF2B8A8).copy(alpha = if (dark) 0.035f else 0.045f)
         phase == DayLight.GOLDEN_HOUR -> Color(0xFFFFB55E).copy(alpha = if (dark) 0.04f else 0.05f)
         phase == DayLight.NIGHT -> Color(0xFFFF9F43).copy(alpha = if (dark) 0.025f else 0.035f)
@@ -80,7 +82,7 @@ fun AmbientLightingOverlay(enabled: Boolean, palette: ThemePalette, modifier: Mo
         else -> Color.Transparent
     }
     val targetVignette = when {
-        !enabled -> 0f
+        !enabled || roomLit -> 0f
         phase == DayLight.NIGHT -> if (dark) 0.22f else 0.12f
         phase == DayLight.GOLDEN_HOUR -> if (dark) 0.08f else 0.05f
         else -> 0f

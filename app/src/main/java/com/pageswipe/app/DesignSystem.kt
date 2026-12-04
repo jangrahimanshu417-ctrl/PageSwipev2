@@ -35,6 +35,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -353,6 +359,29 @@ private fun dayPaletteFor(theme: AppVisualTheme): ThemePalette = when (theme) {
         onAccent = Color(0xFF0D0D0D),
         isDarkTheme = true
     )
+    AppVisualTheme.CASTLE_LIBRARY -> ThemePalette(
+        outerBackdrop = Color(0xFF16100F),
+        bookCoverFrame = Color(0xFF3A1A20),
+        pageSurface = Color(0xFF1E1517),
+        pageSecondary = Color(0xFF2A1D1F),
+        pageEdgeStack = Color(0xFF33252A),
+        primaryText = Color(0xFFF3E7D3),
+        secondaryText = Color(0xFFC9B39A),
+        accentGold = Color(0xFFE9BE6A),
+        accentHighlight = Color(0xFFF6D68E),
+        positiveGreen = Color(0xFF9AD3A4),
+        negativeCrimson = Color(0xFFF0A08E),
+        cardSurface = Color(0xFF261B1D),
+        elevatedSurface = Color(0xFF33242A),
+        storyCardTop = Color(0xFFEFE2C8),
+        storyCardBottom = Color(0xFFDCC69C),
+        storyText = Color(0xFF2A1A16),
+        storyAccent = Color(0xFF7A1F2B),
+        goldButtonStart = Color(0xFFF6D68E),
+        goldButtonEnd = Color(0xFFC48F44),
+        onAccent = Color(0xFF1A0F0C),
+        isDarkTheme = true
+    )
 }
 
 /** The same room under lamplight. Non-room themes have no night look. */
@@ -541,6 +570,29 @@ private fun nightPaletteFor(theme: AppVisualTheme): ThemePalette = when (theme) 
         onAccent = Color(0xFF050505),
         isDarkTheme = true
     )
+    AppVisualTheme.CASTLE_LIBRARY -> ThemePalette(
+        outerBackdrop = Color(0xFF070A18),
+        bookCoverFrame = Color(0xFF141B38),
+        pageSurface = Color(0xFF0C1124),
+        pageSecondary = Color(0xFF141A33),
+        pageEdgeStack = Color(0xFF1C2342),
+        primaryText = Color(0xFFF1EADB),
+        secondaryText = Color(0xFFB8B4C8),
+        accentGold = Color(0xFFF0C46A),
+        accentHighlight = Color(0xFFFFDE94),
+        positiveGreen = Color(0xFF8FD8AE),
+        negativeCrimson = Color(0xFFF29C9C),
+        cardSurface = Color(0xFF121830),
+        elevatedSurface = Color(0xFF1A2240),
+        storyCardTop = Color(0xFFEFE4CC),
+        storyCardBottom = Color(0xFFDBC79E),
+        storyText = Color(0xFF1A1830),
+        storyAccent = Color(0xFF7A1F2B),
+        goldButtonStart = Color(0xFFFFDE94),
+        goldButtonEnd = Color(0xFFCF9A48),
+        onAccent = Color(0xFF0A0C18),
+        isDarkTheme = true
+    )
     AppVisualTheme.CLEAN_MODERN,
     AppVisualTheme.MIDNIGHT,
     AppVisualTheme.AMOLED_STARS -> dayPaletteFor(theme)
@@ -588,15 +640,42 @@ fun SectionLabel(
     modifier: Modifier = Modifier,
     color: Color = palette.accentGold
 ) {
+    // v2.8.1: a brass plaque (Grand Library) or a fine rule after the label (Art Deco, Castle).
+    val fx = LocalRoomEffects.current
+    val decor = roomLabelDecorFor(fx.theme, fx.isRoom).let {
+        if (it == RoomLabelDecor.PLAQUE && color != palette.accentGold) RoomLabelDecor.NONE else it
+    }
+    if (decor == RoomLabelDecor.NONE) {
+        Text(
+            text.uppercase(),
+            modifier = modifier,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 2.sp,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        return
+    }
+    val textLeft = remember { mutableFloatStateOf(0f) }
+    val textRight = remember { mutableFloatStateOf(0f) }
     Text(
         text.uppercase(),
-        modifier = modifier,
+        modifier = modifier.drawBehind { drawRoomLabelDecor(decor, palette, textLeft.floatValue, textRight.floatValue) },
         fontSize = 10.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 2.sp,
-        color = color,
+        color = if (decor == RoomLabelDecor.PLAQUE) palette.onAccent else color,
         maxLines = 1,
-        overflow = TextOverflow.Ellipsis
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { result ->
+            if (result.lineCount > 0) {
+                textLeft.floatValue = result.getLineLeft(0)
+                textRight.floatValue = result.getLineRight(0)
+            }
+        },
+        style = LocalTextStyle.current.copy(shadow = null)
     )
 }
 
@@ -611,18 +690,48 @@ fun SerifHeading(
     textAlign: TextAlign? = null
 ) {
     // v2.6: a gentle ink bleed on display headings in the painted rooms.
-    val bleed = LocalRoomEffects.current.isRoom
+    val fx = LocalRoomEffects.current
+    val bleed = fx.isRoom
+    val headingStyle = if (bleed) LocalTextStyle.current.copy(shadow = inkBleedShadow(color)) else LocalTextStyle.current
+    // v2.8.1: an illuminated capital in the Scriptorium, an italic shop-sign hand in the Paris Bookshop.
+    val dropCap = bleed && fx.theme == AppVisualTheme.SCRIPTORIUM && text.isNotEmpty() && text[0].isLetter()
+    val italic = bleed && fx.theme == AppVisualTheme.PARIS_BOOKSHOP
+    if (dropCap) {
+        val capColor = if (color == palette.primaryText) palette.accentGold else color
+        val annotated = remember(text, capColor, fontSize) {
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = capColor, fontSize = (fontSize * 1.22f).sp, fontWeight = FontWeight.SemiBold)) {
+                    append(text.substring(0, 1))
+                }
+                append(text.substring(1))
+            }
+        }
+        Text(
+            annotated,
+            modifier = modifier,
+            fontFamily = FontFamily.Serif,
+            fontSize = fontSize.sp,
+            lineHeight = (fontSize * 1.2f).sp,
+            color = color,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = textAlign,
+            style = headingStyle
+        )
+        return
+    }
     Text(
         text,
         modifier = modifier,
         fontFamily = FontFamily.Serif,
+        fontStyle = if (italic) FontStyle.Italic else null,
         fontSize = fontSize.sp,
         lineHeight = (fontSize * 1.2f).sp,
         color = color,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
         textAlign = textAlign,
-        style = if (bleed) LocalTextStyle.current.copy(shadow = inkBleedShadow(color)) else LocalTextStyle.current
+        style = headingStyle
     )
 }
 
@@ -635,17 +744,22 @@ fun DossierCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(18.dp)
-    val paper = LocalRoomEffects.current.isRoom
+    val fx = LocalRoomEffects.current
+    val paper = fx.isRoom
+    // v2.8.1: in painted rooms the card is slightly translucent with a soft room-tinted halo around it,
+    // and carries the room's frame (stitching, brass corners, jali, deco rules…).
     Column(
         modifier = modifier
+            .then(if (paper) Modifier.roomCardHalo(palette) else Modifier)
             .clip(shape)
-            .background(palette.cardSurface)
+            .background(if (paper) palette.cardSurface.copy(alpha = ROOM_CARD_ALPHA) else palette.cardSurface)
             .paperGrain(paper, alpha = if (palette.isDarkTheme) 0.22f else 0.30f)
             .border(
                 if (highlighted) 1.5.dp else 1.dp,
                 palette.hairline(if (highlighted) 0.75f else 0.32f),
                 shape
             )
+            .then(if (paper) Modifier.roomCardFrame(fx.theme, palette, highlighted) else Modifier)
             .padding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content
@@ -663,7 +777,8 @@ fun GoldButton(
     fontSize: Int = 13,
     maxLines: Int = 1
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val fx = LocalRoomEffects.current
+    val shape = roomButtonShape(fx.theme, fx.isRoom)
     val brush = remember(palette) {
         Brush.linearGradient(listOf(palette.goldButtonStart, palette.goldButtonEnd))
     }
@@ -672,6 +787,7 @@ fun GoldButton(
             .heightIn(min = height)
             .clip(shape)
             .background(brush)
+            .roomButtonTrim(fx.theme, fx.isRoom, palette.onAccent.copy(alpha = 0.28f))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
@@ -689,7 +805,8 @@ fun GoldButton(
                 lineHeight = (fontSize + 3).sp,
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                style = LocalTextStyle.current.copy(shadow = null)
             )
         }
     }
@@ -708,13 +825,15 @@ fun OutlineButton(
     borderColor: Color = palette.hairline(0.45f),
     maxLines: Int = 1
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val fx = LocalRoomEffects.current
+    val shape = roomButtonShape(fx.theme, fx.isRoom)
     Box(
         modifier = modifier
             .heightIn(min = height)
             .clip(shape)
-            .background(palette.cardSurface)
+            .background(if (fx.isRoom) palette.cardSurface.copy(alpha = ROOM_CARD_ALPHA) else palette.cardSurface)
             .border(1.dp, borderColor, shape)
+            .roomButtonTrim(fx.theme, fx.isRoom, borderColor.copy(alpha = borderColor.alpha * 0.6f))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
@@ -775,7 +894,12 @@ fun PillChip(
     fontSize: Int = 11
 ) {
     val shape = RoundedCornerShape(50)
-    val bg = if (selected) palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.20f else 0.14f) else Color.Transparent
+    val roomChip = LocalRoomEffects.current.isRoom
+    val bg = when {
+        selected -> palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.20f else 0.14f)
+        roomChip -> palette.cardSurface.copy(alpha = 0.55f)
+        else -> Color.Transparent
+    }
     val outline = if (selected) palette.accentGold else palette.hairline(0.38f)
     val textColor = if (selected) palette.accentGold else palette.primaryText.copy(alpha = 0.88f)
     val base = modifier

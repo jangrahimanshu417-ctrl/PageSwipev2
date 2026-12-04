@@ -10,7 +10,11 @@ import kotlin.random.Random
 // ---------------------------------------------------------------------------
 // Taste Engine v2: learns from every swipe (right AND left), every rating,
 // every DNF, and turns strong negative evidence into transparent, undoable
-// "turn-offs" (muted genres / authors / series / themes).
+// "turn-offs" (genres / authors / series / themes).
+// v2.8.1 smart soft mute: a muted ("show less often") genre, author or series is never
+// hard-blocked. Its books are ranked far lower, only its standout books qualify, at most
+// about one card in twelve comes from it, and books that resemble something the reader
+// loved break through almost unpenalised.
 // ---------------------------------------------------------------------------
 
 enum class TasteMuteKind { GENRE, AUTHOR, SERIES, THEME }
@@ -100,7 +104,9 @@ class TasteProfile(
     val recentHistory: List<BookVolume>,
     val likedRefs: List<BookVolume>,
     val lovedSeriesRoots: Set<String>,
-    val dislikedSeriesRoots: Set<String>
+    val dislikedSeriesRoots: Set<String>,
+    /** v2.8.1: books rated Loved (first) or Worth it, used for the soft-mute break-through. */
+    val lovedBooks: List<BookVolume> = emptyList()
 ) {
     /** e.g. "12 likes, 3 saves, 9 skips and 2 DNFs" (empty when there are no signals). */
     fun signalPhrase(): String = TasteEngine.countPhrase(likedCount, savedCount, skippedCount, dnfCount, tooSlowCount)
@@ -466,7 +472,7 @@ object TasteEngine {
         tokenCandidates.sortedByDescending { abs(it.second) }.take(MAX_VOCAB).forEach { tokenWeights[it.first] = it.second }
         val topTurnOffThemes = turnOffThemes.sortedBy { tokenWeights[it.key] ?: 0.0 }.take(6)
         for ((t, ev) in unmutedThemes) {
-            unmutedByUser.add(TasteMute(TasteMuteKind.THEME, t, "“$t”", ev, "Theme you unmuted"))
+            unmutedByUser.add(TasteMute(TasteMuteKind.THEME, t, "“$t”", ev, "Theme you set back to normal"))
         }
 
         // ---- contrastive trait centroids ----
@@ -495,7 +501,7 @@ object TasteEngine {
             val evidence = a.skips + 2 * a.hated
             val override = overrides.unmutedGenres[g.name]
             val label = "${g.emoji} ${g.label}"
-            if (override != null) unmutedByUser.add(TasteMute(TasteMuteKind.GENRE, g.name, label, override, "Genre you unmuted"))
+            if (override != null) unmutedByUser.add(TasteMute(TasteMuteKind.GENRE, g.name, label, override, "Genre you set back to normal"))
             if (auto && (override == null || evidence >= override + 3)) {
                 mutedGenres.add(g)
                 mutes.add(TasteMute(TasteMuteKind.GENRE, g.name, label, evidence, evidenceWhy(a)))
@@ -503,11 +509,12 @@ object TasteEngine {
         }
         val mutedAuthors = HashSet<String>()
         for ((k, a) in authorAcc) {
-            val auto = (a.hated >= 1 && a.loves == 0) || (a.skips >= 2 && a.likes == 0)
+            // v2.8.1: one "not this" on a single book never quiets a whole author; it takes two different books.
+            val auto = a.dislikes >= 2 && a.likes == 0
             val evidence = a.skips + 2 * a.hated
             val override = overrides.unmutedAuthors[k]
             val label = authorDisplay[k] ?: k
-            if (override != null) unmutedByUser.add(TasteMute(TasteMuteKind.AUTHOR, k, label, override, "Author you unmuted"))
+            if (override != null) unmutedByUser.add(TasteMute(TasteMuteKind.AUTHOR, k, label, override, "Author you set back to normal"))
             if (auto && (override == null || evidence >= override + 2)) {
                 mutedAuthors.add(k)
                 mutes.add(TasteMute(TasteMuteKind.AUTHOR, k, label, evidence, evidenceWhy(a)))
@@ -519,7 +526,7 @@ object TasteEngine {
             val evidence = a.skips + 2 * a.hated
             val override = overrides.unmutedSeries[k]
             val label = seriesDisplay[k] ?: displaySeries(k)
-            if (override != null) unmutedByUser.add(TasteMute(TasteMuteKind.SERIES, k, label, override, "Series you unmuted"))
+            if (override != null) unmutedByUser.add(TasteMute(TasteMuteKind.SERIES, k, label, override, "Series you set back to normal"))
             if (auto && (override == null || evidence >= override + 2)) {
                 mutedSeries.add(k)
                 mutes.add(TasteMute(TasteMuteKind.SERIES, k, label, evidence, evidenceWhy(a)))
@@ -527,14 +534,14 @@ object TasteEngine {
         }
         // Overrides for items with no evidence left in the list (e.g. after a restore) still get a readable label.
         for ((k, ev) in overrides.unmutedAuthors) {
-            if (!authorAcc.containsKey(k)) unmutedByUser.add(TasteMute(TasteMuteKind.AUTHOR, k, k, ev, "Author you unmuted"))
+            if (!authorAcc.containsKey(k)) unmutedByUser.add(TasteMute(TasteMuteKind.AUTHOR, k, k, ev, "Author you set back to normal"))
         }
         for ((k, ev) in overrides.unmutedSeries) {
-            if (!seriesAcc.containsKey(k)) unmutedByUser.add(TasteMute(TasteMuteKind.SERIES, k, displaySeries(k), ev, "Series you unmuted"))
+            if (!seriesAcc.containsKey(k)) unmutedByUser.add(TasteMute(TasteMuteKind.SERIES, k, displaySeries(k), ev, "Series you set back to normal"))
         }
         for ((k, ev) in overrides.unmutedGenres) {
             val g = BookThemeStyle.entries.firstOrNull { it.name == k } ?: continue
-            if (!genreAcc.containsKey(g)) unmutedByUser.add(TasteMute(TasteMuteKind.GENRE, k, "${g.emoji} ${g.label}", ev, "Genre you unmuted"))
+            if (!genreAcc.containsKey(g)) unmutedByUser.add(TasteMute(TasteMuteKind.GENRE, k, "${g.emoji} ${g.label}", ev, "Genre you set back to normal"))
         }
 
         // ---- human-readable leanings ----
@@ -557,6 +564,7 @@ object TasteEngine {
         val slowVerb = paceAcc[PacingFilter.SLOW_BURN]?.dislikeVerb() ?: "skipped"
 
         val likedRefs = likedRefsW.sortedByDescending { it.second }.map { it.first }
+        val lovedBooks = books.filter { it.vibe == ShelfVibe.LOVED } + books.filter { it.vibe == ShelfVibe.GOOD }
         val recentHistory = recent.sortedBy { it.second }.takeLast(6).map { it.first }
 
         return TasteProfile(
@@ -598,7 +606,8 @@ object TasteEngine {
             recentHistory = recentHistory,
             likedRefs = likedRefs,
             lovedSeriesRoots = lovedSeriesRoots,
-            dislikedSeriesRoots = dislikedSeriesRoots
+            dislikedSeriesRoots = dislikedSeriesRoots,
+            lovedBooks = lovedBooks
         )
     }
 
@@ -659,16 +668,185 @@ object TasteEngine {
         return null
     }
 
-    /** Hard avoid: muted genre (unless explicitly chosen), muted author / series, or a clone of a hated read. */
+    /**
+     * Hard avoid: only a near-copy of a hated read (unless the genre was chosen explicitly).
+     * v2.8.1: a book is never dropped just for its genre, author or series; see [softMute].
+     */
     fun isHardAvoided(book: BookVolume, profile: TasteProfile, genreExplicit: Boolean): Boolean {
         if (!profile.hasSignals) return false
-        if (!genreExplicit && book.style in profile.mutedGenres) return true
-        val aKey = authorKey(book.author)
-        if (aKey.isNotEmpty() && aKey in profile.mutedAuthors) return true
-        val sKey = seriesKey(book)
-        if (sKey.isNotEmpty() && sKey in profile.mutedSeries) return true
         if (!genreExplicit && nearDuplicateOf(book, profile) != null) return true
         return false
+    }
+
+    // ---- v2.8.1 smart soft mute -----------------------------------------------------------------
+
+    /** Ranking multiplier for a "show less often" source. */
+    const val SOFT_MUTE_FACTOR = 0.25
+    /** Multiplier when the book resembles something the reader loved: most of the penalty is lifted. */
+    const val BREAK_THROUGH_FACTOR = 0.9
+    /** At most one card in this many comes from a "show less often" source. */
+    const val SOFT_MUTE_EVERY = 12
+
+    /** How a "show less often" genre / author / series applies to one book. */
+    class SoftMute(
+        /** The book comes from at least one "show less often" genre, author or series. */
+        val muted: Boolean,
+        /** It resembles a book the reader loved ([lovedRef]). */
+        val breakThrough: Boolean,
+        /** It is one of the source's strongest books (well rated by many readers). */
+        val standout: Boolean,
+        /** Readable source, e.g. the author's name or the genre label. */
+        val source: String,
+        val lovedRef: BookVolume?,
+        val rating: Double?
+    ) {
+        /** Muted books only qualify as standouts or break-throughs. */
+        val allowed: Boolean get() = !muted || breakThrough || standout
+        /** Counted against the one-in-[TasteEngine.SOFT_MUTE_EVERY] cap (break-throughs are not). */
+        val capped: Boolean get() = muted && !breakThrough
+        val factor: Double get() = when {
+            !muted -> 1.0
+            breakThrough -> TasteEngine.BREAK_THROUGH_FACTOR
+            else -> TasteEngine.SOFT_MUTE_FACTOR
+        }
+    }
+
+    private val NOT_MUTED = SoftMute(false, false, false, "", null, null)
+
+    fun softMute(book: BookVolume, profile: TasteProfile, genreExplicit: Boolean = false): SoftMute {
+        if (!profile.hasSignals) return NOT_MUTED
+        val genreMuted = !genreExplicit && book.style in profile.mutedGenres
+        val aKey = authorKey(book.author)
+        val authorMuted = aKey.isNotEmpty() && aKey in profile.mutedAuthors
+        val sKey = seriesKey(book)
+        val seriesMuted = sKey.isNotEmpty() && sKey in profile.mutedSeries
+        if (!genreMuted && !authorMuted && !seriesMuted) return NOT_MUTED
+        val source = when {
+            authorMuted -> book.author.trim()
+            seriesMuted -> displaySeries(sKey)
+            else -> book.style.label
+        }
+        val loved = lovedLookalike(book, profile)
+        val rating = ratingOf(book)
+        return SoftMute(
+            muted = true,
+            breakThrough = loved != null,
+            standout = isStandout(rating, ratingCountOf(book)),
+            source = source,
+            lovedRef = loved,
+            rating = rating
+        )
+    }
+
+    /** Applies [SoftMute.factor] to a ranking score (negative scores are pushed further down, never up). */
+    fun softMuteScore(raw: Double, m: SoftMute): Double {
+        val f = m.factor
+        if (f >= 1.0) return raw
+        return if (raw > 0.0) raw * f else raw - 50.0 * (1.0 - f)
+    }
+
+    /** The loved (or "worth it") book this one closely resembles, if any. */
+    fun lovedLookalike(book: BookVolume, profile: TasteProfile): BookVolume? {
+        if (profile.lovedBooks.isEmpty()) return null
+        val aKey = authorKey(book.author)
+        val sKey = seriesKey(book)
+        val bookTokens = tokensFor(book)
+        val bookKnownTraits = !hasDefaultTraits(book)
+        for (ref in profile.lovedBooks) {
+            if (ref.id == book.id) continue
+            if (aKey.isNotEmpty() && authorKey(ref.author) == aKey) return ref
+            if (sKey.isNotEmpty() && seriesKey(ref) == sKey) return ref
+            val refTokens = tokensFor(ref)
+            if (bookTokens.isNotEmpty() && refTokens.isNotEmpty()) {
+                var shared = 0
+                var sharedLiked = 0
+                for (t in bookTokens) {
+                    if (t in refTokens) {
+                        shared += 1
+                        if ((profile.tokenWeights[t] ?: 0.0) > 0.0) sharedLiked += 1
+                    }
+                }
+                if (jaccard(bookTokens, refTokens) >= 0.1 || (shared >= 3 && sharedLiked >= 2)) return ref
+            }
+            if (bookKnownTraits && !hasDefaultTraits(ref) && ref.style == book.style &&
+                ref.pacingCategory() == book.pacingCategory()
+            ) {
+                val dist = abs(book.opennessTrait - ref.opennessTrait) + abs(book.cognitionTrait - ref.cognitionTrait) +
+                    abs(book.transportationTrait - ref.transportationTrait) + abs(book.socialEmpathyTrait - ref.socialEmpathyTrait) +
+                    abs(book.momentumTrait - ref.momentumTrait)
+                if (dist <= 12) return ref
+            }
+        }
+        return null
+    }
+
+    private val STAR_RATING = Regex("""(\d(?:[.,]\d+)?)\s*★""")
+    private val RATED_OUT_OF_FIVE = Regex("""Rated (\d(?:[.,]\d+)?)/5""")
+    private val RATING_COUNT = Regex("""\((\d+) ratings\)""")
+
+    /** Average reader rating out of 5 from the book's rating summary or review notes; null when unknown. */
+    fun ratingOf(book: BookVolume): Double? {
+        val fromSummary = STAR_RATING.find(book.ratingSummary)?.groupValues?.getOrNull(1)
+        val raw = fromSummary ?: book.reviewHighlights.firstNotNullOfOrNull { RATED_OUT_OF_FIVE.find(it)?.groupValues?.getOrNull(1) }
+        val v = raw?.replace(',', '.')?.toDoubleOrNull() ?: return null
+        return if (v > 0.0 && v <= 5.0) v else null
+    }
+
+    /** Number of reader ratings behind [ratingOf]; 0 when unknown (e.g. the built-in catalogue). */
+    fun ratingCountOf(book: BookVolume): Int =
+        RATING_COUNT.find(book.ratingSummary)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+
+    /** "Strongest, best-reviewed": a high average backed by enough readers (stricter when the count is unknown). */
+    fun isStandout(rating: Double?, count: Int): Boolean {
+        if (rating == null) return false
+        return when {
+            count >= 1000 -> rating >= 4.0
+            count >= 100 -> rating >= 4.2
+            count > 0 -> rating >= 4.4
+            else -> rating >= 4.5
+        }
+    }
+
+    /**
+     * Keeps the order of [ordered] but moves [isCapped] items so that at most one in [every] positions holds one
+     * (the 12th, 24th, ... card); any left over once the other items run out follow at the end.
+     */
+    fun <T> spreadCapped(ordered: List<T>, every: Int = SOFT_MUTE_EVERY, isCapped: (T) -> Boolean): List<T> {
+        if (every <= 1) return ordered
+        val normal = ArrayList<T>()
+        val capped = ArrayList<T>()
+        for (x in ordered) if (isCapped(x)) capped.add(x) else normal.add(x)
+        if (capped.isEmpty()) return ordered
+        val out = ArrayList<T>(ordered.size)
+        var ci = 0
+        var ni = 0
+        while (ni < normal.size) {
+            if (ci < capped.size && (out.size + 1) % every == 0) {
+                out.add(capped[ci])
+                ci += 1
+            } else {
+                out.add(normal[ni])
+                ni += 1
+            }
+        }
+        while (ci < capped.size) {
+            out.add(capped[ci])
+            ci += 1
+        }
+        return out
+    }
+
+    /** Card reason for a muted-source book, or null when it isn't one. */
+    fun softMuteReason(book: BookVolume, m: SoftMute, percent: Int): String? {
+        if (!m.muted) return null
+        val ref = m.lovedRef
+        if (ref != null) {
+            return "$percent% Match — Close to ${ref.title}, which you loved, so it breaks through " +
+                "even though you see less of ${m.source}."
+        }
+        val r = m.rating
+        val ratingText = if (r != null) " (rated ${String.format(java.util.Locale.US, "%.1f", r)}★ by readers)" else ""
+        return "$percent% Match — A standout from ${m.source}$ratingText. You see ${m.source} less often, so only the strongest books get through."
     }
 
     // ---- scoring --------------------------------------------------------------------------------
@@ -793,7 +971,7 @@ object TasteEngine {
     ): String {
         val prefix = "$percent% Match — "
         if (genreExplicit && book.style in profile.mutedGenres) {
-            return prefix + "Shown because you picked ${book.style.label} yourself (it's normally muted); ranked by the rest of your taste."
+            return prefix + "Shown because you picked ${book.style.label} yourself (you normally see it less often); ranked by the rest of your taste."
         }
         val dup = s.nearDuplicate
         if (dup != null) {
@@ -864,19 +1042,26 @@ object TasteEngine {
 
     // ---- web discovery ------------------------------------------------------------------------
 
-    /** Chooses the next discovery genre by learned affinity, skipping muted genres and keeping some exploration. */
+    /**
+     * Chooses the next discovery genre by learned affinity, keeping some exploration. v2.8.1: "show less often"
+     * genres stay in the draw with a small weight (never in the exploration turn), so they are searched rarely.
+     */
     fun pickDiscoveryStyle(profile: TasteProfile, selectedStyles: Set<BookThemeStyle>, cycle: Int): BookThemeStyle {
         val pool: List<BookThemeStyle> = selectedStyles.toList().ifEmpty { BookThemeStyle.entries.toList() }
         if (!profile.hasSignals) return pool[cycle.coerceAtLeast(0) % pool.size]
         val explicit = explicitGenres(selectedStyles)
-        val allowed = pool.filter { it !in profile.mutedGenres || it in explicit }.ifEmpty { pool }
+        val allowed = pool
         if (allowed.size == 1) return allowed[0]
         if (cycle % 4 == 3) {
-            val minEvidence = allowed.minOf { profile.genreEvidence[it] ?: 0 }
-            val least = allowed.filter { (profile.genreEvidence[it] ?: 0) == minEvidence }
+            val explore = allowed.filter { it !in profile.mutedGenres || it in explicit }.ifEmpty { allowed }
+            val minEvidence = explore.minOf { profile.genreEvidence[it] ?: 0 }
+            val least = explore.filter { (profile.genreEvidence[it] ?: 0) == minEvidence }
             return least[(cycle / 4).coerceAtLeast(0) % least.size]
         }
-        val weights = allowed.map { exp(1.6 * (profile.genreAffinity[it] ?: 0.0)) }
+        val weights = allowed.map {
+            val w = exp(1.6 * (profile.genreAffinity[it] ?: 0.0))
+            if (it in profile.mutedGenres && it !in explicit) w * 0.12 else w
+        }
         val total = weights.sum()
         var roll = Random(cycle * 7919 + 17).nextDouble() * total
         for (i in allowed.indices) {
@@ -898,13 +1083,17 @@ object TasteEngine {
         }
     }
 
-    /** Drops freshly fetched books by muted authors or from muted series. */
+    /**
+     * Freshly fetched books from "show less often" authors or series are kept only when they are standouts or
+     * resemble a loved book (v2.8.1: never dropped for the author or series alone).
+     */
     fun dropAvoided(fetched: List<BookVolume>, profile: TasteProfile): List<BookVolume> {
         if (profile.mutedAuthors.isEmpty() && profile.mutedSeries.isEmpty()) return fetched
         return fetched.filter { b ->
             val aKey = authorKey(b.author)
             val sKey = seriesKey(b)
-            !(aKey.isNotEmpty() && aKey in profile.mutedAuthors) && !(sKey.isNotEmpty() && sKey in profile.mutedSeries)
+            val quiet = (aKey.isNotEmpty() && aKey in profile.mutedAuthors) || (sKey.isNotEmpty() && sKey in profile.mutedSeries)
+            !quiet || softMute(b, profile, genreExplicit = true).allowed
         }
     }
 }

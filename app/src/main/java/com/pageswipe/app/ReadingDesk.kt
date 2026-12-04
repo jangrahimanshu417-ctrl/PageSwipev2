@@ -309,6 +309,10 @@ private fun deskLookFor(theme: AppVisualTheme): DeskLook = when (theme) {
         top = Color(0xFF22201C), bottom = Color(0xFF0A0A09), grain = Color(0xFF000000),
         glow = Color(0xFFF0D58C), lamp = true, leafShadow = false, stars = false
     )
+    AppVisualTheme.CASTLE_LIBRARY -> DeskLook(
+        top = Color(0xFF4A3024), bottom = Color(0xFF241610), grain = Color(0xFF140A06),
+        glow = Color(0xFFFFCF7A), lamp = true, leafShadow = false, stars = false
+    )
 }
 
 private fun DrawScope.drawDeskSurface(look: DeskLook, seed: Int) {

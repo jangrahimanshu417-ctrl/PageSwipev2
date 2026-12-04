@@ -49,7 +49,15 @@ data class ReaderExtras(
     /** v2.7: Focus Session has asked once for Do Not Disturb access. */
     val dndAccessAsked: Boolean = false,
     /** v2.7: Focus Session minutes with no book on the desk, by LocalDate.toEpochDay(). */
-    val focusLog: Map<Long, Int> = emptyMap()
+    val focusLog: Map<Long, Int> = emptyMap(),
+    /** v2.8.1: reading days, pages read, rooms used and pending reveals for bookplates (see [PlateLedger]). */
+    val plateLedger: PlateLedger = PlateLedger(),
+    /** v2.8.1: the daily Morning Edition notification (the evening nudge is [reminderEnabled]). */
+    val morningNotify: Boolean = false,
+    val morningNotifyHour: Int = 8,
+    val morningNotifyMinute: Int = 0,
+    /** v2.8.1: the one-time "both notifications on for readers who already allow notifications" step ran. */
+    val notifyDefaultsApplied: Boolean = false
 ) {
     fun withPlates(ids: Collection<String>, at: Long): ReaderExtras {
         val fresh = ids.filter { it !in bookplates }
@@ -79,7 +87,9 @@ data class ReaderExtras(
             corridorHintSeen = corridorHintSeen || current.corridorHintSeen,
             lockScreenNoticeShown = lockScreenNoticeShown || current.lockScreenNoticeShown,
             dndAccessAsked = dndAccessAsked || current.dndAccessAsked,
-            focusLog = mergedFocusLog(focusLog, current.focusLog)
+            notifyDefaultsApplied = notifyDefaultsApplied || current.notifyDefaultsApplied,
+            focusLog = mergedFocusLog(focusLog, current.focusLog),
+            plateLedger = plateLedger.mergedWith(current.plateLedger)
         )
     }
 
@@ -147,11 +157,16 @@ object ReaderExtrasJson {
         if (e.lockScreenLine) o.put("lockScreenLine", true)
         if (e.lockScreenNoticeShown) o.put("lockScreenNoticeShown", true)
         if (e.dndAccessAsked) o.put("dndAccessAsked", true)
+        if (e.morningNotify) o.put("morningNotify", true)
+        if (e.morningNotifyHour != defaults.morningNotifyHour) o.put("morningNotifyHour", e.morningNotifyHour)
+        if (e.morningNotifyMinute != defaults.morningNotifyMinute) o.put("morningNotifyMinute", e.morningNotifyMinute)
+        if (e.notifyDefaultsApplied) o.put("notifyDefaultsApplied", true)
         if (e.focusLog.isNotEmpty()) {
             val focus = JSONObject()
             e.focusLog.forEach { (day, min) -> focus.put(day.toString(), min) }
             o.put("focusLog", focus)
         }
+        PlateLedgerJson.toJson(e.plateLedger)?.let { o.put("plateLedger", it) }
         return o
     }
 
@@ -209,7 +224,12 @@ object ReaderExtrasJson {
                 lockScreenLine = o.optBoolean("lockScreenLine", false),
                 lockScreenNoticeShown = o.optBoolean("lockScreenNoticeShown", false),
                 dndAccessAsked = o.optBoolean("dndAccessAsked", false),
-                focusLog = focus
+                focusLog = focus,
+                plateLedger = PlateLedgerJson.fromJson(o.optJSONObject("plateLedger")),
+                morningNotify = o.optBoolean("morningNotify", false),
+                morningNotifyHour = o.optInt("morningNotifyHour", 8).coerceIn(0, 23),
+                morningNotifyMinute = o.optInt("morningNotifyMinute", 0).coerceIn(0, 59),
+                notifyDefaultsApplied = o.optBoolean("notifyDefaultsApplied", false)
             )
         }.getOrDefault(ReaderExtras())
     }

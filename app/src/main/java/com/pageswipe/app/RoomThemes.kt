@@ -5,6 +5,7 @@ import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -75,6 +77,99 @@ object RoomClock {
     fun isNightAt(time: LocalTime): Boolean = time.hour >= 19 || time.hour < 6
 
     fun isNightNow(): Boolean = isNightAt(LocalTime.now())
+
+    /** Length of the dusk / dawn crossfade, centred on 19:00 and 06:00. */
+    const val TWILIGHT_MINUTES = 45f
+
+    /**
+     * How far into the night the room is at [time], 0 (day) .. 1 (night): a smooth 45-minute dusk around
+     * 19:00 and the same dawn around 06:00, so AUTO lighting fades instead of switching at the stroke of the hour.
+     */
+    fun nightAmountAt(time: LocalTime): Float {
+        val m = time.hour * 60f + time.minute + time.second / 60f
+        val half = TWILIGHT_MINUTES / 2f
+        val duskStart = 19f * 60f - half
+        val dawnStart = 6f * 60f - half
+        return when {
+            m >= duskStart && m <= duskStart + TWILIGHT_MINUTES -> smooth01((m - duskStart) / TWILIGHT_MINUTES)
+            m >= dawnStart && m <= dawnStart + TWILIGHT_MINUTES -> 1f - smooth01((m - dawnStart) / TWILIGHT_MINUTES)
+            m > duskStart + TWILIGHT_MINUTES || m < dawnStart -> 1f
+            else -> 0f
+        }
+    }
+
+    fun nightAmountNow(): Float = nightAmountAt(LocalTime.now())
+
+    private fun smooth01(x: Float): Float {
+        val c = x.coerceIn(0f, 1f)
+        return c * c * (3f - 2f * c)
+    }
+}
+
+/**
+ * v2.8.1 day / night blend of a painted room.
+ *  - [backdrop]: 0 = day painting, 1 = night painting; drawn as a crossfade of both paintings.
+ *  - [palette]: the palette blend. Rooms whose day and night palettes are both dark follow the backdrop;
+ *    rooms that go from a light day page to a dark night page cross over in one short fade, so text never
+ *    sits for minutes at half contrast.
+ * Manual switches fade over 1.2 s (300 ms with calm motion); AUTO follows the 45-minute dusk and dawn.
+ */
+@Stable
+class RoomLightMix(val backdrop: State<Float>, val palette: State<Float>)
+
+@Composable
+fun rememberRoomLightMix(theme: AppVisualTheme, lighting: RoomLighting, calmMotion: Boolean): RoomLightMix {
+    val isRoom = theme.isRoomTheme
+    var clockAmount by remember { mutableFloatStateOf(RoomClock.nightAmountNow()) }
+    LaunchedEffect(lighting) {
+        if (lighting != RoomLighting.AUTO) return@LaunchedEffect
+        while (true) {
+            clockAmount = RoomClock.nightAmountNow()
+            delay(20_000L)
+        }
+    }
+    val target = if (!isRoom) {
+        0f
+    } else {
+        when (lighting) {
+            RoomLighting.AUTO -> clockAmount
+            RoomLighting.DAY -> 0f
+            RoomLighting.NIGHT -> 1f
+        }
+    }
+    val mix = remember { Animatable(target) }
+    val lastLighting = remember { mutableStateOf(lighting) }
+    val lastRoom = remember { mutableStateOf(isRoom) }
+    LaunchedEffect(target, isRoom) {
+        val manual = lighting != lastLighting.value
+        val roomChanged = isRoom != lastRoom.value
+        lastLighting.value = lighting
+        lastRoom.value = isRoom
+        if (roomChanged || !isRoom) {
+            mix.snapTo(target)
+        } else if (manual) {
+            mix.animateTo(target, tween(if (calmMotion) 300 else 1200, easing = FastOutSlowInEasing))
+        } else {
+            mix.animateTo(target, tween(if (calmMotion) 300 else 4000, easing = LinearEasing))
+        }
+    }
+    val split = remember(theme) { paletteForTheme(theme, false).isDarkTheme != paletteForTheme(theme, true).isDarkTheme }
+    val targetSide = if (target >= 0.5f) 1f else 0f
+    val side = remember { Animatable(targetSide) }
+    val lastTheme = remember { mutableStateOf(theme) }
+    LaunchedEffect(targetSide, theme) {
+        if (theme != lastTheme.value) {
+            // A new room opens already in the right light.
+            lastTheme.value = theme
+            side.snapTo(targetSide)
+            return@LaunchedEffect
+        }
+        if (side.value == targetSide) return@LaunchedEffect
+        side.animateTo(targetSide, tween(if (calmMotion) 300 else 1200, easing = FastOutSlowInEasing))
+    }
+    val mixState = mix.asState()
+    val sideState = side.asState()
+    return remember(split, mixState, sideState) { RoomLightMix(mixState, if (split) sideState else mixState) }
 }
 
 /** The painted backdrop of a room, or null for themes without one. */
@@ -87,6 +182,7 @@ fun roomBackdropRes(theme: AppVisualTheme, night: Boolean): Int? = when (theme) 
     AppVisualTheme.PARIS_BOOKSHOP -> if (night) R.drawable.room_paris_bookshop_night else R.drawable.room_paris_bookshop_day
     AppVisualTheme.SCRIPTORIUM -> if (night) R.drawable.room_scriptorium_night else R.drawable.room_scriptorium_day
     AppVisualTheme.ART_DECO_SALON -> if (night) R.drawable.room_art_deco_salon_night else R.drawable.room_art_deco_salon_day
+    AppVisualTheme.CASTLE_LIBRARY -> if (night) R.drawable.room_castle_library_night else R.drawable.room_castle_library_day
     AppVisualTheme.CLEAN_MODERN,
     AppVisualTheme.MIDNIGHT,
     AppVisualTheme.AMOLED_STARS -> null

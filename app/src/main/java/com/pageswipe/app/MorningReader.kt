@@ -54,9 +54,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /** A text ready for the shared Morning reader. */
@@ -456,41 +454,4 @@ internal fun MorningCardShell(
     }
 }
 
-/** "Scroll Swap": a ~3-minute passage — a Pharmacy passage not shown recently, else the opening of today's story. */
-@Composable
-fun QuickReadDialog(palette: ThemePalette, onReadingLogged: (Int, Long) -> Unit, onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    var text by remember { mutableStateOf<MorningText?>(null) }
-    var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        val loaded = withContext(Dispatchers.IO) {
-            try {
-                PharmacyLibrary.quickPassage(context) ?: StoryLibrary.quickOpening(context, 750)
-            } catch (_: Exception) {
-                null
-            }
-        }
-        if (loaded == null) {
-            failed = true
-        } else {
-            text = loaded
-        }
-    }
-    LaunchedEffect(failed) {
-        if (failed) onDismiss()
-    }
-    val current = text
-    if (current != null) {
-        MorningReader(
-            palette = palette,
-            text = current,
-            onClose = onDismiss,
-            onReadingLogged = onReadingLogged,
-            footer = { finish ->
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    MorningButton(palette, "Back to your day", filled = true) { finish() }
-                }
-            }
-        )
-    }
-}
+// v2.8.1: QuickReadDialog ("Scroll Swap") now lives in BookPharmacy.kt and opens a Book Pharmacy story.

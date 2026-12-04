@@ -90,8 +90,9 @@ import kotlin.math.sin
 // it swings open on its hinge and you glide through into the room.
 // ---------------------------------------------------------------------------
 
-/** Rooms first, then the simpler themes. */
+/** The new Castle Library first, then the rooms, then the simpler themes. AMOLED Night Sky is retired (v2.8.1). */
 val CORRIDOR_ORDER: List<AppVisualTheme> = listOf(
+    AppVisualTheme.CASTLE_LIBRARY,
     AppVisualTheme.VINTAGE_STUDY,
     AppVisualTheme.GRAND_LIBRARY,
     AppVisualTheme.ENCHANTED_ARCHIVE,
@@ -101,9 +102,11 @@ val CORRIDOR_ORDER: List<AppVisualTheme> = listOf(
     AppVisualTheme.ART_DECO_SALON,
     AppVisualTheme.BOTANICAL,
     AppVisualTheme.CLEAN_MODERN,
-    AppVisualTheme.MIDNIGHT,
-    AppVisualTheme.AMOLED_STARS
+    AppVisualTheme.MIDNIGHT
 )
+
+/** Rooms that get a "NEW" tag on their door. */
+private val NEW_ROOMS: Set<AppVisualTheme> = setOf(AppVisualTheme.CASTLE_LIBRARY)
 
 private enum class ArchKind { ROUND, POINTED, STEPPED, SQUARE }
 
@@ -119,7 +122,8 @@ private class DoorStyle(
     val pinstripe: Boolean = false,
     val ivy: Boolean = false,
     val stars: Boolean = false,
-    val candles: Boolean = true
+    val candles: Boolean = true,
+    val castle: Boolean = false
 )
 
 private fun doorStyleFor(theme: AppVisualTheme): DoorStyle = when (theme) {
@@ -134,6 +138,7 @@ private fun doorStyleFor(theme: AppVisualTheme): DoorStyle = when (theme) {
     AppVisualTheme.CLEAN_MODERN -> DoorStyle(Color(0xFFF2EFE8), Color(0xFFD6D0C4), Color(0xFF8A8478), Color(0xFFE2DFD8), ArchKind.SQUARE, candles = false)
     AppVisualTheme.MIDNIGHT -> DoorStyle(Color(0xFF1E3258), Color(0xFF0E1829), Color(0xFFE2B869), Color(0xFF0A111F), ArchKind.ROUND, stars = true, candles = false)
     AppVisualTheme.AMOLED_STARS -> DoorStyle(Color(0xFF111316), Color(0xFF000000), Color(0xFFAFCBFF), Color(0xFF050505), ArchKind.SQUARE, stars = true, candles = false)
+    AppVisualTheme.CASTLE_LIBRARY -> DoorStyle(Color(0xFF4A2E1E), Color(0xFF22140C), Color(0xFF8C8680), Color(0xFF3A3436), ArchKind.POINTED, studs = true, castle = true)
 }
 
 private fun archPath(w: Float, h: Float, kind: ArchKind): Path {
@@ -238,7 +243,7 @@ fun CorridorDialog(
     onChoose: (AppVisualTheme) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val startPage = CORRIDOR_ORDER.indexOf(current).coerceAtLeast(0)
+    val startPage = CORRIDOR_ORDER.indexOf(current.retiredMapped()).coerceAtLeast(0)
     val pagerState = rememberPagerState(initialPage = startPage, pageCount = { CORRIDOR_ORDER.size })
     val scope = rememberCoroutineScope()
     val view = LocalView.current
@@ -357,6 +362,20 @@ fun CorridorDialog(
                     ) {
                         val here = theme == current
                         Box(modifier = Modifier.height(30.dp), contentAlignment = Alignment.Center) {
+                            if (!here && theme in NEW_ROOMS) {
+                                Text(
+                                    "NEW ROOM",
+                                    fontSize = 10.sp,
+                                    letterSpacing = 2.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFF3E4C0),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Brush.horizontalGradient(listOf(Color(0xFF6E1E28), Color(0xFF8E2A34), Color(0xFF6E1E28))))
+                                        .border(1.dp, Color(0xFFE2BE6A).copy(alpha = 0.7f), RoundedCornerShape(50))
+                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
                             if (here) {
                                 Text(
                                     "YOU ARE HERE",
@@ -478,6 +497,12 @@ private fun CorridorDoor(
         val h = maxHeight
         // Stone / plaster surround and trim.
         Canvas(modifier = Modifier.fillMaxSize()) { drawSurround(style) }
+        if (style.castle) {
+            // Candlelight flickering on the stone around the castle door, and spilling under it.
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCastleCandlelight(if (calm) 0f else timeProvider(), calm, swing)
+            }
+        }
         Box(
             modifier = Modifier
                 .offset(x = w * 0.09f, y = h * 0.05f)
@@ -555,8 +580,51 @@ private fun DrawScope.drawSurround(style: DoorStyle) {
             drawOval(leaf.copy(alpha = 0.85f), topLeft = Offset(x - 5f * density, y), size = Size(10f * density, 6f * density))
         }
     }
+    if (style.castle) {
+        // Dressed stone blocks around the arch.
+        val mortar = Color.Black.copy(alpha = 0.28f)
+        val rows = 12
+        for (r in 0 until rows) {
+            val y = h * (0.30f + 0.7f * r / rows)
+            drawLine(mortar, Offset(0f, y), Offset(w * 0.09f, y), strokeWidth = 0.8f * density)
+            drawLine(mortar, Offset(w * 0.91f, y), Offset(w, y), strokeWidth = 0.8f * density)
+            val jx = if (r % 2 == 0) w * 0.045f else w * 0.955f
+            drawLine(mortar, Offset(jx, y), Offset(jx, y + h * 0.7f / rows), strokeWidth = 0.8f * density)
+        }
+    }
     // Threshold.
     drawRect(lerp(style.surround, Color.Black, 0.45f), topLeft = Offset(0f, h - 4f * density), size = Size(w, 4f * density))
+}
+
+/** Two wall candles beside the castle door, their light breathing on the stone, and a glow under the door. */
+private fun DrawScope.drawCastleCandlelight(t: Float, calm: Boolean, swing: Float) {
+    val w = size.width
+    val h = size.height
+    for (side in 0 until 2) {
+        val x = if (side == 0) w * 0.035f else w * 0.965f
+        val y = h * 0.42f
+        val f = if (calm) 0.88f else 0.80f + 0.10f * sin(t * 8.3f + side * 2f) + 0.06f * sin(t * 13.7f + side)
+        drawCircle(
+            Brush.radialGradient(
+                listOf(Color(0xFFFFC46B).copy(alpha = 0.42f * f), Color(0xFFFF9F43).copy(alpha = 0.12f * f), Color.Transparent),
+                center = Offset(x, y),
+                radius = w * 0.30f
+            ),
+            radius = w * 0.30f,
+            center = Offset(x, y)
+        )
+        // Iron sconce and candle.
+        drawRect(Color(0xFF2A2624), topLeft = Offset(x - 3f * density, y + 6f * density), size = Size(6f * density, 2.2f * density))
+        drawRect(Color(0xFFF1E4C6), topLeft = Offset(x - 1.6f * density, y - 2f * density), size = Size(3.2f * density, 8f * density))
+        drawCircle(Color(0xFFFFE6A8).copy(alpha = 0.95f), radius = 1.7f * density * f, center = Offset(x, y - 4f * density))
+    }
+    // Warm light under the door, brighter as it opens.
+    val glow = (0.35f + 0.65f * swing) * (if (calm) 0.9f else 0.85f + 0.15f * sin(t * 3.1f))
+    drawRect(
+        Brush.verticalGradient(listOf(Color.Transparent, Color(0xFFFFC46B).copy(alpha = 0.35f * glow)), startY = h * 0.90f, endY = h),
+        topLeft = Offset(w * 0.09f, h * 0.90f),
+        size = Size(w * 0.82f, h * 0.10f)
+    )
 }
 
 private fun DrawScope.drawLeaf(style: DoorStyle) {
@@ -591,7 +659,20 @@ private fun DrawScope.drawLeaf(style: DoorStyle) {
             drawRect(style.trim.copy(alpha = 0.8f), topLeft = Offset(px + 4f * density, y + 4f * density), size = Size(pw - 8f * density, ph - 8f * density), style = Stroke(width = 0.8f * density))
         }
     }
-    if (style.studs) {
+    if (style.castle) {
+        // Black iron strap hinges with curled ends.
+        val iron = Color(0xFF1E1B1A)
+        for (k in 0 until 3) {
+            val y = h * (0.24f + k * 0.27f)
+            drawRect(iron, topLeft = Offset(0f, y - 2.2f * density), size = Size(w * 0.78f, 4.4f * density))
+            drawCircle(iron, radius = 4f * density, center = Offset(w * 0.78f, y))
+            drawCircle(style.wood, radius = 1.8f * density, center = Offset(w * 0.78f, y))
+            for (c in 0 until 5) {
+                drawCircle(Color(0xFF6E6A66), radius = 1.3f * density, center = Offset(w * (0.08f + c * 0.15f), y))
+            }
+        }
+    }
+    if (style.studs && !style.castle) {
         for (r in 0 until 4) {
             for (c in 0 until 3) {
                 drawCircle(style.trim.copy(alpha = 0.9f), radius = 2f * density, center = Offset(w * (0.25f + c * 0.25f), h * (0.54f + r * 0.11f)))
@@ -620,7 +701,18 @@ private fun DrawScope.drawGlazingBars(style: DoorStyle) {
 private fun DrawScope.drawGlassPreview(style: DoorStyle, theme: AppVisualTheme, t: Float, calm: Boolean) {
     val w = size.width
     val h = size.height
-    if (style.candles) {
+    if (style.castle) {
+        // Floating candles drifting up and down behind the glass.
+        for (i in 0 until 6) {
+            val bob = if (calm) 0f else sin(t * (0.8f + 0.15f * i) + i * 1.9f) * 3f * density
+            val x = w * (0.15f + 0.14f * i)
+            val y = h * (0.25f + 0.22f * ((i * 3) % 4) / 3f) + bob
+            val f = if (calm) 0.85f else 0.78f + 0.14f * sin(t * 8.1f + i * 2.3f)
+            drawCircle(Color(0xFFFFC56E).copy(alpha = 0.32f * f), radius = 7f * density * f, center = Offset(x, y - 2f * density))
+            drawRect(Color(0xFFF1E4C6).copy(alpha = 0.9f), topLeft = Offset(x - 1.2f * density, y), size = Size(2.4f * density, 6.5f * density))
+            drawCircle(Color(0xFFFFF1C8).copy(alpha = 0.95f * f), radius = 1.3f * density, center = Offset(x, y - 1.6f * density))
+        }
+    } else if (style.candles) {
         for (i in 0 until 3) {
             val f = if (calm) 0.85f else 0.75f + 0.15f * sin(t * 8.7f + i * 2.1f) + 0.1f * sin(t * 14.3f + i)
             val x = w * (0.25f + i * 0.25f)

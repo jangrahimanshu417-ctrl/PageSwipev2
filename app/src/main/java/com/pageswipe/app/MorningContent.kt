@@ -15,7 +15,7 @@ object MorningContent {
     internal const val PREFS = "pageswipe_morning"
     private const val EXPORT_VERSION = 1
 
-    /** One short line for the single daily notification. Never throws; may return null. */
+    /** One short line for the Morning Edition entry card and calendar slot. Never throws; may return null. */
     fun todayHeadline(context: Context): String? {
         return try {
             serialHeadline(context) ?: storyHeadline(context)
@@ -35,6 +35,40 @@ object MorningContent {
         if (total > 0 && progress.part >= total) return null
         if (progress.done) return null
         return "Part ${progress.part + 1} of ${book.title} is waiting."
+    }
+
+    /** v2.8.1: today's serial instalment as (book title, 1-based part), or null. Never throws. */
+    fun serialToday(context: Context): Pair<String, Int>? = try {
+        val prefs = morningPrefs(context)
+        val bookId = prefs.getInt(SerialKeys.BOOK, 0)
+        val book = if (bookId > 0) SerialShelf.byId(bookId) else null
+        if (book == null || !SerialStore.isDownloaded(context, bookId)) {
+            null
+        } else {
+            val total = SerialStore.cachedPartCount(context, bookId)
+            val progress = SerialProgress.load(prefs, bookId).effective(morningToday())
+            if ((total > 0 && progress.part >= total) || progress.done) null else book.title to (progress.part + 1)
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** v2.8.1: today's short story as (title, author), or null. Reads a small asset: call off the main thread. */
+    fun storyToday(context: Context): Pair<String, String>? = try {
+        val stories = StoryLibrary.loadIndex(context)
+        val story = if (stories.isEmpty()) null else StoryLibrary.peekToday(context, stories)
+        if (story == null) null else story.title to story.author
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** v2.8.1: the reader already finished today's short story. Never throws. */
+    fun storyReadToday(context: Context): Boolean = try {
+        val stories = StoryLibrary.loadIndex(context)
+        val story = if (stories.isEmpty()) null else StoryLibrary.peekToday(context, stories)
+        story != null && StoryLibrary.isRead(context, story)
+    } catch (_: Throwable) {
+        false
     }
 
     private fun storyHeadline(context: Context): String? {

@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -43,6 +44,10 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -62,7 +67,28 @@ import kotlin.math.sin
 // ---------------------------------------------------------------------------
 // Opening the book: the hardback cover swings open around its spine and the
 // cream first page shows the spoiler-free premise. Tap again or Back to close.
+// v2.8.1: given the tapped cover's on-screen bounds ([origin]), the closed book
+// first lifts out of that exact spot, opens, and flies back there on close.
 // ---------------------------------------------------------------------------
+
+/** Returns a function that turns a cover's layout coordinates into its on-screen bounds (for [BookOpeningDialog]). */
+@Composable
+fun rememberScreenRectOf(): (LayoutCoordinates?) -> Rect? {
+    val view = LocalView.current
+    return remember(view) {
+        val toScreen: (LayoutCoordinates?) -> Rect? = { coords ->
+            if (coords == null || !coords.isAttached) {
+                null
+            } else {
+                val loc = IntArray(2)
+                view.getLocationOnScreen(loc)
+                val b = coords.boundsInWindow()
+                if (b.width <= 1f || b.height <= 1f) null else b.translate(Offset(loc[0].toFloat(), loc[1].toFloat()))
+            }
+        }
+        toScreen
+    }
+}
 
 private val OpeningPaper = Color(0xFFF6EEDB)
 private val OpeningPaperShade = Color(0xFFE7DABD)
@@ -70,14 +96,25 @@ private val OpeningInk = Color(0xFF2B2118)
 private val OpeningInkSoft = Color(0xFF6B5843)
 
 @Composable
-fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> Unit) {
+fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> Unit, origin: Rect? = null) {
     val scope = rememberCoroutineScope()
     val progress = remember(book.id) { Animatable(0f) }
+    // 0 = the closed book sits exactly over the tapped cover ([origin]); 1 = centred, ready to open.
+    val fly = remember(book.id) { Animatable(if (origin != null) 0f else 1f) }
     var closing by remember(book.id) { mutableStateOf(false) }
     val premise = remember(book.id, book.synopsis) { storySections(book.synopsis).premise }
+    val dialogView = LocalView.current
+    var spreadBounds by remember(book.id) { mutableStateOf<Rect?>(null) }
+    val dialogLoc = remember(book.id) { IntArray(2) }
 
     LaunchedEffect(book.id) {
-        delay(140L)
+        if (origin != null) {
+            delay(30L)
+            fly.animateTo(1f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
+            delay(60L)
+        } else {
+            delay(140L)
+        }
         progress.animateTo(1f, tween(durationMillis = 1150, easing = FastOutSlowInEasing))
     }
 
@@ -86,6 +123,7 @@ fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> 
         closing = true
         scope.launch {
             progress.animateTo(0f, tween(durationMillis = 720, easing = FastOutSlowInEasing))
+            if (origin != null) fly.animateTo(0f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
             onDismiss()
         }
     }
@@ -113,6 +151,33 @@ fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> 
                     modifier = Modifier
                         .width(pageW * 2)
                         .height(pageH)
+                        .onGloballyPositioned { coords ->
+                            dialogView.getLocationOnScreen(dialogLoc)
+                            spreadBounds = coords.boundsInWindow()
+                        }
+                        .graphicsLayer {
+                            // The flight from the tapped cover: pivot on the closed cover's centre (48% across).
+                            transformOrigin = TransformOrigin(0.48f, 0.5f)
+                            val o = origin
+                            val sp = spreadBounds
+                            val f = 1f - fly.value
+                            if (o != null && sp != null && f > 0f) {
+                                val pw = sp.width / 2f
+                                val ph = sp.height
+                                val coverW = pw * 0.92f
+                                val coverH = ph * 0.92f
+                                val cx = dialogLoc[0] + sp.left + pw * 0.96f
+                                val cy = dialogLoc[1] + sp.top + ph / 2f
+                                val sx = if (coverW > 0f) o.width / coverW else 1f
+                                val sy = if (coverH > 0f) o.height / coverH else 1f
+                                scaleX = 1f + (sx - 1f) * f
+                                scaleY = 1f + (sy - 1f) * f
+                                translationX = (o.center.x - cx) * f
+                                translationY = (o.center.y - cy) * f
+                            } else if (o != null && sp == null) {
+                                alpha = 0f
+                            }
+                        }
                         .graphicsLayer {
                             // Closed: the book sits centred. Open: the spread is centred on the spine.
                             translationX = -(pageW.toPx() / 2f) * (1f - progress.value)
@@ -166,7 +231,8 @@ fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> 
                     "Tap anywhere to close the book",
                     fontSize = 11.sp,
                     letterSpacing = 0.6.sp,
-                    color = Color.White.copy(alpha = 0.78f)
+                    color = Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.graphicsLayer { alpha = fly.value }
                 )
             }
         }
@@ -298,12 +364,12 @@ private fun OpeningEndpaper(book: BookVolume, modifier: Modifier = Modifier) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Text("EX LIBRIS", fontSize = 9.sp, letterSpacing = 2.sp, fontWeight = FontWeight.SemiBold, color = OpeningInkSoft)
+            Text("PAGESWIPE", fontFamily = FontFamily.Serif, fontSize = 9.sp, letterSpacing = 2.sp, fontWeight = FontWeight.SemiBold, color = OpeningInkSoft)
             Text(
-                "PageSwipe",
+                "from the reading room",
                 fontFamily = FontFamily.Serif,
                 fontStyle = FontStyle.Italic,
-                fontSize = 13.sp,
+                fontSize = 11.sp,
                 color = OpeningInk
             )
         }

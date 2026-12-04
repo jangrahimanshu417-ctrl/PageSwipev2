@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun EmptyShelfIllustration(palette: ThemePalette, modifier: Modifier = Modifier, height: Dp = 112.dp, drawShelf: Boolean = true) {
     val fx = LocalRoomEffects.current
-    val owl = fx.theme == AppVisualTheme.ENCHANTED_ARCHIVE
+    val owl = fx.theme == AppVisualTheme.ENCHANTED_ARCHIVE || fx.theme == AppVisualTheme.CASTLE_LIBRARY
     val transition = rememberInfiniteTransition(label = "sleeper")
     val breathAnim by transition.animateFloat(
         initialValue = 0f,

@@ -54,7 +54,7 @@ This APK is debug-signed for personal testing, not a Play Store release. GitHub 
 - Left swipe / Not interested, centre **Already Read**, right swipe / Want to Read.
 - Four read ratings: **Hooked!**, **Worth It!**, **Too Slow for Me!**, **Didn't Finish**. Rating opens **The Verdict**: press one of four wax seals, then tap **Seal the verdict**. Tap a seal again to undo it. For Didn't Finish, drag the ribbon bookmark along the page edge to where you stopped (5–85%, with the approximate page shown).
 - Matchmaker: one unrated pick at a time, filtered by pace (Slow Burn, Fast, Breakneck) and genre or "Surprise me". Books with unknown pacing are never picked here.
-- Series-aware picks, the Ex Libris card, and the 3D cover flip are kept from the 14.0-Studio build.
+- Series-aware picks and the PageSwipe Reading DNA card are kept from the 14.0-Studio build (the 3D cover flip became the book-opening animation in 2.8.1).
 - The focus timer was removed, and the library stays silent.
 - **Taste Engine v2** learns from every signal: Hooked! (strong +), Worth It! (+), Want to Read / swipe right (mild +), Too Slow (mainly a pace −), Didn't Finish (strong −, stronger when early) and swipe left (mild −; one skip is a nudge, repeated skips of similar books add up). It learns smoothed affinities for genre, pace, length, mood, author, series and synopsis keywords, plus a contrastive trait profile (toward what you like, away from what you reject). Reading DNA now moves away from skipped and abandoned books too, and says what it was computed from (e.g. "12 likes, 9 skips and 2 DNFs"). Genre traits are transparent editorial heuristics, not psychological measurements.
 - **Turn-offs:** when the evidence is clear (e.g. 3+ skips in a genre you never like, 2 DNF/Too Slow in a genre, a DNF by an author, 2 skips of an author, a DNF in a series), that genre/author/series is muted from For You, Matchmaker and web discovery, and close copies of books you hated are hidden. The Reading DNA tab lists everything under **What I've learned** with one-tap **Unmute**; an unmute sticks unless much stronger new evidence arrives. Picking a muted genre yourself in the filters (3 or fewer genres) still shows it. **Bring Back Skipped** only makes skipped books visible again — what was learned from them is kept.
@@ -87,7 +87,7 @@ This APK is debug-signed for personal testing, not a Play Store release. GitHub 
 
 - **Reading constellation:** on the Reading DNA tab, your genres, favourite authors, recurring themes and favourite pace appear as a twinkling night sky (bigger star = stronger pull). Tap a star to read it. **Share** makes a picture card (constellation, top traits, PageSwipe).
 - **Year in Books:** a swipeable story of the current year: books finished or marked read, pages turned, minutes timed at the desk, top genre, longest streak, longest and quickest book, the books you loved, and a line from your own highlights. The last card has **Share my year**. Open it from the Reading DNA card, the strip at the top of the Bookshelf, or the menu. Books rated before v2.5 have no finish date, so they are listed as undated rather than counted in the year.
-- **Ex Libris bookplates:** 18 engraved bookplates with wax seals for milestones (first book, 5/10/25/50/100 books, 1,000/5,000/10,000 pages, 3/7/30-day streaks, first and 10 highlights, first Blind Date unwrapped, first Didn't Finish, 5 genres, first Hooked!). A new one is revealed once; the collection (Reading DNA, Bookshelf strip or menu) shows locked ones as faint outlines with a hint.
+- **PageSwipe bookplates:** engraved bookplates with wax seals and a PAGESWIPE banner for milestones (first book, 5/10/25/50/100 books, 1,000/5,000/10,000 pages, 3/7/30/100-day streaks, first and 10 highlights, first Blind Date unwrapped, first Daily Serial finished, first Didn't Finish, 5 genres, first Hooked!), one for each new genre read, one for each room you read in, and a seasonal plate (monsoon, Diwali lamps, winter, spring blossom…) for every week with at least a page read. New plates slide out of an envelope the next time the app opens (several at once become one combined reveal); the collection (Reading DNA, Bookshelf strip or menu) shows locked ones as faint debossed outlines with a hint.
 - **Home-screen widget "Tonight's pick":** long-press your home screen → Widgets → PageSwipe. It shows the current top pick and why it was picked; tap to open the app. It stays secret while Blind Date is on.
 - **Taste match:** menu → Taste match (or the Reading DNA card). Share your code (PS1-…) or QR; paste a friend's code or **Scan QR** (Google's scanner, no camera permission). You see a match %, shared loves, where you differ and three books from your own deck/shelf you could both enjoy. The code holds only learned leanings, never titles or names. Save friends with a nickname.
 - **Lighting by time of day:** a faint rose-gold dawn, clear day, amber golden hour and a warmer night vignette. Toggle in the menu (on by default).
@@ -114,10 +114,21 @@ This APK is debug-signed for personal testing, not a Play Store release. GitHub 
 - **Read page one:** when Google Books has a free preview of a book, a quiet **Read page one** link appears under the Play Books and Amazon buttons. Only books found through Google Books search can show it.
 - **Your time on cards:** a book with a known page count shows an estimate like "≈ 7 h 40 m for you · 16 evenings of 30 min". The estimate starts from an average speed of 238 words a minute. It then learns your speed from Morning Edition reading and from focus sessions where you noted pages.
 - **Lock Screen Line** (menu, off by default): puts the day's quote on your lock screen, drawn in your room's colours. It updates on your first open of the day and from a quiet daily alarm that sends no notification. Some phones don't let apps change the lock screen; if yours doesn't, PageSwipe tells you once. Turning it off makes the lock screen match your home-screen wallpaper again.
-- **3 min read tile:** menu → **Add '3 min read' to quick settings**. On Android 13 and later, the phone asks you to confirm; on older phones, you add it in the quick settings editor. Tap the tile to open a three-minute passage.
+- **3 min read tile:** menu → **Add '3 min read' to quick settings**. On Android 13 and later, the phone asks you to confirm; on older phones, you add it in the quick settings editor. Tap the tile to open a short Book Pharmacy story (two to three minutes).
 - **Reading appointment:** **Schedule 20 minutes** opens your calendar app with a 20-minute "Reading time · PageSwipe" slot at the next half hour. PageSwipe doesn't need calendar permission.
 - **One notification a day:** the daily reminder (off by default) is still PageSwipe's only notification. It now carries today's edition headline, and tapping it opens the Morning Edition.
 - Backups now include the Morning Edition settings, your learned reading speed, Lock Screen Line, focus minutes and the Morning Edition's own progress (serial place and story and pharmacy history).
+
+## New in v2.8.1 — rooms
+
+- **The Castle Library:** a new painted room in an old castle school, with floating candles that bob and flicker, an owl that glides past the high windows now and then, dust in the window light by day and candlelit dust at night, and a book on a high shelf that sometimes nudges itself. Its door in the Corridor is gothic, with iron straps and candlelight, and it carries a **New room** tag.
+- **More of each room shows:** the reading page over the painting is now light in the middle, and only the top and bottom bars get a real wash. Cards are slightly see-through, with a soft shadow in the room's colour. Body text has a faint halo, so it stays sharp over the painting.
+- **Depth:** the painting moves slowly as you scroll and as you tilt the phone, and a soft out-of-focus foreground moves faster in front of it: leaves in the conservatory, rain beads on the glass in the haveli, a stone arch in the Scriptorium and the castle, candle glow in the Enchanted Archive, and dark column edges in the Grand Library.
+- **Livelier rooms:** sheets of rain and a swaying lantern in the haveli; street lamps and people walking along the quay outside the Paris window; a ceiling-fan shadow and a fountain in the Art Deco Salon; a page that turns on the Scriptorium desk; firelight and a clock pendulum's glint in the Vintage Study; falling petals in the conservatory; glowing motes in the Enchanted Archive; and window light moving across the Grand Library tables.
+- **Each room has its own look:** cards, buttons and section labels match the room, for example stitched leather in the Vintage Study, brass plaques in the Grand Library, jali corners in the haveli, a striped awning in Paris, an illuminated capital in the Scriptorium, double gold rules in the Art Deco Salon and a stone arch with a candle-gold rule in the castle.
+- **Day and night fade:** with **Follow time of day**, the room fades from day to night over about 45 minutes around 7 pm, and back from night to day around 6 am. The lamp chain fades between the two in about a second.
+- **AMOLED Night Sky has been retired.** If you were using it, PageSwipe opens in Midnight Lounge, and backups that use it restore to Midnight Lounge. Clean & Modern and Midnight Lounge stay plain, with no painting.
+- **Calm motion** keeps everything still: no parallax, foreground motion or room animation.
 
 ## Local backup / restore
 
@@ -135,10 +146,10 @@ Android automatic/cloud app backup is disabled. Backups saved by the V1 test bui
 ## First-device test checklist
 
 1. Check the first screen opens to the deck quickly, with no list-style setup screen.
-2. Try all five themes from the top-right menu, including AMOLED Night Sky (stars only, no moon).
+2. Open menu → Change room and visit every room, including the new Castle Library; pull the lamp chain in each.
 3. Swipe each direction and use Already Read; rate with all four ratings.
 4. Open Matchmaker, change pace and genre, and tap **Show me another pick**.
-5. Tap the cover to flip it in 3D, and open the Ex Libris card.
+5. Tap the cover to open the book like a real hardback, and share the Reading DNA card.
 6. Open Bookshelf (The Library) and check saved books appear as spines. Tap a spine and a plaque, try Curate, and switch to the list view.
 7. Close the app fully and reopen it a few times: a different book quote greets you each time (top of For You on a phone, bottom-left footer when unfolded). Tap it to open the card and try Share.
 8. Save a JSON backup, change something, restore it and compare.

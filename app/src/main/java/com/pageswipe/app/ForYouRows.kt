@@ -66,7 +66,8 @@ object ForYouRowsEngine {
         profile: TasteProfile,
         baselineDna: ReadingDnaSnapshot
     ): List<ForYouRow> {
-        // Every genre, every pace, every mood: muted genres / authors / series are already dropped here.
+        // Every genre, every pace, every mood. v2.8.1: "show less often" sources arrive only as standouts or
+        // loved look-alikes; each row then carries at most one capped soft-muted pick.
         val ranked = ReadingDnaEngine.rankRecommendations(
             allBooks = books,
             preferredStyles = BookThemeStyle.entries.toSet(),
@@ -82,7 +83,24 @@ object ForYouRowsEngine {
         shortReads(ranked)?.let { rows.add(it) }
         finishTheSeries(books, ranked)?.let { rows.add(it) }
         wildcards(ranked, profile)?.let { rows.add(it) }
-        return rows
+        val quietIds: Set<String> = ranked.filter { it.isSoftMuted }.map { it.book.id }.toHashSet()
+        if (quietIds.isEmpty()) return rows
+        return rows.map { row -> row.copy(items = atMostOneQuiet(row.items, quietIds)) }.filter { it.items.size >= MIN_ITEMS }
+    }
+
+    /** v2.8.1: keeps the first soft-muted standout in a row and drops any further ones. */
+    private fun atMostOneQuiet(items: List<ForYouRowItem>, quietIds: Set<String>): List<ForYouRowItem> {
+        var seen = false
+        return items.filter { item ->
+            if (item.book.id !in quietIds) {
+                true
+            } else if (!seen) {
+                seen = true
+                true
+            } else {
+                false
+            }
+        }
     }
 
     private fun becauseYouLoved(
@@ -193,7 +211,7 @@ object ForYouRowsEngine {
         val usedStyles = HashSet<BookThemeStyle>()
         val candidates = ranked.filter { r ->
             val style = r.book.style
-            style !in profile.mutedGenres &&
+            !r.isSoftMuted &&
                 (profile.genreAffinity[style] ?: 0.0) > -0.2 &&
                 (profile.genreEvidence[style] ?: 0) <= 2
         }
@@ -281,7 +299,7 @@ fun ForYouRowsSection(
             }
         }
         Text(
-            "Rows use your Reading DNA and taste signals; muted genres, authors and series never appear.",
+            "Rows use your Reading DNA and taste signals. Genres, authors and series you see less often only appear with their standout books.",
             fontSize = 10.sp,
             lineHeight = 14.sp,
             color = palette.secondaryText.copy(alpha = 0.85f)

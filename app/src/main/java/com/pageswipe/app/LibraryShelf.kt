@@ -416,6 +416,17 @@ private fun shelfMaterialsFor(theme: AppVisualTheme): ShelfMaterials = when (the
         bookendLight = Color(0xFFF0D58C), bookendDark = Color(0xFF8E6E26),
         ribbon = Color(0xFFB8232F), shadowStrength = 0.7f
     )
+    AppVisualTheme.CASTLE_LIBRARY -> ShelfMaterials(
+        backTop = Color(0xFF221A1C), backBottom = Color(0xFF140E10),
+        boardTopLight = Color(0xFF7A5236), boardTopDark = Color(0xFF5A3A24),
+        boardFrontTop = Color(0xFF4E3220), boardFrontBottom = Color(0xFF2C1A10),
+        edgeHighlight = Color(0x80EBC77E), grain = Color(0xFF1A0E08), grainAlpha = 0.34f, gloss = 0.05f,
+        plaqueLight = Color(0xFFB9B4AE), plaqueMid = Color(0xFF7E7872), plaqueDark = Color(0xFF45403C),
+        plaqueText = Color(0xFF1A1414), plaqueEngrave = Color(0x80F2E6CF),
+        lampGlow = Color(0x38FFC46B), edgeGlow = Color(0x1FFFC46B), vine = Color.Transparent,
+        bookendLight = Color(0xFF8E8780), bookendDark = Color(0xFF3A3532),
+        ribbon = Color(0xFF7A1F2B), shadowStrength = 0.62f
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -467,6 +478,7 @@ private fun spineLookFor(book: BookVolume, theme: AppVisualTheme): SpineLook {
         AppVisualTheme.PARIS_BOOKSHOP -> lerp(cloth, Color(0xFF1F5C43), 0.08f)
         AppVisualTheme.SCRIPTORIUM -> lerp(cloth, Color(0xFF6E4A22), 0.16f)
         AppVisualTheme.ART_DECO_SALON -> lerp(cloth, Color(0xFF0D0D0D), 0.18f)
+        AppVisualTheme.CASTLE_LIBRARY -> lerp(cloth, Color(0xFF5A1A24), 0.14f)
     }
     val lightCloth = cloth.luminance() > 0.42f
     val foil = when {
