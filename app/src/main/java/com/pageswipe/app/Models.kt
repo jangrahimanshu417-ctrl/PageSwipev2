@@ -311,7 +311,7 @@ private val SPOILER_SENTENCE_PATTERNS = listOf(
     "dies in the final"
 )
 
-private fun sanitizeSpoilerFreeSynopsis(raw: String, maxChars: Int = 920): String {
+internal fun sanitizeSpoilerFreeSynopsis(raw: String, maxChars: Int = 920): String {
     if (raw.isBlank()) return ""
     var text = raw
         .replace(Regex("<[^>]*>"), " ")
@@ -349,7 +349,7 @@ private fun sanitizeSpoilerFreeSynopsis(raw: String, maxChars: Int = 920): Strin
     return joined.trim().let { if (it.endsWith(".") || it.endsWith("!") || it.endsWith("?")) it else "$it." }
 }
 
-private fun enrichSynopsis(base: String, pacing: String, style: BookThemeStyle, pages: Int): String {
+internal fun enrichSynopsis(base: String, pacing: String, style: BookThemeStyle, pages: Int): String {
     if (base.contains("Premise (Spoiler-Free):")) return base
     val cleanPremise = sanitizeSpoilerFreeSynopsis(base, maxChars = 920)
     val paceSummary = when {
@@ -2298,7 +2298,8 @@ object CompleteProfileVault {
     }
 
     /** [morningContent]: v2.7 MorningContent.exportJson, written only into backup files. */
-    fun serializeToJson(state: AppStateBundle, morningContent: JSONObject? = null): String {
+    /** [discoverySupply]: v2.8.2 BookSupply.exportJson (seen books and query cursors), written only into backup files. */
+    fun serializeToJson(state: AppStateBundle, morningContent: JSONObject? = null, discoverySupply: JSONObject? = null): String {
         val root = JSONObject()
         root.put("version", 14)
         root.put("phase", state.phase.name)
@@ -2347,6 +2348,7 @@ object CompleteProfileVault {
 
         state.extras?.let { ex -> ReaderExtrasJson.toJson(ex)?.let { root.put("readerExtras", it) } }
         if (morningContent != null && morningContent.length() > 0) root.put("morningContent", morningContent)
+        if (discoverySupply != null && discoverySupply.length() > 0) root.put("discoverySupply", discoverySupply)
 
         val booksArr = JSONArray()
         state.books.forEach { b ->
@@ -2571,6 +2573,10 @@ object CompleteProfileVault {
     }
 
     /** v2.7: the Morning Edition's own saved state inside a backup file, or null (older backups). */
+    /** v2.8.2: the discovery ledger (seen books, query cursors) inside a backup file, or null (older backups). */
+    fun discoverySupplyOf(raw: String): JSONObject? =
+        runCatching { JSONObject(raw.trim()).optJSONObject("discoverySupply") }.getOrNull()
+
     fun morningContentOf(raw: String): JSONObject? =
         runCatching { JSONObject(raw.trim()).optJSONObject("morningContent") }.getOrNull()
 

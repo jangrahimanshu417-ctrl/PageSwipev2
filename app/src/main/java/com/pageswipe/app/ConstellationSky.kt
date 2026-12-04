@@ -15,8 +15,11 @@ import kotlin.random.Random
 // so the sky never shuffles; a new book simply appears as a new star.
 // ---------------------------------------------------------------------------
 
-/** One genre family in the sky: its persistent key, its poetic name and its star colour. */
-data class SkyFamily(val key: String, val name: String, val color: Color)
+/**
+ * One genre family in the sky: its persistent key, its poetic name, its star colour and (v2.8.2)
+ * its plain genre name ("Thrillers"), which is what the reader sees first.
+ */
+data class SkyFamily(val key: String, val name: String, val color: Color, val plain: String = "Other reads")
 
 class SkyStar(
     val book: BookVolume,
@@ -41,8 +44,12 @@ class SkyCluster(
     val links: IntArray,
     val labelX: Float,
     val labelY: Float,
-    /** Upper-case name with thin spaces (engraved small caps). */
-    val engraved: String
+    /** Upper-case poetic name (engraved small caps). */
+    val engraved: String,
+    /** v2.8.2: the plain, dumb-proof name first: "Thrillers · 7 books". */
+    val plainLabel: String = family.plain,
+    /** True when the label sits above the cluster (else below it). */
+    val labelAbove: Boolean = true
 )
 
 class ReadingSky(val stars: List<SkyStar>, val clusters: List<SkyCluster>) {
@@ -78,29 +85,33 @@ object ReadingSkyEngine {
     /** The constellation a book belongs to. Keys are stable; names are what the reader sees. */
     fun familyFor(book: BookVolume): SkyFamily {
         val text = (book.title + " " + book.synopsis + " " + book.pacing).lowercase()
-        if (has(text, POETRY)) return SkyFamily("poetry", "The Ink Swan", PEARL)
+        if (has(text, POETRY)) return SkyFamily("poetry", "The Ink Swan", PEARL, "Poetry")
         return when (book.style) {
-            BookThemeStyle.FICTION_MAGIC -> SkyFamily("fantasy", "The Dragon's Ember", EMBER)
+            BookThemeStyle.FICTION_MAGIC -> SkyFamily("fantasy", "The Dragon's Ember", EMBER, "Fantasy")
             BookThemeStyle.THRILLERS_TWISTS ->
-                if (has(text, MYSTERY)) SkyFamily("mystery", "The Locked Room", SILVER_ROSE)
-                else SkyFamily("thriller", "The Twisted Thread", COPPER)
+                if (has(text, MYSTERY)) SkyFamily("mystery", "The Locked Room", SILVER_ROSE, "Mysteries")
+                else SkyFamily("thriller", "The Twisted Thread", COPPER, "Thrillers")
             BookThemeStyle.EMOTIONAL_HISTORICAL ->
-                if (has(text, ROMANCE)) SkyFamily("romance", "The Lovers' Lantern", ROSE)
-                else SkyFamily("history", "The Long Road", WHEAT)
-            BookThemeStyle.LEADERSHIP_MIND -> SkyFamily("leadership", "The Steady Helm", PALE_GOLD)
-            BookThemeStyle.SCIFI_BIG_IDEAS -> SkyFamily("scifi", "The Far Signal", ICE)
+                if (has(text, ROMANCE)) SkyFamily("romance", "The Lovers' Lantern", ROSE, "Romance")
+                else SkyFamily("history", "The Long Road", WHEAT, "History")
+            BookThemeStyle.LEADERSHIP_MIND -> SkyFamily("leadership", "The Steady Helm", PALE_GOLD, "Leadership")
+            BookThemeStyle.SCIFI_BIG_IDEAS -> SkyFamily("scifi", "The Far Signal", ICE, "Science fiction")
             BookThemeStyle.FICTION ->
                 if (has(text, CLASSIC) || SerialShelf.books.any { it.title.equals(book.title.trim(), ignoreCase = true) }) {
-                    SkyFamily("classics", "The Old Lamp", CANDLE)
+                    SkyFamily("classics", "The Old Lamp", CANDLE, "Classics")
                 } else {
-                    SkyFamily("fiction", "The Wanderer", CANDLE)
+                    SkyFamily("fiction", "The Wanderer", CANDLE, "Fiction")
                 }
-            BookThemeStyle.SELF_HELP -> SkyFamily("selfhelp", "The Quiet Compass", SAGE)
-            BookThemeStyle.PSYCHOLOGY -> SkyFamily("psychology", "The Mirror Pool", LAVENDER)
-            BookThemeStyle.MENTALISM -> SkyFamily("mentalism", "The Conjurer's Hand", COPPER)
-            else -> SkyFamily("wanderer", "The Wanderer", CANDLE)
+            BookThemeStyle.SELF_HELP -> SkyFamily("selfhelp", "The Quiet Compass", SAGE, "Self-help")
+            BookThemeStyle.PSYCHOLOGY -> SkyFamily("psychology", "The Mirror Pool", LAVENDER, "Psychology")
+            BookThemeStyle.MENTALISM -> SkyFamily("mentalism", "The Conjurer's Hand", COPPER, "Mentalism")
+            else -> SkyFamily("wanderer", "The Wanderer", CANDLE, "Other reads")
         }
     }
+
+    /** "Thrillers · 7 books" / "Poetry · 1 book". */
+    fun plainLabelFor(family: SkyFamily, count: Int): String =
+        "${family.plain} · $count ${if (count == 1) "book" else "books"}"
 
     private fun hash01(s: String, salt: Int): Float {
         var h = s.hashCode() * 31 + salt * 0x9E3779B1.toInt()
@@ -282,7 +293,8 @@ object ReadingSkyEngine {
                 sumX += s.x
             }
             val lx = (sumX / idx.size.coerceAtLeast(1)).coerceIn(0.16f, 0.84f)
-            val ly = if (minY - 0.05f > 0.07f) minY - 0.05f else maxY + 0.07f
+            val above = minY - 0.05f > 0.07f
+            val ly = if (above) minY - 0.05f else maxY + 0.07f
             clusters.add(
                 SkyCluster(
                     family = fam,
@@ -290,7 +302,9 @@ object ReadingSkyEngine {
                     links = links,
                     labelX = lx,
                     labelY = ly.coerceIn(0.06f, 0.97f),
-                    engraved = fam.name.uppercase()
+                    engraved = fam.name.uppercase(),
+                    plainLabel = plainLabelFor(fam, idx.size),
+                    labelAbove = above
                 )
             )
         }
@@ -302,6 +316,18 @@ object ReadingSkyEngine {
 object SkySeen {
     private const val PREFS = "pageswipe_sky"
     private const val KEY = "seen_ids"
+    private const val GUIDE_KEY = "guide_seen"
+
+    /** v2.8.2: has the reader dismissed the one-time "How to read your sky" card? (UI hint, not backed up.) */
+    fun guideSeen(context: Context): Boolean = runCatching {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(GUIDE_KEY, false)
+    }.getOrDefault(false)
+
+    fun markGuideSeen(context: Context) {
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(GUIDE_KEY, true).apply()
+        }
+    }
 
     /** Returns the ids not seen before and marks every id as seen. The very first open ignites nothing. */
     fun consumeNew(context: Context, ids: List<String>): Set<String> = runCatching {

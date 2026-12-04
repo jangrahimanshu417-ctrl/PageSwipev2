@@ -64,7 +64,8 @@ object ForYouRowsEngine {
     fun build(
         books: List<BookVolume>,
         profile: TasteProfile,
-        baselineDna: ReadingDnaSnapshot
+        baselineDna: ReadingDnaSnapshot,
+        fresh: List<FreshCard> = emptyList()
     ): List<ForYouRow> {
         // Every genre, every pace, every mood. v2.8.1: "show less often" sources arrive only as standouts or
         // loved look-alikes; each row then carries at most one capped soft-muted pick.
@@ -77,13 +78,16 @@ object ForYouRowsEngine {
             discoverySeed = 0,
             tasteProfile = profile
         )
-        if (ranked.isEmpty()) return emptyList()
+        if (ranked.isEmpty() && fresh.isEmpty()) return emptyList()
+        // v2.8.2: every refresh deals new books into these rows too: a "fresh" row first, and fresh books lead the others.
+        val freshIds: Set<String> = fresh.map { it.id }.toHashSet()
         val rows = mutableListOf<ForYouRow>()
-        becauseYouLoved(books, ranked, profile)?.let { rows.add(it) }
-        shortReads(ranked)?.let { rows.add(it) }
+        freshFromTheStacks(books, ranked, fresh)?.let { rows.add(it) }
+        becauseYouLoved(books, ranked, profile, freshIds)?.let { rows.add(it) }
+        shortReads(ranked, freshIds)?.let { rows.add(it) }
         finishTheSeries(books, ranked)?.let { rows.add(it) }
-        wildcards(ranked, profile)?.let { rows.add(it) }
-        val quietIds: Set<String> = ranked.filter { it.isSoftMuted }.map { it.book.id }.toHashSet()
+        wildcards(ranked, profile, fresh.filter { it.wildcard }.map { it.id })?.let { rows.add(it) }
+        val quietIds: Set<String> = (ranked.filter { it.isSoftMuted }.map { it.book.id } + fresh.filter { it.softMuted }.map { it.id }).toHashSet()
         if (quietIds.isEmpty()) return rows
         return rows.map { row -> row.copy(items = atMostOneQuiet(row.items, quietIds)) }.filter { it.items.size >= MIN_ITEMS }
     }
@@ -103,10 +107,37 @@ object ForYouRowsEngine {
         }
     }
 
+    /** v2.8.2: the books dealt to the rows by the latest refresh (still unrated and not skipped). */
+    private fun freshFromTheStacks(
+        books: List<BookVolume>,
+        ranked: List<ReadingDnaEngine.RankedBook>,
+        fresh: List<FreshCard>
+    ): ForYouRow? {
+        if (fresh.isEmpty()) return null
+        val byId = HashMap<String, BookVolume>(books.size * 2)
+        for (b in books) byId[b.id] = b
+        val percentById = HashMap<String, Int>(ranked.size * 2)
+        for (r in ranked) percentById[r.book.id] = r.matchPercent
+        val items = fresh.mapNotNull { f ->
+            val b = byId[f.id] ?: return@mapNotNull null
+            if (b.vibe != ShelfVibe.UNRATED || b.isDismissed) return@mapNotNull null
+            ForYouRowItem(b, percentById[f.id] ?: f.percent, f.body)
+        }.take(MAX_ITEMS)
+        if (items.size < MIN_ITEMS) return null
+        val adventures = fresh.count { it.wildcard }
+        return ForYouRow(
+            key = "fresh",
+            title = "Fresh from the stacks",
+            subtitle = if (adventures > 0) "New this refresh · your Reading DNA plus $adventures wildcard${if (adventures == 1) "" else "s"}" else "New this refresh · matched to your Reading DNA",
+            items = items
+        )
+    }
+
     private fun becauseYouLoved(
         books: List<BookVolume>,
         ranked: List<ReadingDnaEngine.RankedBook>,
-        profile: TasteProfile
+        profile: TasteProfile,
+        freshIds: Set<String> = emptySet()
     ): ForYouRow? {
         val seed = profile.likedRefs.firstOrNull { it.vibe == ShelfVibe.LOVED }
             ?: books.firstOrNull { it.vibe == ShelfVibe.LOVED }
@@ -133,6 +164,7 @@ object ForYouRowsEngine {
             sim += shared.size.coerceAtMost(4) * 0.6
             if (sameStyle && traitGap <= 40) sim += 0.8
             if (sim < 1.9) return@mapNotNull null
+            if (b.id in freshIds) sim += 0.6
             val reason = when {
                 sameSeries -> "Same series as ${seed.title}"
                 sameAuthor -> "Also by ${b.author}"
@@ -153,11 +185,12 @@ object ForYouRowsEngine {
         )
     }
 
-    private fun shortReads(ranked: List<ReadingDnaEngine.RankedBook>): ForYouRow? {
+    private fun shortReads(ranked: List<ReadingDnaEngine.RankedBook>, freshIds: Set<String> = emptySet()): ForYouRow? {
         val pool = ranked.filter { it.book.pages in 1..299 }
         if (pool.size < MIN_ITEMS) return null
         val bar = pool.map { it.matchPercent }.sorted().let { sorted -> sorted[(sorted.size * 0.4).toInt().coerceIn(0, sorted.lastIndex)] }
-        val strong = pool.filter { it.matchPercent >= maxOf(bar, 60) }.sortedByDescending { it.matchPercent }
+        val strong = pool.filter { it.matchPercent >= maxOf(bar, 60) }
+            .sortedByDescending { it.matchPercent + (if (it.book.id in freshIds) 6 else 0) }
         val chosen = (if (strong.size >= MIN_ITEMS) strong else pool.sortedByDescending { it.matchPercent }).take(MAX_ITEMS)
         if (chosen.size < MIN_ITEMS) return null
         return ForYouRow(
@@ -206,7 +239,11 @@ object ForYouRowsEngine {
         )
     }
 
-    private fun wildcards(ranked: List<ReadingDnaEngine.RankedBook>, profile: TasteProfile): ForYouRow? {
+    private fun wildcards(
+        ranked: List<ReadingDnaEngine.RankedBook>,
+        profile: TasteProfile,
+        freshWildIds: List<String> = emptyList()
+    ): ForYouRow? {
         val picks = mutableListOf<ForYouRowItem>()
         val usedStyles = HashSet<BookThemeStyle>()
         val candidates = ranked.filter { r ->
@@ -216,7 +253,10 @@ object ForYouRowsEngine {
                 (profile.genreEvidence[style] ?: 0) <= 2
         }
         // First the engine's own wildcard picks, then one per under-explored genre, then the rest.
-        val ordered = candidates.filter { it.isWildcard } + candidates.filter { !it.isWildcard }
+        val freshWild = freshWildIds.toHashSet()
+        val ordered = candidates.filter { it.book.id in freshWild } +
+            candidates.filter { it.isWildcard && it.book.id !in freshWild } +
+            candidates.filter { !it.isWildcard && it.book.id !in freshWild }
         for (r in ordered) {
             if (picks.size >= MAX_ITEMS) break
             if (r.book.style in usedStyles && picks.size < 5) continue
@@ -239,11 +279,12 @@ object ForYouRowsEngine {
 fun rememberForYouRows(
     books: List<BookVolume>,
     profile: TasteProfile,
-    baselineDna: ReadingDnaSnapshot
+    baselineDna: ReadingDnaSnapshot,
+    fresh: List<FreshCard> = emptyList()
 ): List<ForYouRow> {
-    val rows by produceState(initialValue = emptyList<ForYouRow>(), books, profile, baselineDna) {
+    val rows by produceState(initialValue = emptyList<ForYouRow>(), books, profile, baselineDna, fresh) {
         value = withContext(Dispatchers.Default) {
-            runCatching { ForYouRowsEngine.build(books, profile, baselineDna) }.getOrDefault(emptyList())
+            runCatching { ForYouRowsEngine.build(books, profile, baselineDna, fresh) }.getOrDefault(emptyList())
         }
     }
     return rows

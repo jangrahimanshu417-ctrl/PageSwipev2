@@ -414,6 +414,11 @@ fun CorridorDialog(
                         )
                         Spacer(Modifier.height(14.dp))
                         DoorPlaque(theme = theme, ink = ink, gold = gold)
+                        if (theme.isRoomTheme) {
+                            // v2.8.2: the reading glass, one value for every room (kept in step with the lamp).
+                            Spacer(Modifier.height(6.dp))
+                            CorridorGlassControl(theme = theme, night = night, ink = ink, gold = gold)
+                        }
                     }
                 }
                 // Page dots.

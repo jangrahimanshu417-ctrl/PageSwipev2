@@ -746,13 +746,14 @@ fun DossierCard(
     val shape = RoundedCornerShape(18.dp)
     val fx = LocalRoomEffects.current
     val paper = fx.isRoom
+    val glassView = LocalRoomView.current
     // v2.8.1: in painted rooms the card is slightly translucent with a soft room-tinted halo around it,
     // and carries the room's frame (stitching, brass corners, jali, deco rules…).
     Column(
         modifier = modifier
             .then(if (paper) Modifier.roomCardHalo(palette) else Modifier)
             .clip(shape)
-            .background(if (paper) palette.cardSurface.copy(alpha = ROOM_CARD_ALPHA) else palette.cardSurface)
+            .then(if (paper) Modifier.roomGlassFill(palette.cardSurface, glassView) else Modifier.background(palette.cardSurface))
             .paperGrain(paper, alpha = if (palette.isDarkTheme) 0.22f else 0.30f)
             .border(
                 if (highlighted) 1.5.dp else 1.dp,
@@ -827,11 +828,12 @@ fun OutlineButton(
 ) {
     val fx = LocalRoomEffects.current
     val shape = roomButtonShape(fx.theme, fx.isRoom)
+    val glassView = LocalRoomView.current
     Box(
         modifier = modifier
             .heightIn(min = height)
             .clip(shape)
-            .background(if (fx.isRoom) palette.cardSurface.copy(alpha = ROOM_CARD_ALPHA) else palette.cardSurface)
+            .then(if (fx.isRoom) Modifier.roomGlassFill(palette.cardSurface, glassView) else Modifier.background(palette.cardSurface))
             .border(1.dp, borderColor, shape)
             .roomButtonTrim(fx.theme, fx.isRoom, borderColor.copy(alpha = borderColor.alpha * 0.6f))
             .clickable(role = Role.Button, onClick = onClick)
@@ -895,16 +897,17 @@ fun PillChip(
 ) {
     val shape = RoundedCornerShape(50)
     val roomChip = LocalRoomEffects.current.isRoom
+    val glassView = LocalRoomView.current
     val bg = when {
         selected -> palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.20f else 0.14f)
-        roomChip -> palette.cardSurface.copy(alpha = 0.55f)
         else -> Color.Transparent
     }
     val outline = if (selected) palette.accentGold else palette.hairline(0.38f)
     val textColor = if (selected) palette.accentGold else palette.primaryText.copy(alpha = 0.88f)
+    // v2.8.2: in the rooms an unselected pill's paper follows the reading glass.
     val base = modifier
         .clip(shape)
-        .background(bg)
+        .then(if (roomChip && !selected) Modifier.roomGlassChipFill(palette.cardSurface, glassView) else Modifier.background(bg))
         .border(1.dp, outline, shape)
     val clickableMod = if (onClick != null) base.clickable(role = Role.Button, onClick = onClick) else base
     Box(modifier = clickableMod.padding(horizontal = 11.dp, vertical = 6.dp)) {

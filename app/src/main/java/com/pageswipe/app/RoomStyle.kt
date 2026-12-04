@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 // Everything is restrained and drawn in the card's padding, never over the text.
 // ---------------------------------------------------------------------------
 
-/** Card fill opacity in painted rooms: the room shows around and faintly through the cards. */
+/** v2.8.1 card fill opacity in painted rooms. v2.8.2: cards follow the reader's glass instead ([RoomGlass.cardAlpha]). */
 const val ROOM_CARD_ALPHA = 0.86f
 
 /** The palette of [theme] at night blend [mix] (0 = day, 1 = night). Non-room themes ignore [mix]. */

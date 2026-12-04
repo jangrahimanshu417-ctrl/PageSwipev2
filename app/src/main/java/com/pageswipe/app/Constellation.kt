@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,8 +34,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Text
@@ -60,7 +65,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
@@ -71,9 +78,14 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,6 +104,9 @@ import kotlin.random.Random
 // Day / light rooms: the same sky as an antique printed star chart on parchment.
 // Pinch to zoom, drag to explore, double-tap to reset, tap a star for its book.
 // One infinite transition drives everything; calm motion keeps it still.
+// v2.8.2: zoom in and every star shows its book title (measured once, cached);
+// constellations carry plain names ("Thrillers · 7 books") with the poetic name
+// small beneath; a one-time "How to read your sky" guide (reopen with "?").
 // ---------------------------------------------------------------------------
 
 /** The two looks of the sky. Shared by the card and the share image. */
@@ -107,6 +122,9 @@ class SkyLook(night: Boolean) {
     val ink: Color = Color(0xFF4A3220)
     val dust: Color = if (night) Color(0xFFFFFFFF) else Color(0xFF5B4126)
     val grid: Color = if (night) Color(0xFFFFFFFF) else Color(0xFF6B4E2E)
+    /** v2.8.2: star titles and their soft legibility halo. */
+    val titleInk: Color = if (night) Color(0xFFF2E6C8) else Color(0xFF3A2A1B)
+    val halo: Color = if (night) Color(0xFF080A20).copy(alpha = 0.82f) else Color(0xFFF8EFD9).copy(alpha = 0.9f)
 
     fun starColor(c: Color): Color = if (night) c else lerp(ink, c, 0.18f)
 
@@ -175,6 +193,8 @@ private class SkyCache(scope: CacheDrawScope, look: SkyLook, sky: ReadingSky) {
             Brush.radialGradient(listOf(Color(0xFFC9A45C).copy(alpha = 0.22f), Color.Transparent), center = Offset.Zero, radius = wispRadius)
         }
     }
+    /** Soft halo behind label text (night ink / parchment), built once. */
+    val haloStroke: Stroke = Stroke(width = 2.8f * scope.density, join = StrokeJoin.Round)
     val frame: Path = Path()
     val ring: Path = Path()
     val roseFill: Path = Path()
@@ -246,6 +266,91 @@ private class SkyView {
     var panY = 0f
 }
 
+/**
+ * v2.8.2: every text layout the sky draws, measured ONCE (never per frame). Constellation names are
+ * measured up front; star titles lazily on first need (and pre-warmed a few per frame after opening).
+ * Also holds the scratch arrays of the screen-space label collision pass, so frames allocate nothing.
+ */
+private class SkyLabels(sky: ReadingSky, private val measurer: TextMeasurer) {
+    private val plainStyle = TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, letterSpacing = 0.2.sp)
+    private val poeticStyle = TextStyle(fontFamily = FontFamily.Serif, fontStyle = FontStyle.Italic, fontSize = 9.5.sp, letterSpacing = 0.3.sp)
+    private val titleStyle = TextStyle(fontFamily = FontFamily.Serif, fontSize = 10.5.sp, letterSpacing = 0.15.sp)
+    val plain: Array<TextLayoutResult> = Array(sky.clusters.size) { i ->
+        measurer.measure(sky.clusters[i].plainLabel, style = plainStyle, softWrap = false, maxLines = 1)
+    }
+    val poetic: Array<TextLayoutResult> = Array(sky.clusters.size) { i ->
+        measurer.measure(sky.clusters[i].family.name, style = poeticStyle, softWrap = false, maxLines = 1)
+    }
+    private val titleTexts: Array<String> = Array(sky.stars.size) { i -> shortSkyTitle(sky.stars[i].book.title) }
+    private val titles: Array<TextLayoutResult?> = arrayOfNulls(sky.stars.size)
+    val starCount: Int = sky.stars.size
+
+    fun title(i: Int): TextLayoutResult {
+        val have = titles[i]
+        if (have != null) return have
+        val made = measurer.measure(titleTexts[i], style = titleStyle, softWrap = false, maxLines = 1)
+        titles[i] = made
+        return made
+    }
+
+    fun isMeasured(i: Int): Boolean = titles[i] != null
+
+    /** Stars in label priority: loved first, then brighter (bigger) stars. */
+    val order: IntArray = sky.stars.indices
+        .sortedWith(compareByDescending<Int> { if (sky.stars[it].loved) 1 else 0 }.thenByDescending { sky.stars[it].size })
+        .toIntArray()
+
+    /** Accepted label rectangles (l, t, r, b) for the collision pass. */
+    val rects: FloatArray = FloatArray((sky.stars.size + sky.clusters.size + 1) * 4)
+}
+
+/** Short star title: the main title (no subtitle), at most ~22 characters with an ellipsis. */
+private fun shortSkyTitle(raw: String): String {
+    val t = raw.trim()
+    val main = t.substringBefore(':').trim().let { if (it.length >= 2) it else t }
+    return if (main.length <= 22) main else main.take(21).trimEnd() + "…"
+}
+
+/** Label visibility from zoom: hidden at fit-to-screen, fading in between 1.4× and 2.2×. */
+private fun skyLabelFade(z: Float): Float {
+    val t = ((z - 1.4f) / 0.8f).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+private fun rectsOverlap(rects: FloatArray, count: Int, l: Float, t: Float, r: Float, b: Float): Boolean {
+    var k = 0
+    while (k < count) {
+        val o = k * 4
+        if (l < rects[o + 2] && r > rects[o] && t < rects[o + 3] && b > rects[o + 1]) return true
+        k++
+    }
+    return false
+}
+
+private fun putRect(rects: FloatArray, index: Int, l: Float, t: Float, r: Float, b: Float) {
+    val o = index * 4
+    if (o + 3 >= rects.size) return
+    rects[o] = l
+    rects[o + 1] = t
+    rects[o + 2] = r
+    rects[o + 3] = b
+}
+
+/** Crisp text with a soft halo (dark ink at night, parchment by day) behind it. */
+private fun DrawScope.drawHaloText(
+    layout: TextLayoutResult,
+    x: Float,
+    y: Float,
+    color: Color,
+    look: SkyLook,
+    halo: Stroke,
+    alpha: Float
+) {
+    val o = Offset(x, y)
+    drawText(layout, color = look.halo.copy(alpha = look.halo.alpha * alpha), topLeft = o, drawStyle = halo)
+    drawText(layout, color = color.copy(alpha = color.alpha * alpha), topLeft = o, drawStyle = Fill)
+}
+
 /** The Reading Sky card on the Reading DNA tab. */
 @Composable
 fun ReadingSkyCard(
@@ -302,6 +407,28 @@ fun ReadingSkyCard(
         }
     }
 
+    // v2.8.2: text layouts measured once; star titles pre-warmed a few per frame so the first zoom is smooth.
+    val textMeasurer = rememberTextMeasurer()
+    val labels = remember(sky, textMeasurer) { SkyLabels(sky, textMeasurer) }
+    LaunchedEffect(labels) {
+        delay(900L)
+        var done = 0
+        for (i in 0 until labels.starCount) {
+            if (!labels.isMeasured(i)) {
+                labels.title(i)
+                done++
+                if (done % 6 == 0) delay(16L)
+            }
+        }
+    }
+    var showGuide by remember { mutableStateOf(false) }
+    LaunchedEffect(sky.isEmpty) {
+        if (!sky.isEmpty && !SkySeen.guideSeen(context)) {
+            delay(500L)
+            showGuide = true
+        }
+    }
+
     val labelPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
@@ -327,6 +454,18 @@ fun ReadingSkyCard(
             }
             Spacer(Modifier.width(8.dp))
             if (!sky.isEmpty) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(50))
+                        .border(1.dp, palette.accentGold.copy(alpha = 0.55f), RoundedCornerShape(50))
+                        .clickable(onClickLabel = "How to read your sky") { showGuide = true }
+                        .semantics { contentDescription = "How to read your sky" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("?", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = palette.accentGold)
+                }
+                Spacer(Modifier.width(8.dp))
                 OutlineButton(
                     text = "Share",
                     onClick = {
@@ -437,7 +576,8 @@ fun ReadingSkyCard(
                                 calm = calmMotion,
                                 meteor = meteor.value,
                                 meteorPath = meteorPath,
-                                labelPaint = labelPaint
+                                labelPaint = labelPaint,
+                                labels = labels
                             )
                         }
                     }
@@ -480,9 +620,11 @@ fun ReadingSkyCard(
                 if (star != null) shown[0] = star
                 val s = shown[0]
                 if (s != null) {
+                    val cl = sky.clusters.getOrNull(s.cluster)
                     SkyStarCard(
                         star = s,
-                        clusterName = sky.clusters.getOrNull(s.cluster)?.family?.name ?: "",
+                        clusterPlain = cl?.plainLabel ?: "",
+                        clusterPoetic = cl?.family?.name ?: "",
                         look = look,
                         palette = palette,
                         onOpen = { openBook = s.book },
@@ -490,12 +632,38 @@ fun ReadingSkyCard(
                     )
                 }
             }
+            // v2.8.2: the one-time "How to read your sky" guide (reopen with the "?" button).
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showGuide,
+                modifier = Modifier.fillMaxSize(),
+                enter = fadeIn(tween(if (calmMotion) 200 else 360)),
+                exit = fadeOut(tween(220))
+            ) {
+                val dismiss: () -> Unit = {
+                    showGuide = false
+                    SkySeen.markGuideSeen(context)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(if (look.night) Color(0xFF04051A).copy(alpha = 0.55f) else Color(0xFF3A2A1B).copy(alpha = 0.22f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .padding(12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SkyGuideCard(look = look, onDismiss = dismiss)
+                }
+            }
         }
         Text(
             if (sky.isEmpty) {
                 "Finish or rate a book as read to light your first star."
             } else {
-                "Pinch to zoom · drag to explore · double-tap to reset · tap a star to see its book"
+                "Pinch to zoom in and see titles · drag to explore · double-tap to reset · tap a star to see its book"
             },
             fontSize = 11.sp,
             fontStyle = FontStyle.Italic,
@@ -511,7 +679,8 @@ fun ReadingSkyCard(
 @Composable
 private fun SkyStarCard(
     star: SkyStar,
-    clusterName: String,
+    clusterPlain: String,
+    clusterPoetic: String,
     look: SkyLook,
     palette: ThemePalette,
     onOpen: () -> Unit,
@@ -552,13 +721,26 @@ private fun SkyStarCard(
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (clusterName.isNotEmpty()) {
+            if (clusterPlain.isNotEmpty()) {
                 Text(
-                    clusterName.uppercase(),
+                    clusterPlain,
                     fontFamily = FontFamily.Serif,
-                    fontSize = 9.sp,
-                    letterSpacing = 1.6.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
                     color = look.brass,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (clusterPoetic.isNotEmpty()) {
+                Text(
+                    clusterPoetic,
+                    fontFamily = FontFamily.Serif,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    color = soft.copy(alpha = 0.75f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -608,6 +790,129 @@ private fun SkyStarCard(
     }
 }
 
+private val SKY_GUIDE_LINES: List<String> = listOf(
+    "Each star is a book you've read and rated.",
+    "Brighter, bigger stars are books you loved more.",
+    "Lines join books of the same genre into a constellation.",
+    "Pinch to zoom in and see the book titles.",
+    "Tap a star to see its book.",
+    "New stars glow in as you rate more books."
+)
+
+/** v2.8.2: the short, plain "How to read your sky" card (night indigo / day parchment, gold accents). */
+@Composable
+private fun SkyGuideCard(look: SkyLook, onDismiss: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    val bg = if (look.night) Color(0xFF14143A).copy(alpha = 0.97f) else Color(0xFFF8EFDA).copy(alpha = 0.98f)
+    val ink = if (look.night) Color(0xFFF3EAD7) else Color(0xFF3A2A1B)
+    val gold = if (look.night) Color(0xFFE6CD92) else Color(0xFF8B6A33)
+    val starTint = if (look.night) Color(0xFFFFE6BE) else Color(0xFF4A3220)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, gold.copy(alpha = 0.7f), shape)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Text(
+            "A QUICK GUIDE",
+            fontFamily = FontFamily.Serif,
+            fontSize = 9.sp,
+            letterSpacing = 2.sp,
+            color = gold
+        )
+        Text(
+            "How to read your sky",
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 18.sp,
+            lineHeight = 22.sp,
+            color = ink
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Brush.horizontalGradient(listOf(gold.copy(alpha = 0.7f), gold.copy(alpha = 0.25f), Color.Transparent)))
+        )
+        SKY_GUIDE_LINES.forEachIndexed { i, line ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Canvas(modifier = Modifier.size(22.dp)) { drawGuideIcon(i, gold, starTint, look.night) }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    line,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    color = ink.copy(alpha = 0.92f)
+                )
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(1.dp, gold.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+                    .clickable(onClickLabel = "Close the guide") { onDismiss() }
+                    .padding(horizontal = 16.dp, vertical = 7.dp)
+            ) {
+                Text("Got it", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = gold)
+            }
+        }
+    }
+}
+
+/** Tiny engraved icons for the guide rows. */
+private fun DrawScope.drawGuideIcon(kind: Int, gold: Color, star: Color, night: Boolean) {
+    val w = size.width
+    val h = size.height
+    val dp1 = 1.dp.toPx()
+    val glow = if (night) 0.22f else 0.14f
+    when (kind) {
+        0 -> {
+            drawCircle(star.copy(alpha = glow), radius = w * 0.32f, center = Offset(w / 2f, h / 2f))
+            drawCircle(star, radius = w * 0.11f, center = Offset(w / 2f, h / 2f))
+        }
+        1 -> {
+            drawCircle(star.copy(alpha = 0.7f), radius = w * 0.07f, center = Offset(w * 0.22f, h * 0.68f))
+            drawCircle(star.copy(alpha = glow * 1.3f), radius = w * 0.34f, center = Offset(w * 0.64f, h * 0.4f))
+            drawCircle(star, radius = w * 0.16f, center = Offset(w * 0.64f, h * 0.4f))
+        }
+        2 -> {
+            val a = Offset(w * 0.12f, h * 0.7f)
+            val b = Offset(w * 0.48f, h * 0.28f)
+            val c = Offset(w * 0.88f, h * 0.6f)
+            drawLine(gold.copy(alpha = 0.8f), a, b, strokeWidth = dp1, cap = StrokeCap.Round)
+            drawLine(gold.copy(alpha = 0.8f), b, c, strokeWidth = dp1, cap = StrokeCap.Round)
+            drawCircle(star, radius = w * 0.08f, center = a)
+            drawCircle(star, radius = w * 0.1f, center = b)
+            drawCircle(star, radius = w * 0.08f, center = c)
+        }
+        3 -> {
+            val c = Offset(w / 2f, h / 2f)
+            drawLine(gold, Offset(w * 0.4f, h * 0.6f), Offset(w * 0.12f, h * 0.88f), strokeWidth = dp1 * 1.1f, cap = StrokeCap.Round)
+            drawLine(gold, Offset(w * 0.6f, h * 0.4f), Offset(w * 0.88f, h * 0.12f), strokeWidth = dp1 * 1.1f, cap = StrokeCap.Round)
+            drawLine(gold, Offset(w * 0.12f, h * 0.88f), Offset(w * 0.12f, h * 0.66f), strokeWidth = dp1 * 1.1f, cap = StrokeCap.Round)
+            drawLine(gold, Offset(w * 0.12f, h * 0.88f), Offset(w * 0.34f, h * 0.88f), strokeWidth = dp1 * 1.1f, cap = StrokeCap.Round)
+            drawLine(gold, Offset(w * 0.88f, h * 0.12f), Offset(w * 0.66f, h * 0.12f), strokeWidth = dp1 * 1.1f, cap = StrokeCap.Round)
+            drawLine(gold, Offset(w * 0.88f, h * 0.12f), Offset(w * 0.88f, h * 0.34f), strokeWidth = dp1 * 1.1f, cap = StrokeCap.Round)
+            drawCircle(star, radius = w * 0.07f, center = c)
+        }
+        4 -> {
+            drawCircle(star, radius = w * 0.1f, center = Offset(w / 2f, h / 2f))
+            drawCircle(gold, radius = w * 0.3f, center = Offset(w / 2f, h / 2f), style = Stroke(width = dp1))
+        }
+        else -> {
+            drawCircle(gold.copy(alpha = 0.35f), radius = w * 0.44f, center = Offset(w / 2f, h / 2f), style = Stroke(width = dp1 * 0.7f))
+            drawCircle(gold.copy(alpha = 0.7f), radius = w * 0.3f, center = Offset(w / 2f, h / 2f), style = Stroke(width = dp1 * 0.9f))
+            drawCircle(star, radius = w * 0.11f, center = Offset(w / 2f, h / 2f))
+        }
+    }
+}
+
 private fun ease(x: Float): Float {
     val t = x.coerceIn(0f, 1f)
     return 1f - (1f - t) * (1f - t) * (1f - t)
@@ -632,7 +937,8 @@ private fun DrawScope.drawSkyScene(
     calm: Boolean,
     meteor: Float,
     meteorPath: FloatArray,
-    labelPaint: Paint
+    labelPaint: Paint,
+    labels: SkyLabels
 ) {
     val w = size.width
     val h = size.height
@@ -805,18 +1111,78 @@ private fun DrawScope.drawSkyScene(
         }
     }
 
-    // Engraved constellation names (crisp at any zoom: drawn at a fixed size).
+    // v2.8.2 constellation names, dumb-proof: "Thrillers · 7 books" with the poetic name small beneath.
+    // Fixed size (crisp at any zoom), kept inside the frame and nudged apart if two would collide.
     val canvas = drawContext.canvas.nativeCanvas
-    labelPaint.textSize = 9.5f * 1.sp.toPx()
+    val rects = labels.rects
+    var used = 0
+    val margin = 12f * dp1
     sky.clusters.forEachIndexed { ci, cl ->
-        val lx = (cl.labelX * w - w / 2f) * z + w / 2f + px
-        val ly = (cl.labelY * h - h / 2f) * z + h / 2f + py
-        if (lx < -w * 0.3f || lx > w * 1.3f || ly < 0f || ly > h + 20f * dp1) return@forEachIndexed
+        val pl = labels.plain[ci]
+        val po = labels.poetic[ci]
+        val plW = pl.size.width.toFloat()
+        val poW = po.size.width.toFloat()
+        val bw = maxOf(plW, poW)
+        val plH = pl.size.height.toFloat()
+        val bh = plH + po.size.height.toFloat() - dp1
+        val ax = (cl.labelX * w - w / 2f) * z + w / 2f + px
+        val ay = (cl.labelY * h - h / 2f) * z + h / 2f + py
+        if (ax < -bw || ax > w + bw || ay < -bh * 2f || ay > h + bh * 2f) return@forEachIndexed
+        val maxLeft = (w - margin - bw).coerceAtLeast(margin)
+        val maxTop = (h - margin - bh).coerceAtLeast(margin)
+        val left = (ax - bw / 2f).coerceIn(margin, maxLeft)
+        var top = (if (cl.labelAbove) ay + 4f * dp1 - bh else ay - 14f * dp1).coerceIn(margin, maxTop)
+        if (rectsOverlap(rects, used, left, top, left + bw, top + bh)) {
+            val down = (top + bh + 2f * dp1).coerceAtMost(maxTop)
+            val up = (top - bh - 2f * dp1).coerceAtLeast(margin)
+            top = if (!rectsOverlap(rects, used, left, down, left + bw, down + bh)) {
+                down
+            } else if (!rectsOverlap(rects, used, left, up, left + bw, up + bh)) {
+                up
+            } else {
+                top
+            }
+        }
+        putRect(rects, used, left - 2f * dp1, top - dp1, left + bw + 2f * dp1, top + bh + dp1)
+        used++
         val a = if (selCluster == -1 || selCluster == ci) 1f else 0.55f
-        labelPaint.color = look.labelShadow.copy(alpha = (if (look.night) 0.7f else 0.8f) * a).toArgb()
-        canvas.drawText(cl.engraved, lx, ly + dp1, labelPaint)
-        labelPaint.color = look.label.copy(alpha = 0.92f * a).toArgb()
-        canvas.drawText(cl.engraved, lx, ly, labelPaint)
+        drawHaloText(pl, left + (bw - plW) / 2f, top, look.label, look, cache.haloStroke, 0.96f * a)
+        drawHaloText(po, left + (bw - poW) / 2f, top + plH - dp1, look.label.copy(alpha = 0.62f), look, cache.haloStroke, a)
+    }
+
+    // v2.8.2 star titles: shown when zoomed in, fading out towards fit-to-screen. A simple screen-space
+    // collision pass lets the selected, loved and brighter stars win; titles never overlap names or each other.
+    val titleAlpha = skyLabelFade(z)
+    if (titleAlpha > 0.01f) {
+        val gap = 5f * dp1
+        val edge = 10f * dp1
+        val order = labels.order
+        for (k in -1 until order.size) {
+            val i = if (k < 0) selected else order[k]
+            if (i < 0 || i >= stars.size || (k >= 0 && i == selected)) continue
+            val s = stars[i]
+            val sx = (s.x * w - w / 2f) * z + w / 2f + px
+            val sy = (s.y * h - h / 2f) * z + h / 2f + py
+            if (sx < -edge || sx > w + edge || sy < edge || sy > h - edge) continue
+            val reveal = if (newFlags[i] && ignite < 1f) ((ignite - 0.5f) * 2f).coerceIn(0f, 1f) else 1f
+            if (reveal <= 0f) continue
+            val lay = labels.title(i)
+            val lw = lay.size.width.toFloat()
+            val lh = lay.size.height.toFloat()
+            val reach = (1.3f + 2.4f * s.size) * dp1 * zs * 1.4f + gap
+            val ty = sy - lh / 2f
+            var tx = sx + reach
+            var ok = tx + lw <= w - edge && !rectsOverlap(rects, used, tx, ty, tx + lw, ty + lh)
+            if (!ok) {
+                tx = sx - reach - lw
+                ok = tx >= edge && !rectsOverlap(rects, used, tx, ty, tx + lw, ty + lh)
+            }
+            if (!ok) continue
+            putRect(rects, used, tx - 2f * dp1, ty, tx + lw + 2f * dp1, ty + lh)
+            used++
+            val a = titleAlpha * reveal * (if (selCluster == -1 || selCluster == s.cluster) 1f else 0.6f)
+            drawHaloText(lay, tx, ty, look.titleInk, look, cache.haloStroke, a)
+        }
     }
 
     // A slow shooting star now and then.

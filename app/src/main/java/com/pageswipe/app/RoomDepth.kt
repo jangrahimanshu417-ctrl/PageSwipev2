@@ -89,7 +89,7 @@ class RoomScrollState {
  * The reading page over a painted room: a real wash only behind the top bar and the bottom bar, a light
  * one in the middle so the painting shows between the cards, and the room's header ornament.
  */
-fun Modifier.roomPageScrim(palette: ThemePalette, theme: AppVisualTheme): Modifier = this.drawWithCache {
+fun Modifier.roomPageScrim(palette: ThemePalette, theme: AppVisualTheme, glass: RoomViewState? = null): Modifier = this.drawWithCache {
     val d = density
     val h = size.height.coerceAtLeast(1f)
     val light = !palette.isDarkTheme
@@ -99,15 +99,27 @@ fun Modifier.roomPageScrim(palette: ThemePalette, theme: AppVisualTheme): Modifi
     val topBand = (118f * d / h).coerceIn(0.05f, 0.4f)
     val botBand = (104f * d / h).coerceIn(0.05f, 0.4f)
     val surface = palette.pageSurface
-    val brush = Brush.verticalGradient(
-        0f to surface.copy(alpha = topA),
-        topBand * 0.55f to surface.copy(alpha = topA * 0.9f),
-        topBand to surface.copy(alpha = midA),
-        1f - botBand to surface.copy(alpha = midA),
-        1f to surface.copy(alpha = botA)
-    )
+    val brush = if (glass == null) {
+        Brush.verticalGradient(
+            0f to surface.copy(alpha = topA),
+            topBand * 0.55f to surface.copy(alpha = topA * 0.9f),
+            topBand to surface.copy(alpha = midA),
+            1f - botBand to surface.copy(alpha = midA),
+            1f to surface.copy(alpha = botA)
+        )
+    } else {
+        // v2.8.2: the bars keep their wash on top of an even veil whose strength follows the reading glass.
+        Brush.verticalGradient(
+            0f to surface.copy(alpha = topA),
+            topBand * 0.55f to surface.copy(alpha = topA * 0.9f),
+            topBand to surface.copy(alpha = 0f),
+            1f - botBand to surface.copy(alpha = 0f),
+            1f to surface.copy(alpha = botA)
+        )
+    }
     val header = RoomHeader(theme, palette, d, size.width)
     onDrawBehind { // kt_check:ignore (CacheDrawScope member)
+        if (glass != null) drawRect(surface.copy(alpha = RoomGlass.veilAlpha(glass.glass, !light)))
         drawRect(brush)
         drawRoomHeader(header)
     }
@@ -345,14 +357,18 @@ fun RoomNearLayer(
     val tiltPx = with(density) { ROOM_TILT_PARALLAX.toPx() } * 2f
     val scrollMaxPx = with(density) { ROOM_SCROLL_PARALLAX.toPx() } * 2f
     val seed = remember(theme) { theme.ordinal * 13.7f }
+    val view = LocalRoomView.current
     Box(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
-                if (!calm) {
-                    translationX = -(tilt?.roll ?: 0f) * tiltPx
-                    translationY = -(tilt?.pitch ?: 0f) * tiltPx + (scroll?.shift(scrollMaxPx) ?: 0f)
+                // v2.8.2: scaled by the reader's room depth (Off = still); quieter behind frosted glass.
+                val k = view.depth
+                if (!calm && k > 0f) {
+                    translationX = -(tilt?.roll ?: 0f) * tiltPx * k
+                    translationY = -(tilt?.pitch ?: 0f) * tiltPx * k + (scroll?.shift(scrollMaxPx * k) ?: 0f)
                 }
+                alpha = RoomGlass.lifeAlpha(view.glass)
             }
             .drawWithCache {
                 val c = NearCache(size.width, size.height, this.density)

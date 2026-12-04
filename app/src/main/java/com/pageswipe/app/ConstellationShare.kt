@@ -50,7 +50,7 @@ object ReadingSkyShare {
         val left = 70f
         val top = 300f
         val skyW = wf - 140f
-        val skyH = 1000f
+        val skyH = 940f
         val glow = Paint(Paint.ANTI_ALIAS_FLAG)
         if (night) {
             SkyLook.WISPS.forEachIndexed { i, wsp ->
@@ -148,20 +148,36 @@ object ReadingSkyShare {
         }
         glow.shader = null
 
-        // Constellation names on the sky.
-        val engraved = ShareImage.paint(look.label.toArgb(), 25f, serif = true).apply {
-            letterSpacing = 0.16f
+        // Constellation names on the sky (v2.8.2): the plain genre and count first, the poetic name small beneath.
+        val plain = ShareImage.paint(look.label.toArgb(), 30f, serif = true, bold = true).apply {
+            letterSpacing = 0.03f
             textAlign = Paint.Align.CENTER
         }
-        val engravedShadow = ShareImage.paint(look.labelShadow.copy(alpha = 0.7f).toArgb(), 25f, serif = true).apply {
-            letterSpacing = 0.16f
+        val halo = ShareImage.paint(look.labelShadow.copy(alpha = if (night) 0.75f else 0.85f).toArgb(), 30f, serif = true, bold = true).apply {
+            letterSpacing = 0.03f
             textAlign = Paint.Align.CENTER
+            style = Paint.Style.STROKE
+            strokeWidth = 7f
+            strokeJoin = Paint.Join.ROUND
+        }
+        val poetic = ShareImage.paint(look.label.copy(alpha = 0.62f).toArgb(), 21f, serif = true, italic = true).apply {
+            textAlign = Paint.Align.CENTER
+        }
+        val poeticHalo = ShareImage.paint(look.labelShadow.copy(alpha = if (night) 0.6f else 0.75f).toArgb(), 21f, serif = true, italic = true).apply {
+            textAlign = Paint.Align.CENTER
+            style = Paint.Style.STROKE
+            strokeWidth = 5f
+            strokeJoin = Paint.Join.ROUND
         }
         sky.clusters.forEach { cl ->
-            val x = left + cl.labelX * skyW
-            val y = top + cl.labelY * skyH
-            canvas.drawText(cl.engraved, x, y + 2f, engravedShadow)
-            canvas.drawText(cl.engraved, x, y, engraved)
+            val half = plain.measureText(cl.plainLabel) / 2f
+            val lo = left + half + 10f
+            val x = (left + cl.labelX * skyW).coerceIn(lo, maxOf(lo, left + skyW - half - 10f))
+            val y = top + cl.labelY * skyH - (if (cl.labelAbove) 22f else 0f)
+            canvas.drawText(cl.plainLabel, x, y, halo)
+            canvas.drawText(cl.plainLabel, x, y, plain)
+            canvas.drawText(cl.family.name, x, y + 28f, poeticHalo)
+            canvas.drawText(cl.family.name, x, y + 28f, poetic)
         }
 
         // Frame.
@@ -182,19 +198,25 @@ object ReadingSkyShare {
         ShareImage.drawCentered(canvas, sky.headline, wf / 2f, 280f, sub)
 
         // The constellations, listed like an atlas index.
+        // v2.8.2: plain genre + count, with the poetic name small and dimmer underneath.
         val list = sky.clusters.sortedByDescending { it.stars.size }.take(10)
-        val item = ShareImage.paint(titleColor.copy(alpha = 0.9f).toArgb(), 27f, serif = true).apply { letterSpacing = 0.1f }
+        val item = ShareImage.paint(titleColor.copy(alpha = 0.92f).toArgb(), 29f, serif = true, bold = true)
         val count = ShareImage.paint(look.label.toArgb(), 25f, serif = true, italic = true)
+        val small = ShareImage.paint(look.label.copy(alpha = 0.6f).toArgb(), 20f, serif = true, italic = true)
         val colW = (wf - 200f) / 2f
         list.forEachIndexed { i, cl ->
             val col = i % 2
             val row = i / 2
             val x = 100f + col * colW
-            val y = top + skyH + 70f + row * 46f
-            val name = ShareImage.wrap(cl.engraved, item, colW - 90f, 1).firstOrNull() ?: cl.engraved
+            val y = top + skyH + 70f + row * 58f
+            val n = cl.stars.size
+            val countText = "$n ${if (n == 1) "book" else "books"}"
+            val countW = count.measureText(countText)
+            val name = ShareImage.wrap(cl.family.plain, item, colW - 60f - countW, 1).firstOrNull() ?: cl.family.plain
             canvas.drawText(name, x, y, item)
-            val n = cl.stars.size.toString()
-            canvas.drawText(n, x + colW - 40f - count.measureText(n), y, count)
+            canvas.drawText(countText, x + colW - 40f - countW, y, count)
+            val poem = ShareImage.wrap(cl.family.name, small, colW - 50f, 1).firstOrNull() ?: cl.family.name
+            canvas.drawText(poem, x, y + 25f, small)
         }
 
         val footer = ShareImage.paint(look.brass.toArgb(), 24f, serif = true, italic = true).apply { letterSpacing = 0.08f }

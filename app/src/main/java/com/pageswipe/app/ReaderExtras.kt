@@ -57,7 +57,13 @@ data class ReaderExtras(
     val morningNotifyHour: Int = 8,
     val morningNotifyMinute: Int = 0,
     /** v2.8.1: the one-time "both notifications on for readers who already allow notifications" step ran. */
-    val notifyDefaultsApplied: Boolean = false
+    val notifyDefaultsApplied: Boolean = false,
+    /** v2.8.2: room depth, tilt and scroll parallax of the painted rooms: 0 = Off, 0.35 = Subtle, 1 = Strong. */
+    val parallaxStrength: Float = 0.35f,
+    /** v2.8.2: reading glass over the painted rooms: 0 = see the room, 0.55 = frosted, 1 = solid paper. */
+    val glassLevel: Float = 0.55f,
+    /** v2.8.2 discovery mix ("Comfort ↔ Adventure"): share of wildcards in each new batch; 0.3 = 70% DNA matches. */
+    val discoveryAdventure: Float = 0.3f
 ) {
     fun withPlates(ids: Collection<String>, at: Long): ReaderExtras {
         val fresh = ids.filter { it !in bookplates }
@@ -121,6 +127,10 @@ data class ReaderExtras(
 }
 
 object ReaderExtrasJson {
+    /** A saved 0..1 setting, or [fallback] when missing or not a number. */
+    private fun unitFloat(v: Double, fallback: Float): Float =
+        if (v.isNaN() || v.isInfinite()) fallback else v.toFloat().coerceIn(0f, 1f)
+
     /** Null when everything is at its default, so nothing new is written for readers who never used v2.5 extras. */
     fun toJson(e: ReaderExtras): JSONObject? {
         val defaults = ReaderExtras()
@@ -161,6 +171,9 @@ object ReaderExtrasJson {
         if (e.morningNotifyHour != defaults.morningNotifyHour) o.put("morningNotifyHour", e.morningNotifyHour)
         if (e.morningNotifyMinute != defaults.morningNotifyMinute) o.put("morningNotifyMinute", e.morningNotifyMinute)
         if (e.notifyDefaultsApplied) o.put("notifyDefaultsApplied", true)
+        if (e.parallaxStrength != defaults.parallaxStrength) o.put("parallaxStrength", e.parallaxStrength.toDouble())
+        if (e.glassLevel != defaults.glassLevel) o.put("glassLevel", e.glassLevel.toDouble())
+        if (e.discoveryAdventure != defaults.discoveryAdventure) o.put("discoveryAdventure", e.discoveryAdventure.toDouble())
         if (e.focusLog.isNotEmpty()) {
             val focus = JSONObject()
             e.focusLog.forEach { (day, min) -> focus.put(day.toString(), min) }
@@ -229,7 +242,10 @@ object ReaderExtrasJson {
                 morningNotify = o.optBoolean("morningNotify", false),
                 morningNotifyHour = o.optInt("morningNotifyHour", 8).coerceIn(0, 23),
                 morningNotifyMinute = o.optInt("morningNotifyMinute", 0).coerceIn(0, 59),
-                notifyDefaultsApplied = o.optBoolean("notifyDefaultsApplied", false)
+                notifyDefaultsApplied = o.optBoolean("notifyDefaultsApplied", false),
+                parallaxStrength = unitFloat(o.optDouble("parallaxStrength", 0.35), 0.35f),
+                glassLevel = unitFloat(o.optDouble("glassLevel", 0.55), 0.55f),
+                discoveryAdventure = unitFloat(o.optDouble("discoveryAdventure", 0.3), 0.3f)
             )
         }.getOrDefault(ReaderExtras())
     }

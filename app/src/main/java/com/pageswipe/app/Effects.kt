@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -47,65 +48,99 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
+import kotlin.math.sign
 
 // ---------------------------------------------------------------------------
 // v2.6 effects: one shared tilt sensor for the app, the gold-foil sheen on covers,
 // the silk ribbon bookmark, paper grain, deckled edges and ink bleed.
 // ---------------------------------------------------------------------------
 
-/** Phone tilt relative to how it is usually held, each in -1..1, smoothed. Read only while drawing. */
+/**
+ * Phone tilt relative to how it is usually held, each in -1..1. Read only while drawing (inside
+ * graphicsLayer / draw lambdas) so tilting never recomposes. v2.8.2: the sensor only sets a target;
+ * a frame-synced, critically damped follower moves [roll] and [pitch], so motion is smooth at any
+ * display refresh rate and settles without overshoot.
+ */
 @Stable
 class TiltState {
     var roll by mutableFloatStateOf(0f)
     var pitch by mutableFloatStateOf(0f)
+    internal var targetRoll = 0f
+    internal var targetPitch = 0f
+    internal val wake = Channel<Unit>(Channel.CONFLATED)
 }
 
-/** The one app-wide tilt source; null when tilt effects are off (calm motion) or not provided. */
+/** The one app-wide tilt source; null when tilt effects are off (calm motion, room depth Off) or not provided. */
 val LocalTilt = staticCompositionLocalOf<TiltState?> { null }
 
 private class TiltListener(private val state: TiltState, private val rotationVector: Boolean) : SensorEventListener {
     private val matrix = FloatArray(9)
-    private val orientation = FloatArray(3)
+    private var lastNanos = 0L
+    private var filtRoll = 0f
+    private var filtPitch = 0f
     private var baseRoll = Float.NaN
     private var basePitch = Float.NaN
-    private var smoothRoll = 0f
-    private var smoothPitch = 0f
 
     override fun onSensorChanged(event: SensorEvent) {
-        val rawRoll: Float
-        val rawPitch: Float
+        // "Up" in the phone's own axes: smooth at every angle (no gimbal jumps when the phone is upright).
+        val upX: Float
+        val upY: Float
         if (rotationVector) {
             SensorManager.getRotationMatrixFromVector(matrix, event.values)
-            SensorManager.getOrientation(matrix, orientation)
-            rawRoll = orientation[2]
-            rawPitch = orientation[1]
+            upX = matrix[6]
+            upY = matrix[7]
         } else {
-            rawRoll = -event.values[0] / SensorManager.GRAVITY_EARTH
-            rawPitch = event.values[1] / SensorManager.GRAVITY_EARTH
+            upX = (event.values[0] / SensorManager.GRAVITY_EARTH).coerceIn(-1f, 1f)
+            upY = (event.values[1] / SensorManager.GRAVITY_EARTH).coerceIn(-1f, 1f)
         }
+        val rawRoll = -upX
+        val rawPitch = upY
+        val now = event.timestamp
+        val dt = if (lastNanos == 0L) 0f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+        lastNanos = now
         if (baseRoll.isNaN()) {
             baseRoll = rawRoll
             basePitch = rawPitch
+            filtRoll = rawRoll
+            filtPitch = rawPitch
         }
-        // The rest position follows slowly, so the sheen answers movement and drifts home.
-        baseRoll += (rawRoll - baseRoll) * 0.02f
-        basePitch += (rawPitch - basePitch) * 0.02f
-        val r = ((rawRoll - baseRoll) / 0.35f).coerceIn(-1f, 1f)
-        val p = ((rawPitch - basePitch) / 0.35f).coerceIn(-1f, 1f)
-        smoothRoll += (r - smoothRoll) * 0.3f
-        smoothPitch += (p - smoothPitch) * 0.3f
-        state.roll = smoothRoll
-        state.pitch = smoothPitch
+        // Low-pass (heavier for the noisier accelerometer), then a slow drift of the rest position home.
+        val lpTau = if (rotationVector) 0.04f else 0.12f
+        val lp = 1f - exp(-dt / lpTau)
+        filtRoll += (rawRoll - filtRoll) * lp
+        filtPitch += (rawPitch - filtPitch) * lp
+        val home = 1f - exp(-dt / 5f)
+        baseRoll += (filtRoll - baseRoll) * home
+        basePitch += (filtPitch - basePitch) * home
+        state.targetRoll = deadZone((filtRoll - baseRoll) / 0.35f)
+        state.targetPitch = deadZone((filtPitch - basePitch) / 0.35f)
+        state.wake.trySend(Unit)
+    }
+
+    /** Hand tremor stays still: a small soft dead-zone, then the usual range. */
+    private fun deadZone(v: Float): Float {
+        val a = abs(v)
+        if (a <= TILT_DEAD_ZONE) return 0f
+        return (sign(v) * (a - TILT_DEAD_ZONE) / (1f - TILT_DEAD_ZONE)).coerceIn(-1f, 1f)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 }
 
+private const val TILT_DEAD_ZONE = 0.035f
+
+/** Follower stiffness (rad/s): about 0.45 s to settle, no overshoot. */
+private const val TILT_OMEGA = 9f
+
 /**
- * Registers ONE tilt listener (game rotation vector, else accelerometer) while the screen is resumed
- * and [enabled]; unregisters on pause and when it leaves the composition.
+ * Registers ONE tilt listener (game rotation vector, else accelerometer, at the game rate) while the
+ * screen is resumed and [enabled]; unregisters on pause, when disabled and when it leaves the
+ * composition. A frame loop eases the drawn values towards the sensor and sleeps once they settle.
  */
 @Composable
 fun rememberTiltState(enabled: Boolean): TiltState {
@@ -120,7 +155,7 @@ fun rememberTiltState(enabled: Boolean): TiltState {
         var registered = false
         fun register() {
             if (!registered && enabled && sm != null && sensor != null) {
-                registered = sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+                registered = sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
             }
         }
         fun unregister() {
@@ -139,12 +174,44 @@ fun rememberTiltState(enabled: Boolean): TiltState {
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) register()
         lifecycleOwner.lifecycle.addObserver(observer)
         if (!enabled) {
-            state.roll = 0f
-            state.pitch = 0f
+            state.targetRoll = 0f
+            state.targetPitch = 0f
+            state.wake.trySend(Unit)
         }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             unregister()
+        }
+    }
+    LaunchedEffect(state) {
+        var vRoll = 0f
+        var vPitch = 0f
+        var last = 0L
+        while (true) {
+            val settled = abs(state.targetRoll - state.roll) < 0.0005f && abs(state.targetPitch - state.pitch) < 0.0005f &&
+                abs(vRoll) < 0.004f && abs(vPitch) < 0.004f
+            if (settled) {
+                if (state.roll != state.targetRoll) state.roll = state.targetRoll
+                if (state.pitch != state.targetPitch) state.pitch = state.targetPitch
+                vRoll = 0f
+                vPitch = 0f
+                last = 0L
+                state.wake.receive()
+                continue
+            }
+            val now = withFrameNanos { it }
+            val dt = if (last == 0L) 1f / 60f else ((now - last) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+            last = now
+            // Exact critically damped step towards the target (frame-rate independent).
+            val e = exp(-TILT_OMEGA * dt)
+            val dr = state.roll - state.targetRoll
+            val kr = (vRoll + TILT_OMEGA * dr) * dt
+            state.roll = state.targetRoll + (dr + kr) * e
+            vRoll = (vRoll - TILT_OMEGA * kr) * e
+            val dp = state.pitch - state.targetPitch
+            val kp = (vPitch + TILT_OMEGA * dp) * dt
+            state.pitch = state.targetPitch + (dp + kp) * e
+            vPitch = (vPitch - TILT_OMEGA * kp) * e
         }
     }
     return state

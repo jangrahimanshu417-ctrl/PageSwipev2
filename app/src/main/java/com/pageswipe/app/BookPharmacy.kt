@@ -384,6 +384,7 @@ fun BookPharmacyCard(
             palette = palette,
             calmMotion = calmMotion,
             kicker = "Book Pharmacy · " + feeling.label,
+            moodKey = feeling.key,
             story = current,
             canAnother = feeling.stories.size > 1,
             onAnother = { story = PharmacyLibrary.nextStory(context, feeling, current.id) },
@@ -447,6 +448,7 @@ fun QuickReadDialog(palette: ThemePalette, onReadingLogged: (Int, Long) -> Unit,
             palette = palette,
             calmMotion = calmMotion,
             kicker = "Three minutes of reading",
+            moodKey = current.first.key,
             story = current.second,
             canAnother = true,
             onAnother = {
@@ -488,6 +490,7 @@ private fun PharmacyStoryReader(
     palette: ThemePalette,
     calmMotion: Boolean,
     kicker: String,
+    moodKey: String,
     story: PharmacyStory,
     canAnother: Boolean,
     onAnother: () -> Unit,
@@ -513,6 +516,8 @@ private fun PharmacyStoryReader(
     val timedWords = remember { intArrayOf(story.words) }
     val closed = remember { booleanArrayOf(false) }
     val switching = remember { booleanArrayOf(false) }
+    var celebrating by remember { mutableStateOf(false) }
+    var readerHidden by remember { mutableStateOf(false) }
     val contentAlpha = remember { Animatable(if (calmMotion) 1f else 0f) }
     val rise = with(LocalDensity.current) { 12.dp.toPx() }
     val latestLogged by rememberUpdatedState(onReadingLogged)
@@ -555,6 +560,9 @@ private fun PharmacyStoryReader(
             if (f > maxFraction[0]) maxFraction[0] = f
         }
     }
+    LaunchedEffect(Unit) {
+        SoftChime.prepare()
+    }
     LaunchedEffect(story.id) {
         scroll.scrollTo(0)
         fraction = 0f
@@ -580,8 +588,16 @@ private fun PharmacyStoryReader(
         onClose()
     }
 
+    // "Yes, thanks": log the reading now, then play the full-screen celebration; it closes the reader when done.
+    fun celebrate() {
+        if (closed[0] || celebrating) return
+        logTimed()
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        celebrating = true
+    }
+
     fun another() {
-        if (switching[0] || closed[0]) return
+        if (switching[0] || closed[0] || celebrating) return
         switching[0] = true
         scope.launch {
             if (!calmMotion) contentAlpha.animateTo(0f, tween(durationMillis = 220))
@@ -612,116 +628,128 @@ private fun PharmacyStoryReader(
     }
 
     Dialog(onDismissRequest = { close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(palette.pageSurface, palette.pageSecondary)))
-        ) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { close() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.secondaryText)
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = kicker.uppercase(),
-                        color = palette.accentGold,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 11.sp,
-                        letterSpacing = 1.6.sp,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PharmacySizeButton(palette, "A−", 13) { setSize(textSize - 1.5f) }
-                    Spacer(Modifier.width(6.dp))
-                    PharmacySizeButton(palette, "A+", 17) { setSize(textSize + 1.5f) }
-                }
+        Box(Modifier.fillMaxSize()) {
+            if (!readerHidden) {
                 Box(
                     Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(palette.accentGold.copy(alpha = 0.14f))
+                        .fillMaxSize()
+                        .background(Brush.verticalGradient(listOf(palette.pageSurface, palette.pageSecondary)))
                 ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                            .fillMaxHeight()
-                            .background(palette.accentGold)
-                    )
-                }
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(scroll),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Column(
+                    Column(Modifier.fillMaxSize()) {
+                        Row(
                             Modifier
-                                .widthIn(max = 640.dp)
                                 .fillMaxWidth()
-                                .graphicsLayer {
-                                    alpha = contentAlpha.value
-                                    translationY = (1f - contentAlpha.value) * rise
-                                }
-                                .padding(horizontal = 26.dp, vertical = 28.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            PharmacyStoryBody(palette, story, textSize)
-                            Spacer(Modifier.height(30.dp))
-                            Text(
-                                text = "Feeling a little lighter?",
-                                color = palette.primaryText,
-                                fontFamily = FontFamily.Serif,
-                                fontStyle = FontStyle.Italic,
-                                fontSize = 21.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                                verticalAlignment = Alignment.CenterVertically
+                            Box(
+                                Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) { close() },
+                                contentAlignment = Alignment.Center
                             ) {
-                                MorningButton(palette, "Yes, thanks", filled = true) { close() }
-                                if (canAnother) {
-                                    MorningButton(palette, "Another story", filled = false) { another() }
+                                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.secondaryText)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = kicker.uppercase(),
+                                color = palette.accentGold,
+                                fontFamily = FontFamily.Serif,
+                                fontSize = 11.sp,
+                                letterSpacing = 1.6.sp,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            PharmacySizeButton(palette, "A−", 13) { setSize(textSize - 1.5f) }
+                            Spacer(Modifier.width(6.dp))
+                            PharmacySizeButton(palette, "A+", 17) { setSize(textSize + 1.5f) }
+                        }
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .background(palette.accentGold.copy(alpha = 0.14f))
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                                    .fillMaxHeight()
+                                    .background(palette.accentGold)
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        ) {
+                            Column(
+                                Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(scroll),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Column(
+                                    Modifier
+                                        .widthIn(max = 640.dp)
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            alpha = contentAlpha.value
+                                            translationY = (1f - contentAlpha.value) * rise
+                                        }
+                                        .padding(horizontal = 26.dp, vertical = 28.dp)
+                                ) {
+                                    PharmacyStoryBody(palette, story, textSize)
+                                    Spacer(Modifier.height(30.dp))
+                                    Text(
+                                        text = "Feeling a little lighter?",
+                                        color = palette.primaryText,
+                                        fontFamily = FontFamily.Serif,
+                                        fontStyle = FontStyle.Italic,
+                                        fontSize = 21.sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Spacer(Modifier.height(14.dp))
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        MorningButton(palette, "Yes, thanks", filled = true) { celebrate() }
+                                        if (canAnother) {
+                                            MorningButton(palette, "Another story", filled = false) { another() }
+                                        }
+                                    }
+                                    if (book != null) {
+                                        Spacer(Modifier.height(34.dp))
+                                        PharmacyLaterBook(palette, book, bookSaved, onSaveBook)
+                                    }
+                                    Spacer(Modifier.height(36.dp))
                                 }
                             }
-                            if (book != null) {
-                                Spacer(Modifier.height(34.dp))
-                                PharmacyLaterBook(palette, book, bookSaved, onSaveBook)
-                            }
-                            Spacer(Modifier.height(36.dp))
                         }
+                        val minutesLeft = ((story.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()
+                        Text(
+                            text = if (fraction >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left",
+                            color = palette.secondaryText,
+                            fontFamily = FontFamily.Serif,
+                            fontStyle = FontStyle.Italic,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp)
+                        )
                     }
                 }
-                val minutesLeft = ((story.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()
-                Text(
-                    text = if (fraction >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left",
-                    color = palette.secondaryText,
-                    fontFamily = FontFamily.Serif,
-                    fontStyle = FontStyle.Italic,
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 10.dp)
+            }
+            if (celebrating) {
+                PharmacyCelebration(
+                    moodKey = moodKey,
+                    calmMotion = calmMotion,
+                    onCovered = { readerHidden = true },
+                    onFinished = { close() }
                 )
             }
         }

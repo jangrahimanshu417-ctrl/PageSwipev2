@@ -1,19 +1,15 @@
 package com.pageswipe.app
 
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.text.TextPaint
-import android.text.TextUtils
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
+import android.graphics.Bitmap
+import android.view.View
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,40 +18,74 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.CacheDrawScope
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.floor
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 // ---------------------------------------------------------------------------
-// v2.8.1 Reading DNA "Your clothbound shelf": the reader's favourites as real
-// cloth-bound spines on a walnut shelf. Widths follow page counts, titles are
-// set vertically in foil small caps with the author's surname at the foot, the
-// odd book leans, and a brass bookend closes each shelf. Tap a spine to open it.
+// Reading DNA "Your clothbound shelf": the reader's favourites as real cloth-bound
+// spines on a walnut shelf. Widths follow page counts, the TITLE runs up the spine
+// in foil (as large as fits, stepped down for long titles, two lines on wide
+// spines, ellipsis only when truly needed) and the author's surname sits small on
+// a label band at the foot. The odd book leans; a brass bookend closes each row.
+//
+// v2.8.2 performance rebuild (it used to stutter): each shelf row is ONE cached
+// drawing instead of 24+ composables with per-spine shadows, clips, clicks and
+// position callbacks. All layout, text measuring (TextLayoutResults), brushes and
+// paths are computed once; the row is recorded into its own graphics layer, so
+// scrolling only moves a finished picture. Nothing animates. One tap handler
+// hit-tests the spines.
 // ---------------------------------------------------------------------------
 
 private val WoodTop = Color(0xFF8A5A34)
@@ -93,41 +123,274 @@ private fun spineHash(id: String, salt: Int): Float {
     return (h and 0xFFFF) / 65535f
 }
 
-private fun spineWidth(b: BookVolume): Dp =
-    if (b.pages > 0) (22f + b.pages / 28f).coerceIn(22f, 40f).dp else (25f + spineHash(b.id, 1) * 9f).dp
+/** Spine width in dp, from the page count. */
+private fun spineWidthDp(b: BookVolume): Float =
+    if (b.pages > 0) (22f + b.pages / 28f).coerceIn(22f, 40f) else 25f + spineHash(b.id, 1) * 9f
 
-private fun spineHeight(b: BookVolume): Dp =
-    (114f + spineHash(b.id, 2) * 28f + (if (b.pages > 600) 6f else 0f)).coerceAtMost(150f).dp
+/** Spine height in dp. */
+private fun spineHeightDp(b: BookVolume): Float =
+    (114f + spineHash(b.id, 2) * 28f + (if (b.pages > 600) 6f else 0f)).coerceAtMost(150f)
 
 private fun surname(author: String): String {
     val clean = author.split(",", "&", " and ").firstOrNull()?.trim().orEmpty()
     return clean.split(" ").lastOrNull { it.isNotBlank() }?.trim(' ', '.')?.uppercase().orEmpty()
 }
 
-private class SpinePaints(density: Float) {
-    val title = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-        letterSpacing = 0.08f
-        textAlign = Paint.Align.CENTER
+private const val ROW_H_DP = 186f
+private const val PLANK_DP = 15f
+private const val START_PAD_DP = 14f
+private const val END_PAD_DP = 10f
+private const val GAP_DP = 1.5f
+private const val LEAN_GAP_DP = 3f
+private const val BOOKEND_GAP_DP = 4f
+private const val BOOKEND_W_DP = 30f
+private const val BOOKEND_H_DP = 104f
+
+/** One laid-out spine. Positions in px within its row strip; text measured once. */
+private class ShelfSpine(
+    val book: BookVolume,
+    val x: Float,
+    val w: Float,
+    val h: Float,
+    val lean: Boolean,
+    val foil: Color,
+    val shade: Color,
+    val label: Color,
+    val title: TextLayoutResult,
+    /** Centre of the title along the spine (local y from the spine's top). */
+    val titleMid: Float,
+    val author: TextLayoutResult?,
+    val bandTop: Float,
+    val bandBottom: Float
+)
+
+private class ShelfStrip(
+    val spines: List<ShelfSpine>,
+    val width: Float,
+    /** The y where the books stand (top of the plank). */
+    val base: Float,
+    val bookendX: Float,
+    val bookendW: Float,
+    val bookendH: Float,
+    val description: String
+)
+
+private fun spOf(dpValue: Float, fontScale: Float): TextUnit = (dpValue / fontScale).sp
+
+private fun halfDown(v: Float): Float = floor(v * 2f) / 2f
+
+private fun spineTitleStyle(sizeDp: Float, fontScale: Float, caps: Boolean, lineDp: Float = 0f): TextStyle =
+    TextStyle(
+        fontFamily = FontFamily.Serif,
+        fontWeight = FontWeight.Bold,
+        fontSize = spOf(sizeDp, fontScale),
+        letterSpacing = spOf(if (caps) 0.7f else 0.2f, fontScale),
+        textAlign = TextAlign.Center,
+        lineHeight = if (lineDp > 0f) spOf(lineDp, fontScale) else TextUnit.Unspecified
+    )
+
+/**
+ * The title as large as it fits along [avail] px (and across [across] px): foil capitals first,
+ * then the narrower mixed case stepped down to 8dp, then two lines on wide spines, and only then
+ * a single line with an ellipsis.
+ */
+private fun fitSpineTitle(raw: String, avail: Float, across: Float, d: Float, fs: Float, m: TextMeasurer): TextLayoutResult {
+    val text = raw.ifEmpty { "Untitled" }
+    val cap = minOf(11f, across / (1.3f * d)).coerceAtLeast(6f)
+    val caps = text.uppercase()
+    val probe = m.measure(caps, style = spineTitleStyle(cap, fs, true), softWrap = false, maxLines = 1)
+    if (probe.size.width <= avail) return probe
+    val capsFit = cap * avail / probe.size.width.coerceAtLeast(1)
+    if (capsFit >= 9f) {
+        val r = m.measure(caps, style = spineTitleStyle(halfDown(capsFit), fs, true), softWrap = false, maxLines = 1)
+        if (r.size.width <= avail) return r
     }
-    val author = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-        letterSpacing = 0.1f
-        textAlign = Paint.Align.CENTER
+    val mixCap = minOf(10.5f, cap)
+    val probe2 = m.measure(text, style = spineTitleStyle(mixCap, fs, false), softWrap = false, maxLines = 1)
+    if (probe2.size.width <= avail) return probe2
+    val mixFit = mixCap * avail / probe2.size.width.coerceAtLeast(1)
+    if (mixFit >= 8f) {
+        val r = m.measure(text, style = spineTitleStyle(halfDown(mixFit), fs, false), softWrap = false, maxLines = 1)
+        if (r.size.width <= avail) return r
     }
-    val shadow = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-        letterSpacing = 0.08f
-        textAlign = Paint.Align.CENTER
+    val maxW = avail.toInt().coerceAtLeast(1)
+    val two = minOf(9f, across / (2.4f * d))
+    if (two >= 7.5f) {
+        return m.measure(
+            text,
+            style = spineTitleStyle(two, fs, false, two * 1.12f),
+            overflow = TextOverflow.Ellipsis,
+            softWrap = true,
+            maxLines = 2,
+            constraints = Constraints(maxWidth = maxW)
+        )
     }
-    val d: Float = density
+    return m.measure(
+        text,
+        style = spineTitleStyle(minOf(8f, cap), fs, false),
+        overflow = TextOverflow.Ellipsis,
+        softWrap = true,
+        maxLines = 1,
+        constraints = Constraints(maxWidth = maxW)
+    )
+}
+
+private fun layoutSpine(b: BookVolume, x: Float, w: Float, h: Float, lean: Boolean, d: Float, fs: Float, m: TextMeasurer): ShelfSpine {
+    val foil = legibleFoil(b.bindingColor, b.foilColor)
+    val lightFoil = foil.luminance() > 0.4f
+    val headEnd = 14f * d
+    val tailStart = h - 14f * d
+    val across = w - 6f * d
+    val bandBottom = tailStart + 1f * d
+    var bandTop = bandBottom
+    var author: TextLayoutResult? = null
+    val name = surname(b.author)
+    if (name.isNotEmpty()) {
+        val style = TextStyle(
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Medium,
+            fontSize = spOf(if (w < 26f * d) 6.4f else 7f, fs),
+            letterSpacing = spOf(0.5f, fs),
+            textAlign = TextAlign.Center
+        )
+        val maxLen = minOf(42f * d, (tailStart - headEnd) * 0.3f)
+        var a = m.measure(name, style = style, softWrap = false, maxLines = 1)
+        if (a.size.width > maxLen) {
+            a = m.measure(
+                name,
+                style = style,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = true,
+                maxLines = 1,
+                constraints = Constraints(maxWidth = maxLen.toInt().coerceAtLeast(1))
+            )
+        }
+        author = a
+        bandTop = bandBottom - a.size.width - 10f * d
+    }
+    val titleStart = headEnd + 1f * d
+    val titleEnd = bandTop - 5f * d
+    val avail = (titleEnd - titleStart).coerceAtLeast(12f * d)
+    val title = fitSpineTitle(b.title.trim(), avail, across, d, fs, m)
+    return ShelfSpine(
+        book = b,
+        x = x,
+        w = w,
+        h = h,
+        lean = lean,
+        foil = foil,
+        shade = if (lightFoil) Color.Black.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.25f),
+        label = if (lightFoil) lerp(b.bindingColor, Color.Black, 0.32f) else lerp(b.bindingColor, Color.White, 0.3f),
+        title = title,
+        titleMid = titleStart + (titleEnd - titleStart) / 2f,
+        author = author,
+        bandTop = bandTop,
+        bandBottom = bandBottom
+    )
+}
+
+private fun buildShelfStrip(books: List<BookVolume>, density: Density, m: TextMeasurer): ShelfStrip {
+    val d = density.density
+    val fs = density.fontScale.coerceAtLeast(0.5f)
+    val base = (ROW_H_DP - PLANK_DP - 8f) * d
+    var x = START_PAD_DP * d
+    val list = ArrayList<ShelfSpine>(books.size)
+    books.forEachIndexed { i, b ->
+        val lean = i > 0 && i % 7 == 4 && i != books.lastIndex
+        val h = spineHeightDp(b) * d
+        if (lean) x += h * 0.12f
+        val w = spineWidthDp(b) * d
+        list.add(layoutSpine(b, x, w, h, lean, d, fs, m))
+        x += w + (if (lean) LEAN_GAP_DP else GAP_DP) * d
+    }
+    x += BOOKEND_GAP_DP * d
+    val bookendX = x
+    x += (BOOKEND_W_DP + END_PAD_DP) * d
+    return ShelfStrip(
+        spines = list,
+        width = x,
+        base = base,
+        bookendX = bookendX,
+        bookendW = BOOKEND_W_DP * d,
+        bookendH = BOOKEND_H_DP * d,
+        description = "Clothbound shelf: " + books.joinToString(", ") { it.title }
+    )
+}
+
+/** A tiny tiled cloth weave (one bitmap shader for every spine instead of ~85 lines each). */
+private fun weaveBrush(density: Float): Brush {
+    val step = (2f * density).roundToInt().coerceAtLeast(2)
+    val dark = Color.Black.copy(alpha = 0.075f).toArgb()
+    val light = Color.White.copy(alpha = 0.04f).toArgb()
+    val pixels = IntArray(step * step) { i ->
+        val yy = i / step
+        val xx = i % step
+        if (yy == 0) dark else if (xx == step / 2) light else 0
+    }
+    val bmp = Bitmap.createBitmap(pixels, step, step, Bitmap.Config.ARGB_8888)
+    return ShaderBrush(ImageShader(bmp.asImageBitmap(), TileMode.Repeated, TileMode.Repeated))
+}
+
+/** A few finished rows, keyed by their books and the screen density (main thread only). */
+private object ShelfStripCache {
+    private val entries = LinkedHashMap<String, ShelfStrip>()
+
+    fun get(books: List<BookVolume>, density: Density, build: () -> ShelfStrip): ShelfStrip {
+        val key = buildString {
+            append(density.density)
+            append('/')
+            append(density.fontScale)
+            books.forEach { b ->
+                append('|')
+                append(b.id)
+                append('~')
+                append(b.title)
+                append('~')
+                append(b.author)
+                append('~')
+                append(b.pages)
+                append('~')
+                append(b.bindingColor.toArgb())
+                append('~')
+                append(b.foilColor.toArgb())
+            }
+        }
+        val have = entries[key]
+        if (have != null) return have
+        val made = build()
+        if (entries.size >= 4) {
+            val oldest = entries.keys.firstOrNull()
+            if (oldest != null) entries.remove(oldest)
+        }
+        entries[key] = made
+        return made
+    }
+}
+
+private fun hitSpine(strip: ShelfStrip, pos: Offset): ShelfSpine? {
+    var hit: ShelfSpine? = null
+    for (s in strip.spines) {
+        val left = if (s.lean) s.x - s.h * 0.12f else s.x
+        if (pos.x >= left - 1f && pos.x <= s.x + s.w + 1f && pos.y >= strip.base - s.h - 8f && pos.y <= strip.base + 6f) {
+            hit = s
+        }
+    }
+    return hit
+}
+
+/** The spine's on-screen bounds (same convention as rememberScreenRectOf) so the book flies out of it. */
+private fun spineScreenRect(view: View, coords: LayoutCoordinates?, s: ShelfSpine, base: Float): Rect? {
+    if (coords == null || !coords.isAttached) return null
+    val loc = IntArray(2)
+    view.getLocationOnScreen(loc)
+    val tl = coords.localToWindow(Offset(s.x, base - s.h))
+    return Rect(Offset(tl.x + loc[0].toFloat(), tl.y + loc[1].toFloat()), Size(s.w, s.h))
 }
 
 @Composable
 fun ClothboundShelf(palette: ThemePalette, books: List<BookVolume>, modifier: Modifier = Modifier) {
     var opening by remember { mutableStateOf<BookVolume?>(null) }
     var origin by remember { mutableStateOf<Rect?>(null) }
-    val toScreen = rememberScreenRectOf()
     val shown = remember(books) { books.take(MAX_SHOWN) }
     val rows = remember(shown) {
         if (shown.size > 12) {
@@ -137,19 +400,23 @@ fun ClothboundShelf(palette: ThemePalette, books: List<BookVolume>, modifier: Mo
             listOf(shown)
         }
     }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val weave = remember(density) { weaveBrush(density.density) }
+    val onOpen = remember {
+        val f: (BookVolume, Rect?) -> Unit = { b, r ->
+            origin = r
+            opening = b
+        }
+        f
+    }
     DossierCard(palette = palette, modifier = modifier.fillMaxWidth()) {
         SectionLabel(
             "03 / Your clothbound shelf • ${books.size} ${if (books.size == 1) "favourite" else "favourites"}",
             palette
         )
         rows.forEach { row ->
-            ShelfRow(
-                books = row,
-                onOpen = { b, coords ->
-                    origin = toScreen(coords)
-                    opening = b
-                }
-            )
+            ShelfRow(books = row, measurer = measurer, weave = weave, onOpen = onOpen)
         }
         Text(
             if (books.size > MAX_SHOWN) {
@@ -169,123 +436,130 @@ fun ClothboundShelf(palette: ThemePalette, books: List<BookVolume>, modifier: Mo
 }
 
 @Composable
-private fun ShelfRow(books: List<BookVolume>, onOpen: (BookVolume, LayoutCoordinates?) -> Unit) {
-    val plank = 15.dp
+private fun ShelfRow(
+    books: List<BookVolume>,
+    measurer: TextMeasurer,
+    weave: Brush,
+    onOpen: (BookVolume, Rect?) -> Unit
+) {
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val currentOnOpen by rememberUpdatedState(onOpen)
+    // Layout and every text measurement happen once per row (not per frame, not per scroll), and are
+    // kept for the session so the row doesn't re-measure each time the list scrolls it back into view.
+    val strip = remember(books, density, measurer) { ShelfStripCache.get(books, density) { buildShelfStrip(books, density, measurer) } }
+    val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val actions = remember(strip) {
+        strip.spines.map { s ->
+            CustomAccessibilityAction(label = "Open ${s.book.title} by ${s.book.author}", action = {
+                currentOnOpen(s.book, null)
+                true
+            })
+        }
+    }
+    val stripWidth = with(density) { strip.width.toDp() }
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(186.dp)
+            .height(ROW_H_DP.dp)
             .clip(RoundedCornerShape(10.dp))
+            .drawWithCache {
+                val bay = ShelfBay(this)
+                onDrawBehind { drawShelfBay(bay) } // kt_check:ignore (CacheDrawScope member)
+            }
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) { drawShelfBay(plank.toPx()) }
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .horizontalScroll(rememberScrollState())
-                .padding(start = 14.dp, end = 10.dp, bottom = plank + 8.dp, top = 12.dp),
-            verticalAlignment = Alignment.Bottom
         ) {
-            books.forEachIndexed { i, b ->
-                val lean = i > 0 && i % 7 == 4 && i != books.lastIndex
-                val h = spineHeight(b)
-                if (lean) Spacer(Modifier.width(h * 0.12f))
-                Spine(book = b, height = h, lean = lean, onOpen = onOpen)
-                Spacer(Modifier.width(if (lean) 3.dp else 1.5.dp))
-            }
-            Spacer(Modifier.width(4.dp))
-            Canvas(modifier = Modifier.width(30.dp).height(104.dp)) { drawBookend() }
+            Spacer(
+                modifier = Modifier
+                    .width(stripWidth)
+                    .fillMaxHeight()
+                    .onPlaced { coords[0] = it }
+                    .pointerInput(strip) {
+                        detectTapGestures(onTap = { pos ->
+                            val s = hitSpine(strip, pos)
+                            if (s != null) currentOnOpen(s.book, spineScreenRect(view, coords[0], s, strip.base))
+                        })
+                    }
+                    .semantics {
+                        contentDescription = strip.description
+                        customActions = actions
+                    }
+                    // Own layer: the finished shelf picture is recorded once and simply moved while scrolling.
+                    .graphicsLayer { }
+                    .drawWithCache {
+                        val art = StripArt(this, strip)
+                        onDrawBehind { drawShelfStrip(strip, art, weave) } // kt_check:ignore (CacheDrawScope member)
+                    }
+            )
         }
     }
 }
 
-@Composable
-private fun Spine(book: BookVolume, height: Dp, lean: Boolean, onOpen: (BookVolume, LayoutCoordinates?) -> Unit) {
-    val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val width = spineWidth(book)
-    val foil = remember(book.bindingColor, book.foilColor) { legibleFoil(book.bindingColor, book.foilColor) }
-    val title = remember(book.title) { book.title.trim().uppercase() }
-    val author = remember(book.author) { surname(book.author) }
-    val paints = remember { arrayOfNulls<SpinePaints>(1) }
-    Box(
-        modifier = Modifier
-            .width(width)
-            .height(height)
-            .onGloballyPositioned { coords[0] = it }
-            .graphicsLayer {
-                if (lean) {
-                    transformOrigin = TransformOrigin(0f, 1f)
-                    rotationZ = -7f
-                }
-                shadowElevation = 3f
+/** The alcove and walnut plank: brushes and the grain path built once per size. */
+private class ShelfBay(scope: CacheDrawScope) {
+    val w: Float = scope.size.width
+    val h: Float = scope.size.height
+    val dp1: Float = scope.density
+    val plank: Float = PLANK_DP * dp1
+    val shelfTop: Float = h - plank - 8f * dp1
+    val topFace: Float = 5f * dp1
+    val alcove: Brush = Brush.verticalGradient(listOf(AlcoveTop, AlcoveBottom), endY = shelfTop)
+    val lamp: Brush = Brush.radialGradient(
+        listOf(Color(0xFFFFD9A0).copy(alpha = 0.12f), Color.Transparent),
+        center = Offset(w * 0.4f, 0f),
+        radius = (w * 0.7f).coerceAtLeast(1f)
+    )
+    val plankTop: Brush = Brush.verticalGradient(listOf(WoodTop, lerp(WoodTop, WoodFront, 0.5f)), startY = shelfTop, endY = shelfTop + topFace)
+    val plankFront: Brush = Brush.verticalGradient(listOf(WoodFront, WoodDark), startY = shelfTop + topFace, endY = shelfTop + plank)
+    val contact: Brush = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.35f), Color.Transparent), startY = shelfTop, endY = shelfTop + topFace)
+    val depth: Brush = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent), startY = shelfTop + plank, endY = h)
+    val grain: Path = Path()
+
+    init {
+        for (k in 0 until 4) {
+            val gy = shelfTop + topFace + (k + 1) * (plank - topFace) / 5f
+            grain.moveTo(0f, gy)
+            var gx = 0f
+            while (gx <= w) {
+                grain.lineTo(gx, gy + sin(gx / (38f + k * 9f) + k) * 1.2f)
+                gx += 12f
             }
-            .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp, bottomStart = 1.dp, bottomEnd = 1.dp))
-            .clickable(role = Role.Button, onClickLabel = "Open ${book.title} by ${book.author}") { onOpen(book, coords[0]) }
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val p = paints[0] ?: SpinePaints(density).also { paints[0] = it }
-            drawSpine(book, foil, title, author, p)
         }
     }
 }
 
-/** The alcove behind the books and the walnut plank they stand on. */
-private fun DrawScope.drawShelfBay(plank: Float) {
-    val w = size.width
-    val h = size.height
-    val shelfTop = h - plank - 8.dp.toPx()
-    drawRect(Brush.verticalGradient(listOf(AlcoveTop, AlcoveBottom), endY = shelfTop))
+private fun DrawScope.drawShelfBay(bay: ShelfBay) {
+    val w = bay.w
+    val shelfTop = bay.shelfTop
+    drawRect(bay.alcove)
     // Faint back-panel boards.
     var x = 0f
-    val board = 64.dp.toPx()
+    val board = 64f * bay.dp1
     while (x < w) {
-        drawLine(Color.Black.copy(alpha = 0.22f), Offset(x, 0f), Offset(x, shelfTop), strokeWidth = 1.dp.toPx())
+        drawLine(Color.Black.copy(alpha = 0.22f), Offset(x, 0f), Offset(x, shelfTop), strokeWidth = bay.dp1)
         x += board
     }
     // Lamp-light pooling from above.
-    drawRect(
-        Brush.radialGradient(
-            listOf(Color(0xFFFFD9A0).copy(alpha = 0.12f), Color.Transparent),
-            center = Offset(w * 0.4f, 0f),
-            radius = w * 0.7f
-        ),
-        size = Size(w, shelfTop)
-    )
-    // Plank: top face, front edge, grain and the shadow it casts.
-    val topFace = 5.dp.toPx()
-    drawRect(Brush.verticalGradient(listOf(WoodTop, lerp(WoodTop, WoodFront, 0.5f)), startY = shelfTop, endY = shelfTop + topFace), topLeft = Offset(0f, shelfTop), size = Size(w, topFace))
-    drawRect(Brush.verticalGradient(listOf(WoodFront, WoodDark), startY = shelfTop + topFace, endY = shelfTop + plank), topLeft = Offset(0f, shelfTop + topFace), size = Size(w, plank - topFace))
-    drawLine(Color(0xFFC08B5A).copy(alpha = 0.55f), Offset(0f, shelfTop + topFace), Offset(w, shelfTop + topFace), strokeWidth = 1.dp.toPx())
-    for (k in 0 until 4) {
-        val gy = shelfTop + topFace + (k + 1) * (plank - topFace) / 5f
-        val path = Path()
-        path.moveTo(0f, gy)
-        var gx = 0f
-        while (gx <= w) {
-            path.lineTo(gx, gy + sin(gx / (38f + k * 9f) + k) * 1.2f)
-            gx += 12f
-        }
-        drawPath(path, Color.Black.copy(alpha = 0.14f), style = Stroke(width = 0.8f))
-    }
-    // Contact shadow on the plank under the books.
-    drawRect(
-        Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.35f), Color.Transparent), startY = shelfTop, endY = shelfTop + topFace),
-        topLeft = Offset(0f, shelfTop),
-        size = Size(w, topFace)
-    )
-    // Depth shadow beneath the plank.
-    drawRect(
-        Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent), startY = shelfTop + plank, endY = h),
-        topLeft = Offset(0f, shelfTop + plank),
-        size = Size(w, h - shelfTop - plank)
-    )
+    drawRect(bay.lamp, size = Size(w, shelfTop))
+    // Plank: top face, front edge, grain and the shadows.
+    drawRect(bay.plankTop, topLeft = Offset(0f, shelfTop), size = Size(w, bay.topFace))
+    drawRect(bay.plankFront, topLeft = Offset(0f, shelfTop + bay.topFace), size = Size(w, bay.plank - bay.topFace))
+    drawLine(Color(0xFFC08B5A).copy(alpha = 0.55f), Offset(0f, shelfTop + bay.topFace), Offset(w, shelfTop + bay.topFace), strokeWidth = bay.dp1)
+    drawPath(bay.grain, Color.Black.copy(alpha = 0.14f), style = Stroke(width = 0.8f))
+    drawRect(bay.contact, topLeft = Offset(0f, shelfTop), size = Size(w, bay.topFace))
+    drawRect(bay.depth, topLeft = Offset(0f, shelfTop + bay.plank), size = Size(w, bay.h - shelfTop - bay.plank))
 }
 
-private fun DrawScope.drawSpine(book: BookVolume, foil: Color, title: String, author: String, p: SpinePaints) {
-    val w = size.width
-    val h = size.height
-    val base = book.bindingColor
-    // Rounded cloth spine: light catches the left third.
-    drawRect(
+/** Everything the strip draws that can be prepared: cloth brushes per spine, the cast shadow, the bookend. */
+private class StripArt(scope: CacheDrawScope, strip: ShelfStrip) {
+    val dp1: Float = scope.density
+    val cloth: Array<Brush> = Array(strip.spines.size) { i ->
+        val s = strip.spines[i]
+        val base = s.book.bindingColor
         Brush.horizontalGradient(
             listOf(
                 lerp(base, Color.Black, 0.35f),
@@ -293,101 +567,112 @@ private fun DrawScope.drawSpine(book: BookVolume, foil: Color, title: String, au
                 base,
                 lerp(base, Color.Black, 0.22f),
                 lerp(base, Color.Black, 0.45f)
-            )
+            ),
+            startX = 0f,
+            endX = s.w
         )
-    )
-    // Cloth weave.
-    val step = 2.dp.toPx()
-    var y = 0f
-    while (y < h) {
-        drawLine(Color.Black.copy(alpha = 0.06f), Offset(0f, y), Offset(w, y), strokeWidth = 0.5f)
-        y += step
     }
-    var x = step / 2f
-    while (x < w) {
-        drawLine(Color.White.copy(alpha = 0.035f), Offset(x, 0f), Offset(x, h), strokeWidth = 0.5f)
-        x += step
+    /** A cheap gradient instead of a real shadow per spine. */
+    val cast: Brush = Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.34f), Color.Transparent), startX = 0f, endX = 4f * dp1)
+    val bookendW: Float = strip.bookendW
+    val bookendH: Float = strip.bookendH
+    val upright: Float = bookendW * 0.38f
+    val foot: Float = 5f * dp1
+    val bookendLeft: Float = bookendW * 0.18f
+    val arch: Path = Path().apply {
+        moveTo(bookendLeft, bookendH - foot)
+        lineTo(bookendLeft, upright * 0.9f)
+        cubicTo(bookendLeft, upright * 0.2f, bookendLeft + upright, upright * 0.2f, bookendLeft + upright, upright * 0.9f)
+        lineTo(bookendLeft + upright, bookendH - foot)
+        close()
     }
+    val archBrush: Brush = Brush.horizontalGradient(listOf(BrassDark, BrassLight, BrassMid, BrassDark), startX = bookendLeft, endX = bookendLeft + upright)
+    val footBrush: Brush = Brush.verticalGradient(listOf(BrassLight, BrassDark), startY = bookendH - foot, endY = bookendH)
+    val hairline: Stroke = Stroke(width = 0.8f * dp1)
+}
+
+private fun DrawScope.drawShelfStrip(strip: ShelfStrip, art: StripArt, weave: Brush) {
+    val d = art.dp1
+    val base = strip.base
+    strip.spines.forEachIndexed { i, s ->
+        withTransform({
+            if (s.lean) rotate(-7f, pivot = Offset(s.x, base))
+            translate(s.x, base - s.h)
+        }) {
+            drawSpineBody(s, art.cloth[i], weave, d)
+        }
+    }
+    // Soft cast shadows to the right of each upright book (drawn after, so they fall on the neighbour).
+    strip.spines.forEach { s ->
+        if (!s.lean) {
+            translate(left = s.x + s.w, top = base - s.h * 0.94f) {
+                drawRect(art.cast, size = Size(4f * d, s.h * 0.94f))
+            }
+        }
+    }
+    translate(left = strip.bookendX, top = base - art.bookendH) {
+        drawBookend(art)
+    }
+}
+
+/** One spine in local coordinates (0..w, 0..h). Only cached objects are used. */
+private fun DrawScope.drawSpineBody(s: ShelfSpine, cloth: Brush, weave: Brush, d: Float) {
+    val w = s.w
+    val h = s.h
+    val full = Size(w, h)
+    drawRect(cloth, size = full)
+    drawRect(weave, size = full)
     // Foil bands at head and tail.
-    val d = p.d
     val bandInset = 7f * d
-    listOf(bandInset, h - bandInset).forEachIndexed { i, by ->
-        val dir = if (i == 0) 1f else -1f
-        drawRect(foil.copy(alpha = 0.9f), topLeft = Offset(2f * d, by - 1.2f * d), size = Size(w - 4f * d, 2.4f * d))
-        drawLine(foil.copy(alpha = 0.7f), Offset(2f * d, by + dir * 3.4f * d), Offset(w - 2f * d, by + dir * 3.4f * d), strokeWidth = 0.7f * d)
-    }
+    drawRect(s.foil.copy(alpha = 0.9f), topLeft = Offset(2f * d, bandInset - 1.2f * d), size = Size(w - 4f * d, 2.4f * d))
+    drawLine(s.foil.copy(alpha = 0.7f), Offset(2f * d, bandInset + 3.4f * d), Offset(w - 2f * d, bandInset + 3.4f * d), strokeWidth = 0.7f * d)
+    drawRect(s.foil.copy(alpha = 0.9f), topLeft = Offset(2f * d, h - bandInset - 1.2f * d), size = Size(w - 4f * d, 2.4f * d))
+    drawLine(s.foil.copy(alpha = 0.7f), Offset(2f * d, h - bandInset - 3.4f * d), Offset(w - 2f * d, h - bandInset - 3.4f * d), strokeWidth = 0.7f * d)
     // Head and tail caps, a touch darker.
     drawRect(Color.Black.copy(alpha = 0.18f), size = Size(w, 2.5f * d))
     drawRect(Color.Black.copy(alpha = 0.22f), topLeft = Offset(0f, h - 2.5f * d), size = Size(w, 2.5f * d))
-
-    val canvas = drawContext.canvas.nativeCanvas
-    val cx = w / 2f
-    val headEnd = bandInset + 7f * d
-    val tailStart = h - bandInset - 7f * d
-    // Author's surname at the foot.
-    var authorLen = 0f
-    if (author.isNotEmpty()) {
-        p.author.textSize = (if (w < 26f * d) 7f else 7.8f) * d * 1.05f
-        p.author.color = foil.copy(alpha = 0.88f).toArgb()
-        val maxAuthor = minOf(44f * d, (tailStart - headEnd) * 0.34f)
-        val a = TextUtils.ellipsize(author, p.author, maxAuthor, TextUtils.TruncateAt.END).toString()
-        authorLen = p.author.measureText(a)
-        val mid = tailStart - authorLen / 2f
-        canvas.save()
-        canvas.translate(cx, mid)
-        canvas.rotate(-90f)
-        canvas.drawText(a, 0f, p.author.textSize * 0.36f, p.author)
-        canvas.restore()
-        // A small foil diamond between title and author.
-        val dy = tailStart - authorLen - 5f * d
-        val dia = Path()
-        dia.moveTo(cx, dy - 2f * d)
-        dia.lineTo(cx + 2f * d, dy)
-        dia.lineTo(cx, dy + 2f * d)
-        dia.lineTo(cx - 2f * d, dy)
-        dia.close()
-        drawPath(dia, foil.copy(alpha = 0.8f))
+    // The author's surname, small, on a little leather label at the foot.
+    val a = s.author
+    if (a != null) {
+        drawRect(s.label.copy(alpha = 0.92f), topLeft = Offset(2.5f * d, s.bandTop), size = Size(w - 5f * d, s.bandBottom - s.bandTop))
+        drawLine(s.foil.copy(alpha = 0.65f), Offset(2.5f * d, s.bandTop), Offset(w - 2.5f * d, s.bandTop), strokeWidth = 0.6f * d)
+        drawLine(s.foil.copy(alpha = 0.65f), Offset(2.5f * d, s.bandBottom), Offset(w - 2.5f * d, s.bandBottom), strokeWidth = 0.6f * d)
+        val mid = (s.bandTop + s.bandBottom) / 2f
+        val pivot = Offset(w / 2f, mid)
+        rotate(-90f, pivot = pivot) {
+            drawText(
+                a,
+                color = s.foil.copy(alpha = 0.92f),
+                topLeft = Offset(pivot.x - a.size.width / 2f, pivot.y - a.size.height / 2f),
+                drawStyle = Fill
+            )
+        }
     }
-    // Title, set vertically (reading bottom to top), single line with an ellipsis.
-    val titleEnd = if (authorLen > 0f) tailStart - authorLen - 10f * d else tailStart
-    val avail = (titleEnd - headEnd).coerceAtLeast(10f * d)
-    val fontPx = if (w < 26f * d) 9.6f else 10.6f
-    p.title.textSize = fontPx * d * 1.05f
-    p.shadow.textSize = p.title.textSize
-    p.title.color = foil.toArgb()
-    p.shadow.color = (if (foil.luminance() > 0.45f) Color.Black.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.25f)).toArgb()
-    val t = TextUtils.ellipsize(title, p.title, avail, TextUtils.TruncateAt.END).toString()
-    val mid = headEnd + avail / 2f
-    canvas.save()
-    canvas.translate(cx, mid)
-    canvas.rotate(-90f)
-    val baseline = p.title.textSize * 0.36f
-    canvas.drawText(t, 0f, baseline + 0.8f * d, p.shadow)
-    canvas.drawText(t, 0f, baseline, p.title)
-    canvas.restore()
+    // The title, foil-stamped, reading bottom to top.
+    val t = s.title
+    val pivot = Offset(w / 2f, s.titleMid)
+    val tl = Offset(pivot.x - t.size.width / 2f, pivot.y - t.size.height / 2f)
+    rotate(-90f, pivot = pivot) {
+        drawText(t, color = s.shade, topLeft = Offset(tl.x, tl.y + 0.8f * d), drawStyle = Fill)
+        drawText(t, color = s.foil, topLeft = tl, drawStyle = Fill)
+    }
 }
 
-/** A brass bookend: an arched upright on a foot plate. */
-private fun DrawScope.drawBookend() {
-    val w = size.width
-    val h = size.height
-    val upright = w * 0.38f
-    val foot = 5.dp.toPx()
-    val left = w * 0.18f
-    val arch = Path()
-    arch.moveTo(left, h - foot)
-    arch.lineTo(left, upright * 0.9f)
-    arch.cubicTo(left, upright * 0.2f, left + upright, upright * 0.2f, left + upright, upright * 0.9f)
-    arch.lineTo(left + upright, h - foot)
-    arch.close()
-    drawPath(arch, Brush.horizontalGradient(listOf(BrassDark, BrassLight, BrassMid, BrassDark), startX = left, endX = left + upright))
-    drawPath(arch, BrassDark.copy(alpha = 0.8f), style = Stroke(width = 0.8.dp.toPx()))
-    drawCircle(BrassDark.copy(alpha = 0.7f), radius = upright * 0.18f, center = Offset(left + upright / 2f, upright * 0.95f), style = Stroke(width = 0.8.dp.toPx()))
+/** A brass bookend: an arched upright on a foot plate (local 0..bookendW, 0..bookendH). */
+private fun DrawScope.drawBookend(art: StripArt) {
+    val w = art.bookendW
+    val h = art.bookendH
+    val d = art.dp1
+    val left = art.bookendLeft
+    val upright = art.upright
+    drawPath(art.arch, art.archBrush)
+    drawPath(art.arch, BrassDark.copy(alpha = 0.8f), style = art.hairline)
+    drawCircle(BrassDark.copy(alpha = 0.7f), radius = upright * 0.18f, center = Offset(left + upright / 2f, upright * 0.95f), style = art.hairline)
     drawRoundRect(
-        Brush.verticalGradient(listOf(BrassLight, BrassDark)),
-        topLeft = Offset(0f, h - foot),
-        size = Size(w, foot),
-        cornerRadius = CornerRadius(1.5.dp.toPx())
+        art.footBrush,
+        topLeft = Offset(0f, h - art.foot),
+        size = Size(w, art.foot),
+        cornerRadius = CornerRadius(1.5f * d)
     )
-    drawRect(Color.Black.copy(alpha = 0.3f), topLeft = Offset(left + upright, h - foot - 2.dp.toPx()), size = Size(1.dp.toPx(), foot))
+    drawRect(Color.Black.copy(alpha = 0.3f), topLeft = Offset(left + upright, h - art.foot - 2f * d), size = Size(d, art.foot))
 }

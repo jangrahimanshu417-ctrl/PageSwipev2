@@ -112,6 +112,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -154,6 +155,7 @@ import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -356,6 +358,10 @@ fun PageSwipeV14App(
     var activeTab by remember { mutableIntStateOf(0) }
     var discoveryCycle by remember { mutableIntStateOf(0) }
     var isRefreshingDeck by remember { mutableStateOf(false) }
+    // v2.8.2 discovery: the latest dealt cards (deck first, then the For You rows) and whether a deal is running.
+    var freshDeck by remember { mutableStateOf<List<FreshCard>>(emptyList()) }
+    var freshRowCards by remember { mutableStateOf<List<FreshCard>>(emptyList()) }
+    var supplyBusy by remember { mutableStateOf(false) }
     val libraryCurate = remember { LibraryCurateState() }
     var alreadyReadDialogBook by remember { mutableStateOf<BookVolume?>(null) }
     var finishedWantBookPrompt by remember { mutableStateOf<BookVolume?>(null) }
@@ -659,7 +665,33 @@ fun PageSwipeV14App(
     LaunchedEffect(activeTab) { roomScroll.settleHome() }
     val lightWash = rememberLightWashState()
     val seasonDecor = rememberSeasonDecor(extras.festivalDecorations)
-    val tilt = rememberTiltState(enabled = !calmMotion)
+    // v2.8.2: reading glass and room depth. Live values are drawn straight from RoomViewState (no
+    // recomposition while dragging); they are saved to the reader extras a moment after they settle.
+    val roomView = remember { RoomViewState(extras.glassLevel, extras.parallaxStrength) }
+    LaunchedEffect(extras.glassLevel, extras.parallaxStrength) {
+        // A restored backup moves the live values; the controls' own saves are already in step.
+        if (extras.glassLevel != roomView.savedGlass) {
+            roomView.glass = extras.glassLevel
+            roomView.savedGlass = extras.glassLevel
+        }
+        if (extras.parallaxStrength != roomView.savedDepth) {
+            roomView.depth = extras.parallaxStrength
+            roomView.savedDepth = extras.parallaxStrength
+        }
+    }
+    LaunchedEffect(roomView) {
+        snapshotFlow { Pair(roomView.glass, roomView.depth) }.collectLatest { (g, d) ->
+            delay(350L)
+            if (g != roomView.savedGlass || d != roomView.savedDepth) {
+                roomView.savedGlass = g
+                roomView.savedDepth = d
+                extras = extras.copy(glassLevel = g, parallaxStrength = d)
+            }
+        }
+    }
+    // Room depth Off (or calm motion): the motion sensor is not registered at all.
+    val tiltWanted by remember(roomView) { derivedStateOf { roomView.depth > 0f } }
+    val tilt = rememberTiltState(enabled = !calmMotion && tiltWanted)
     val roomCovered = corridorOpen || yearOpen || platesOpen || tasteMatchOpen
     val lifeClock = rememberLifeClock(
         running = !calmMotion && !roomCovered && (visualTheme.isRoomTheme || seasonDecor?.animated == true)
@@ -738,41 +770,131 @@ fun PageSwipeV14App(
         return additions.size
     }
 
-    fun loadMoreBooksFromWeb(targetPacing: PacingFilter = pacingFilter) {
-        scope.launch {
-            isRefreshingDeck = true
-            // Discovery follows learned taste: liked genres more often, "show less often" genres rarely, some exploration.
-            val profile = TasteEngine.buildProfile(books, tasteOverrides)
-            val activeStyle = TasteEngine.pickDiscoveryStyle(profile, selectedStyles, discoveryCycle)
-            val (queryStr, startOffset) = PublicBookSearchService.nextDiscoveryQuery(
-                style = activeStyle,
-                pacing = TasteEngine.discoveryPacing(profile, targetPacing),
-                cycle = discoveryCycle
-            )
-            discoveryCycle += 1
+    // v2.8.2 discovery: a refresh deals the next DNA-ranked batch from the background pool (BookSupply.kt) at once;
+    // the pool is topped up in the background on start, after every ~10 swipes and whenever a batch leaves it short.
+    fun mergeSupplyBooks(incoming: List<BookVolume>, keepIds: Set<String>): Int {
+        val ids = books.map { it.id }.toHashSet()
+        val keys = books.map { SupplyLogic.titleKey(it.title, it.author) }.toHashSet()
+        val additions = incoming.filter { ids.add(it.id) && keys.add(SupplyLogic.titleKey(it.title, it.author)) }
+        if (additions.isNotEmpty()) books = BookSupply.pruneBacklog(additions + books, keepIds)
+        return additions.size
+    }
 
-            val fetched = PublicBookSearchService.searchBooks(
-                query = queryStr,
-                defaultStyle = activeStyle,
-                startIndex = startOffset,
-                maxResults = 16
-            )
-            val addedCount = mergeNewBooksAtTop(TasteEngine.dropAvoided(fetched, profile))
-            isRefreshingDeck = false
-            statusToast = if (addedCount > 0) {
-                "Loaded $addedCount fresh books ($queryStr) to top of deck!"
-            } else {
-                "Refreshed & shuffled top picks in your pool!"
+    fun startSupplyTopUp() {
+        val snapshot = books
+        val profile = tasteProfile
+        val styles = selectedStyles
+        val adventure = extras.discoveryAdventure
+        scope.launch {
+            runCatching { BookSupply.topUp(context, snapshot, profile, styles, adventure) }
+        }
+    }
+
+    fun revealFreshBatch(
+        userAsked: Boolean,
+        styleHint: BookThemeStyle? = null,
+        paceHint: PacingFilter? = null
+    ) {
+        if (supplyBusy) {
+            if (userAsked) statusToast = "Still picking new books for you…"
+            return
+        }
+        supplyBusy = true
+        val styles = selectedStyles
+        val adventure = extras.discoveryAdventure
+        val profile = tasteProfile
+        scope.launch {
+            val deckWanted = 12
+            val rowsWanted = 10
+            val dealtDeck = ArrayList<FreshCard>()
+            val dealtRows = ArrayList<FreshCard>()
+            val dealtBooks = ArrayList<BookVolume>()
+            var askedNetwork = false
+            runCatching { BookSupply.warmUp(context) }
+            runCatching {
+                BookSupply.takeBatch(context, books, profile, styles, adventure, deckWanted, rowsWanted, styleHint, paceHint)
+            }.getOrNull()?.let { b ->
+                dealtDeck.addAll(b.deck)
+                dealtRows.addAll(b.rows)
+                dealtBooks.addAll(b.books)
             }
+            if (dealtDeck.size < SupplyLogic.MIN_NEW) {
+                // The pool ran short: wait for one quick top-up (with timeouts), then deal the rest.
+                askedNetwork = true
+                if (userAsked) isRefreshingDeck = true
+                val snapshot = books + dealtBooks
+                BookSupply.topUpQuick(context, snapshot, profile, styles, adventure)
+                runCatching {
+                    BookSupply.takeBatch(
+                        context, snapshot, profile, styles, adventure,
+                        (deckWanted - dealtDeck.size).coerceAtLeast(0),
+                        (rowsWanted - dealtRows.size).coerceAtLeast(0),
+                        styleHint, paceHint
+                    )
+                }.getOrNull()?.let { b ->
+                    dealtDeck.addAll(b.deck)
+                    dealtRows.addAll(b.rows)
+                    dealtBooks.addAll(b.books)
+                }
+            }
+            val waitingIds = HashSet<String>()
+            books.forEach { if (it.vibe == ShelfVibe.UNRATED && !it.isDismissed) waitingIds.add(it.id) }
+            val dealtIds = dealtDeck.map { it.id }.toHashSet()
+            val stillWaiting = freshDeck.filter { it.id in waitingIds && it.id !in dealtIds }
+            val keep = HashSet<String>()
+            dealtBooks.forEach { keep.add(it.id) }
+            stillWaiting.forEach { keep.add(it.id) }
+            freshRowCards.forEach { keep.add(it.id) }
+            mergeSupplyBooks(dealtBooks, keep)
+            if (dealtDeck.isNotEmpty()) freshDeck = dealtDeck + stillWaiting
+            if (dealtRows.isNotEmpty()) freshRowCards = dealtRows
+            discoveryCycle += 1
+            isRefreshingDeck = false
+            supplyBusy = false
+            val newCount = dealtDeck.size + dealtRows.size
+            if (userAsked) {
+                statusToast = SupplyLogic.statusLine(
+                    newCount,
+                    dealtDeck.count { it.wildcard } + dealtRows.count { it.wildcard },
+                    askedNetwork && BookSupply.lastOffline
+                )
+            }
+            startSupplyTopUp()
         }
     }
 
     LaunchedEffect(Unit) {
-        // Open Library titles load after the first frame, so the local deck appears instantly.
-        delay(1500L)
-        if (books.count { it.vibe == ShelfVibe.UNRATED } < 40) {
-            loadMoreBooksFromWeb()
+        // The local deck appears instantly; after the first frame a fresh batch is dealt and the pool topped up.
+        delay(1200L)
+        revealFreshBatch(userAsked = false)
+    }
+    // Every ~10 swipes or ratings the pool is topped up in the background.
+    val supplyInteractions = remember(books) {
+        books.sumOf { b -> (if (b.vibe != ShelfVibe.UNRATED) 1 else 0) + b.skipCount.coerceAtLeast(0) }
+    }
+    val supplyTick = remember { intArrayOf(-1) }
+    LaunchedEffect(supplyInteractions / 10) {
+        val bucket = supplyInteractions / 10
+        if (supplyTick[0] >= 0 && bucket != supplyTick[0]) startSupplyTopUp()
+        supplyTick[0] = bucket
+    }
+    // When the dealt cards are nearly used up, the next batch follows on its own.
+    val freshWaiting = remember(books, freshDeck) { BookSupply.remaining(freshDeck, books) }
+    LaunchedEffect(freshWaiting, freshDeck.isEmpty()) {
+        if (freshDeck.isNotEmpty() && freshWaiting <= 2) {
+            delay(400L)
+            revealFreshBatch(userAsked = false)
         }
+    }
+    // Moving the Comfort ↔ Adventure slider reshuffles the next picks.
+    val mixApplied = remember { floatArrayOf(extras.discoveryAdventure) }
+    LaunchedEffect(extras.discoveryAdventure) {
+        val now = extras.discoveryAdventure
+        if (now == mixApplied[0]) return@LaunchedEffect
+        delay(500L)
+        mixApplied[0] = now
+        statusToast = DiscoveryMixText.toast(now)
+        revealFreshBatch(userAsked = false)
     }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -790,7 +912,8 @@ fun PageSwipeV14App(
                         tasteOverrides = tasteOverrides,
                         extras = extras
                     ),
-                    morningContent = runCatching { MorningContent.exportJson(context) }.getOrNull()
+                    morningContent = runCatching { MorningContent.exportJson(context) }.getOrNull(),
+                    discoverySupply = runCatching { BookSupply.exportJson(context) }.getOrNull()
                 )
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
                 statusToast = "Saved complete Reading Profile & DNA backup!"
@@ -820,6 +943,8 @@ fun PageSwipeV14App(
                 extras = mergedExtras
                 // v2.7: the Morning Edition's serial place, story and pharmacy history and text size.
                 CompleteProfileVault.morningContentOf(raw)?.let { m -> runCatching { MorningContent.importJson(context, m) } }
+                // v2.8.2: books already seen in discovery stay seen after a restore.
+                CompleteProfileVault.discoverySupplyOf(raw)?.let { d -> runCatching { BookSupply.importJson(context, d) } }
                 CompleteProfileVault.saveToDevice(context, restored.copy(extras = mergedExtras))
                 statusToast = "Restored backup: ${restored.books.count { it.vibe != ShelfVibe.UNRATED }} rated books loaded."
             }.onFailure { err ->
@@ -859,7 +984,7 @@ fun PageSwipeV14App(
         }
     }
 
-    val tiltOrNull: TiltState? = if (calmMotion) null else tilt
+    val tiltOrNull: TiltState? = if (calmMotion || !tiltWanted) null else tilt
 
     // v2.6 swipes that land somewhere: one overlay at the root, shared with the swipe card and the bottom bar.
     val swipeLanding = remember { SwipeLandingState() }
@@ -869,6 +994,7 @@ fun PageSwipeV14App(
         LocalSwipeLanding provides swipeLanding,
         LocalRoomEffects provides roomEffects,
         LocalTilt provides tiltOrNull,
+        LocalRoomView provides roomView,
         LocalReadingWpm provides ReadingSpeed.wpm(extras)
     ) {
     MaterialTheme(colorScheme = colorScheme, typography = roomTypography) {
@@ -899,7 +1025,7 @@ fun PageSwipeV14App(
                     .navigationBarsPadding()
                     .padding(if (isUnfolded) 12.dp else 6.dp)
                     .clip(frameShape)
-                    .then(if (visualTheme.isRoomTheme) Modifier.roomPageScrim(palette, visualTheme) else Modifier.background(containerBrush))
+                    .then(if (visualTheme.isRoomTheme) Modifier.roomPageScrim(palette, visualTheme, roomView) else Modifier.background(containerBrush))
                     .border(1.dp, palette.hairline(0.38f), frameShape)
             ) {
                 if (visualTheme == AppVisualTheme.AMOLED_STARS) {
@@ -923,8 +1049,21 @@ fun PageSwipeV14App(
                             )
                         }
                         // Heartbroken check-in: tender, human stories are lifted for this session only.
-                        val deckRecommendations = remember(recommendations, heartfeltBoost) {
-                            if (heartfeltBoost) MoodCheckIn.boostHeartfelt(recommendations) else recommendations
+                        // v2.8.2: freshly dealt books lead the deck until they are swiped or rated.
+                        val deckRecommendations = remember(recommendations, heartfeltBoost, freshDeck, books) {
+                            val fronted = BookSupply.frontLoad(recommendations, freshDeck, books) { b ->
+                                pacingFilter == PacingFilter.ALL && moodFilter == MoodContextFilter.ALL &&
+                                    (selectedStyles.isEmpty() || b.style in selectedStyles)
+                            }
+                            if (heartfeltBoost) MoodCheckIn.boostHeartfelt(fronted) else fronted
+                        }
+                        val mixControl: @Composable () -> Unit = {
+                            ComfortAdventurePill(
+                                palette = palette,
+                                adventure = extras.discoveryAdventure,
+                                onChange = { v -> extras = extras.copy(discoveryAdventure = v.coerceIn(0f, 1f)) },
+                                calmMotion = calmMotion
+                            )
                         }
                         val pageCurl = visualTheme.isRoomTheme
                         val liveDna = remember(books, baselineDna) {
@@ -959,13 +1098,18 @@ fun PageSwipeV14App(
                         }
 
                         // v2.6: the pull-chain brass lamp hangs by the menu in painted rooms.
+                        // v2.8.2: beside it, the brass desk lamp opens the reading-glass dial.
                         val brassLamp: @Composable () -> Unit = {
-                            PullChainLamp(
-                                night = roomNight,
-                                calmMotion = calmMotion,
-                                onPull = { origin -> pullLampChain(origin) },
-                                onPositioned = { centre -> lightWash.lampOrigin = centre }
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                PullChainLamp(
+                                    night = roomNight,
+                                    calmMotion = calmMotion,
+                                    onPull = { origin -> pullLampChain(origin) },
+                                    onPositioned = { centre -> lightWash.lampOrigin = centre }
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                GlassLampButton(palette = palette, calmMotion = calmMotion)
+                            }
                         }
                         Column(modifier = Modifier.fillMaxSize()) {
                             StudioTopBar(
@@ -1049,6 +1193,8 @@ fun PageSwipeV14App(
                                     lockLineOn = extras.lockScreenLine,
                                     onToggleLockLine = { toggleLockScreenLine() },
                                     onAddQuickTile = { addQuickReadTile() },
+                                    discoveryAdventure = extras.discoveryAdventure,
+                                    onDiscoveryMix = { v -> extras = extras.copy(discoveryAdventure = v.coerceIn(0f, 1f)) },
                                     calmMotionOn = extras.calmMotion,
                                     systemCalm = systemAnimOff,
                                     onToggleCalmMotion = {
@@ -1116,7 +1262,9 @@ fun PageSwipeV14App(
                                         heartfeltBoost = heartfeltBoost,
                                         onClearHeartfeltBoost = { heartfeltBoost = false },
                                         isRefreshing = isRefreshingDeck,
-                                        onPullRefresh = { loadMoreBooksFromWeb(pacingFilter) },
+                                        onPullRefresh = { revealFreshBatch(userAsked = true) },
+                                        freshRows = freshRowCards,
+                                        mixControl = mixControl,
                                         onWantToRead = { book ->
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             books = books.map {
@@ -1188,6 +1336,10 @@ fun PageSwipeV14App(
                                     )
 
                                     2 -> MatchmakerTab(
+                                        freshIds = freshDeck.map { it.id },
+                                        onFindMore = { g, p, asked -> revealFreshBatch(userAsked = asked, styleHint = g, paceHint = p) },
+                                        finding = supplyBusy,
+                                        mixControl = mixControl,
                                         calmMotion = calmMotion,
                                         palette = palette,
                                         isUnfolded = isUnfolded,
@@ -1738,7 +1890,10 @@ class ReadingRoomMenu(
     val onFocusSession: () -> Unit = {},
     val lockLineOn: Boolean = false,
     val onToggleLockLine: () -> Unit = {},
-    val onAddQuickTile: () -> Unit = {}
+    val onAddQuickTile: () -> Unit = {},
+    // v2.8.2 discovery mix (Comfort ↔ Adventure)
+    val discoveryAdventure: Float = 0.3f,
+    val onDiscoveryMix: ((Float) -> Unit)? = null
 )
 
 @Composable
@@ -1823,6 +1978,8 @@ private fun TopBarActions(
                                 if (rm.followTimeOfDay) Icon(Icons.Rounded.Check, contentDescription = "On", tint = palette.accentGold)
                             }
                         )
+                        // v2.8.2: room depth (tilt / scroll parallax) and reading glass.
+                        RoomFeelMenuSliders(palette)
                     }
                 }
                 if (changeRoom == null) selectableVisualThemes.forEach { theme ->
@@ -1958,6 +2115,10 @@ private fun TopBarActions(
                             if (roomMenu.blindDateOn) Icon(Icons.Rounded.Check, contentDescription = "On", tint = palette.accentGold)
                         }
                     )
+                    val onMix = roomMenu.onDiscoveryMix
+                    if (onMix != null) {
+                        DiscoveryMixMenuBlock(palette = palette, adventure = roomMenu.discoveryAdventure, onChange = onMix)
+                    }
                     DropdownMenuItem(
                         text = { Text("Year in Books", fontSize = 14.sp, color = palette.primaryText) },
                         onClick = {
@@ -2414,7 +2575,12 @@ fun MatchmakerTab(
     onAlreadyRead: (BookVolume) -> Unit,
     tasteProfile: TasteProfile? = null,
     pageCurl: Boolean = false,
-    calmMotion: Boolean = false
+    calmMotion: Boolean = false,
+    // v2.8.2: freshly dealt books come first; new books can be fetched for this pace and genre.
+    freshIds: List<String> = emptyList(),
+    onFindMore: ((BookThemeStyle?, PacingFilter, Boolean) -> Unit)? = null,
+    finding: Boolean = false,
+    mixControl: (@Composable () -> Unit)? = null
 ) {
     val paces = listOf(PacingFilter.SLOW_BURN, PacingFilter.FAST, PacingFilter.BREAKNECK)
     var pace by remember { mutableStateOf(PacingFilter.FAST) }
@@ -2422,7 +2588,23 @@ fun MatchmakerTab(
     var shuffleSeed by remember { mutableIntStateOf(0) }
 
     val pool = remember(books, pace, genre, tasteProfile) { OnePickMatchmaker.eligible(books, pace, genre, tasteProfile) }
-    val pick = remember(pool, shuffleSeed) { OnePickMatchmaker.choose(pool, tasteProfile) }
+    val freshFirst: List<BookVolume> = remember(pool, freshIds) {
+        if (freshIds.isEmpty()) {
+            emptyList<BookVolume>()
+        } else {
+            val order = HashMap<String, Int>()
+            freshIds.forEachIndexed { i, id -> order[id] = i }
+            pool.filter { it.id in order }.sortedBy { order[it.id] ?: 0 }
+        }
+    }
+    val pick = remember(pool, freshFirst, shuffleSeed) {
+        if (freshFirst.isNotEmpty()) freshFirst[shuffleSeed % freshFirst.size] else OnePickMatchmaker.choose(pool, tasteProfile)
+    }
+    // A thin pace + genre fetches new books for it on its own (once per combination).
+    val poolThin = pool.size < 4
+    LaunchedEffect(pace, genre, poolThin) {
+        if (poolThin && onFindMore != null) onFindMore(genre, pace, false)
+    }
 
     if (pick == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -2435,6 +2617,7 @@ fun MatchmakerTab(
                     .padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (mixControl != null) mixControl()
                 MatchmakerControls(
                     palette = palette,
                     paces = paces,
@@ -2446,13 +2629,30 @@ fun MatchmakerTab(
                 DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
                     EmptyShelfIllustration(palette = palette, height = 96.dp)
                     SectionLabel("01 / The pick", palette)
-                    SerifHeading("No unrated book fits this pace and genre yet.", palette, fontSize = 20)
+                    SerifHeading(
+                        if (finding) "Finding new books for this pace and genre…" else "No unrated book fits this pace and genre yet.",
+                        palette,
+                        fontSize = 20
+                    )
                     Text(
-                        "Try another combination, or load more books from Add Books.",
+                        if (onFindMore != null) {
+                            "PageSwipe can fetch new books that fit, picked by your Reading DNA. Or try another combination."
+                        } else {
+                            "Try another combination, or load more books from Add Books."
+                        },
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
                         color = palette.secondaryText
                     )
+                    if (onFindMore != null) {
+                        GoldButton(
+                            text = if (finding) "Finding books…" else "Find new books for this",
+                            onClick = { onFindMore(genre, pace, true) },
+                            palette = palette,
+                            icon = Icons.Rounded.AutoAwesome,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }
@@ -2471,6 +2671,7 @@ fun MatchmakerTab(
             pageCurl = pageCurl,
             calmMotion = calmMotion,
             topContent = {
+                if (mixControl != null) mixControl()
                 MatchmakerControls(
                     palette = palette,
                     paces = paces,
@@ -2488,6 +2689,16 @@ fun MatchmakerTab(
                         palette = palette,
                         icon = Icons.Rounded.Refresh,
                         modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (onFindMore != null) {
+                    OutlineButton(
+                        text = if (finding) "Finding new books…" else "Bring me new books for this",
+                        onClick = { onFindMore(genre, pace, true) },
+                        palette = palette,
+                        icon = Icons.Rounded.AutoAwesome,
+                        modifier = Modifier.fillMaxWidth(),
+                        fontSize = 12
                     )
                 }
             }
@@ -2573,14 +2784,17 @@ fun ForYouRecommendationsTab(
     onAlreadyRead: (BookVolume) -> Unit,
     onResetDismissed: () -> Unit,
     calmMotion: Boolean = false,
-    onOpenMorning: (() -> Unit)? = null
+    onOpenMorning: (() -> Unit)? = null,
+    // v2.8.2: books dealt to the rows by the latest refresh, and the Comfort ↔ Adventure pill.
+    freshRows: List<FreshCard> = emptyList(),
+    mixControl: (@Composable () -> Unit)? = null
 ) {
     val top = recommendations.firstOrNull()
     val next = recommendations.getOrNull(1)
     var filtersOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
-    val rows = rememberForYouRows(allBooks, tasteProfile, baselineDna)
+    val rows = rememberForYouRows(allBooks, tasteProfile, baselineDna, freshRows)
     var rowDetail by remember { mutableStateOf<ForYouRowItem?>(null) }
 
     // Blind Date: every card when the toggle is on, otherwise ~1 in 6 (per book + session, never two in a row).
@@ -2623,6 +2837,7 @@ fun ForYouRecommendationsTab(
                 }
             }
         }
+        if (mixControl != null) mixControl()
         // v2.6.1: Blind Date is a masquerade-mask toggle in the Filters row (the big card took too much room).
         DiscoveryFilterPanel(
             palette = palette,

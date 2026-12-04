@@ -1,5 +1,6 @@
 package com.pageswipe.app
 
+import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
@@ -18,15 +19,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -110,27 +114,46 @@ fun livingContainerBrush(palette: ThemePalette): Brush = Brush.verticalGradient(
     1f to androidx.compose.ui.graphics.lerp(palette.pageSurface, palette.pageSecondary, 0.45f).copy(alpha = 0.86f)
 )
 
-/** Tilt parallax of the painting (the near layer moves twice as far). */
+/** Tilt parallax of the painting at full "Strong" room depth (the near layer moves twice as far). */
 val ROOM_TILT_PARALLAX = 12.dp
 
-/** Furthest the painting drifts with the page scroll (the near layer moves twice as far). */
+/** Furthest the painting drifts with the page scroll at full room depth (the near layer moves twice as far). */
 val ROOM_SCROLL_PARALLAX = 18.dp
 
-private fun GraphicsLayerScope.applyRoomCamera(t: Float, tilt: TiltState?, calm: Boolean, parallaxPx: Float, driftPx: Float, scrollShift: Float) {
-    // The painting is drawn slightly oversized so the drift, tilt and scroll never show its edges.
-    if (calm) {
-        scaleX = 1.06f
-        scaleY = 1.06f
-        return
-    }
-    val breath = (1f - cos(2f * PI.toFloat() * t / 45f)) / 2f
-    val s = 1.09f + 0.02f * breath
+/**
+ * v2.8.2: everything scales with the reader's room [depth] (0 = Off: the painting holds still,
+ * 0.35 = Subtle, the default, about 4 dp of tilt; 1 = Strong, the v2.8.1 amount). The painting is
+ * oversized only as much as the current drift, tilt and scroll need.
+ */
+private fun GraphicsLayerScope.applyRoomCamera(
+    t: Float,
+    tilt: TiltState?,
+    calm: Boolean,
+    parallaxPx: Float,
+    driftPx: Float,
+    scrollShift: Float,
+    depth: Float,
+    scrollMaxPx: Float
+) {
+    val k = if (calm) 0f else depth.coerceIn(0f, 1f)
+    val motion = (k / RoomGlass.DEFAULT_DEPTH).coerceIn(0f, 1f)
+    val tiltPx = parallaxPx * k
+    val drift = driftPx * motion
+    val w = size.width
+    val h = size.height
+    val okSize = !w.isNaN() && !h.isNaN() && w > 1f && h > 1f
+    val needX = drift + tiltPx
+    val needY = drift * 0.7f + tiltPx + scrollMaxPx * k
+    val base = if (okSize) max(1f + 2f * needX / w, 1f + 2f * needY / h) else 1f + 0.08f * motion
+    val breath = (1f - cos(2f * PI.toFloat() * t / 45f)) / 2f * motion
+    val s = base + 0.012f + 0.012f * breath
     scaleX = s
     scaleY = s
+    if (k <= 0f) return
     val roll = tilt?.roll ?: 0f
     val pitch = tilt?.pitch ?: 0f
-    translationX = sin(2f * PI.toFloat() * t / 90f) * driftPx - roll * parallaxPx
-    translationY = cos(2f * PI.toFloat() * t / 120f) * driftPx * 0.7f - pitch * parallaxPx + scrollShift
+    translationX = sin(2f * PI.toFloat() * t / 90f) * drift - roll * tiltPx
+    translationY = cos(2f * PI.toFloat() * t / 120f) * drift * 0.7f - pitch * tiltPx + scrollShift
 }
 
 /**
@@ -154,6 +177,7 @@ fun LivingRoom(
     val nightRes = roomBackdropRes(theme, true) ?: dayRes
     val context = LocalContext.current
     val tilt = LocalTilt.current
+    val view = LocalRoomView.current
     val density = LocalDensity.current
     val parallaxPx = with(density) { ROOM_TILT_PARALLAX.toPx() }
     val driftPx = with(density) { 3.dp.toPx() }
@@ -173,7 +197,16 @@ fun LivingRoom(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    applyRoomCamera(clock.seconds, tilt, calmMotion, parallaxPx, driftPx, scroll?.shift(scrollMaxPx) ?: 0f)
+                    val k = view.depth
+                    applyRoomCamera(clock.seconds, tilt, calmMotion, parallaxPx, driftPx, scroll?.shift(scrollMaxPx * k) ?: 0f, k, scrollMaxPx)
+                }
+                .graphicsLayer {
+                    // v2.8.2 frosted glass: only this backdrop layer is blurred (Android 12+); the camera moves
+                    // the cached blurred layer, so tilting and the clock never re-blur it.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val r = RoomGlass.blurDp(view.glass) * this.density
+                        renderEffect = if (r >= 0.5f) BlurEffect(r, r, TileMode.Clamp) else null
+                    }
                 }
         ) {
             if (showDay) {
@@ -206,7 +239,9 @@ fun LivingRoom(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        applyRoomCamera(clock.seconds, tilt, calmMotion, parallaxPx, driftPx, scroll?.shift(scrollMaxPx) ?: 0f)
+                        val k = view.depth
+                        applyRoomCamera(clock.seconds, tilt, calmMotion, parallaxPx, driftPx, scroll?.shift(scrollMaxPx * k) ?: 0f, k, scrollMaxPx)
+                        alpha = RoomGlass.lifeAlpha(view.glass)
                     }
             )
         }
@@ -221,6 +256,15 @@ fun LivingRoom(
                 modifier = Modifier.fillMaxSize()
             )
         }
+        // v2.8.2: towards "solid paper" the room also dims behind the page.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val dim = RoomGlass.backdropDim(view.glass)
+                    if (dim > 0.003f) drawRect(Color.Black.copy(alpha = dim))
+                }
+        )
     }
 }
 
@@ -488,6 +532,7 @@ private fun RoomLifeLayer(
     modifier: Modifier = Modifier
 ) {
     val particles = remember(theme) { LifeParticles(P_COUNT, 7919L + theme.ordinal * 31L) }
+    val view = LocalRoomView.current
     Box(
         modifier = modifier.drawWithCache {
             val c = LifeCache(size.width, size.height, 1.dp.toPx(), theme)
@@ -495,8 +540,9 @@ private fun RoomLifeLayer(
                 val t = clock.seconds
                 val n = nightMix.value
                 // Free particles drift 1.5× the backdrop parallax (an extra half here) for depth.
-                val px = if (calm) 0f else -(tilt?.roll ?: 0f) * 5f * c.dp
-                val py = if (calm) 0f else -(tilt?.pitch ?: 0f) * 5f * c.dp
+                val depth = view.depth
+                val px = if (calm) 0f else -(tilt?.roll ?: 0f) * 5f * c.dp * depth
+                val py = if (calm) 0f else -(tilt?.pitch ?: 0f) * 5f * c.dp * depth
                 drawShafts(c, t, n, calm)
                 when (theme) {
                     AppVisualTheme.VINTAGE_STUDY -> lifeVintageStudy(c, particles, t, n, calm)
