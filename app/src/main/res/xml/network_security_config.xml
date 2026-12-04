@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v2.7.3: HTTPS everywhere, except plain-http Project Gutenberg mirrors used only as a fallback
+     for downloading public-domain book text when gutenberg.org can't be reached from a network. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">aleph.gutenberg.org</domain>
+        <domain includeSubdomains="false">mirrors.xmission.com</domain>
+        <domain includeSubdomains="false">www.mirrorservice.org</domain>
+        <domain includeSubdomains="false">mirror.csclub.uwaterloo.ca</domain>
+        <domain includeSubdomains="false">gutenberg.readingroo.ms</domain>
+    </domain-config>
+</network-security-config>

@@ -1,7 +1,7 @@
 package com.pageswipe.app
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
@@ -32,13 +32,14 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.pow
 import kotlin.math.sin
 
 // ---------------------------------------------------------------------------
-// "Swipes that land somewhere": a right swipe sends a small copy of the cover along
-// an arc into the Bookshelf tab (which bounces and shows a gold slot filling); a left
-// swipe lets the cover drift away like a falling leaf. Calm motion: a simple fade.
+// "Swipes that land somewhere": on a right swipe the cover lifts out of the card —
+// from exactly where it is on screen, at full size, carrying the release velocity —
+// and arcs into the Bookshelf tab (which bounces and shows a gold slot filling).
+// A left swipe needs no overlay: the card itself drifts away (see SwipeableBookHero).
+// Calm motion: no flight; the card fades in place and the tab glows.
 // All positions are in root coordinates; the overlay converts to its own.
 // ---------------------------------------------------------------------------
 
@@ -49,6 +50,22 @@ private const val MAX_LANDINGS_IN_FLIGHT = 3
 private val KraftTone = Color(0xFFB48A5A)
 private val KraftShade = Color(0xFF8E6A43)
 
+/** Flight to the shelf; progress runs linearly and the path is eased with [FlyEasing]. */
+private const val FLY_MILLIS = 660
+private const val FLY_FALLBACK_MILLIS = 380
+
+/** Starts briskly (the cover is already moving with the card), lands softly. */
+private val FlyEasing = CubicBezierEasing(0.25f, 0.6f, 0.3f, 1f)
+
+/** Initial slope of [FlyEasing] (0.6 / 0.25): used to match the cover's start speed to the release velocity. */
+private const val FLY_EASE_SLOPE = 2.4f
+
+/**
+ * Share of the flight over which it fades in on top of the card's own cover (about 50 ms):
+ * the card hides its cover once the flight is opaque, so there is no gap and no visible swap.
+ */
+private const val FLY_HANDOFF_FRACTION = 0.075f
+
 class SwipeLandingFlight internal constructor(
     val id: Long,
     val book: BookVolume,
@@ -56,11 +73,13 @@ class SwipeLandingFlight internal constructor(
     val start: Offset,
     val end: Offset,
     val hasEnd: Boolean,
-    val toShelf: Boolean,
     val calm: Boolean,
     val width: Dp,
     val height: Dp,
-    val sway: Float
+    val startRotation: Float,
+    val startScaleX: Float,
+    val startScaleY: Float,
+    val velocity: Offset
 )
 
 class SwipeLandingState {
@@ -82,17 +101,22 @@ class SwipeLandingState {
     }
 
     /**
-     * Starts a landing from [startInRoot] (the cover centre, root coordinates).
-     * [toShelf] = right swipe (want to read); otherwise a pass (falling leaf).
+     * Starts a cover flight to the Bookshelf tab from the cover's current on-screen placement:
+     * [startInRoot] is its centre (root coordinates), [startRotation] / [startScaleX] /
+     * [startScaleY] its current on-screen rotation and scale, [velocityInRoot] the swipe's release
+     * velocity in px/s. [coverWidth] x [coverHeight] is the cover's layout size.
      */
     fun startLanding(
         book: BookVolume,
         wrapped: Boolean,
         startInRoot: Offset,
-        toShelf: Boolean,
         calm: Boolean,
         coverWidth: Dp,
-        coverHeight: Dp
+        coverHeight: Dp,
+        startRotation: Float,
+        startScaleX: Float,
+        startScaleY: Float,
+        velocityInRoot: Offset
     ) {
         while (flights.size >= MAX_LANDINGS_IN_FLIGHT) flights.removeAt(0)
         val shelfKnown = !shelfX.isNaN() && !shelfY.isNaN()
@@ -104,14 +128,23 @@ class SwipeLandingState {
                 wrapped = wrapped,
                 start = startInRoot,
                 end = if (shelfKnown) Offset(shelfX, shelfY) else Offset.Zero,
-                hasEnd = toShelf && shelfKnown,
-                toShelf = toShelf,
+                hasEnd = shelfKnown,
                 calm = calm,
-                width = if (toShelf) 48.dp else coverWidth,
-                height = if (toShelf) 72.dp else coverHeight,
-                sway = if (nextId % 2L == 0L) 1f else -1f
+                width = coverWidth,
+                height = coverHeight,
+                startRotation = startRotation,
+                startScaleX = startScaleX.coerceIn(0.2f, 2f),
+                startScaleY = startScaleY.coerceIn(0.2f, 2f),
+                velocity = velocityInRoot
             )
         )
+    }
+
+    /** A book reached the shelf without a flight (calm motion): the tab still glows. */
+    fun noteShelfArrival(calm: Boolean) {
+        if (shelfX.isNaN() || shelfY.isNaN()) return
+        lastArrivalCalm = calm
+        shelfArrivals += 1
     }
 
     internal fun finish(flight: SwipeLandingFlight) {
@@ -152,21 +185,15 @@ private fun LandingFlightItem(
     palette: ThemePalette
 ) {
     val progress = remember { Animatable(0f) }
-    val fly = flight.toShelf && flight.hasEnd && !flight.calm
-    val leaf = !flight.toShelf && !flight.calm
+    val fly = flight.hasEnd && !flight.calm
     LaunchedEffect(flight.id) {
-        val millis = when {
-            fly -> 660
-            leaf -> 820
-            else -> 380
-        }
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = millis, easing = if (leaf) LinearEasing else FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = if (fly) FLY_MILLIS else FLY_FALLBACK_MILLIS, easing = LinearEasing)
         )
         state.finish(flight)
     }
-    val cardShape = RoundedCornerShape(if (flight.toShelf) 6.dp else 8.dp)
+    val parcelShape = RoundedCornerShape(6.dp)
     val ribbon = palette.accentGold
     Box(
         modifier = Modifier
@@ -175,45 +202,47 @@ private fun LandingFlightItem(
                 val t = progress.value
                 val wPx = flight.width.toPx()
                 val hPx = flight.height.toPx()
+                val appear = (t / FLY_HANDOFF_FRACTION).coerceIn(0f, 1f)
                 var cx = flight.start.x
                 var cy = flight.start.y
-                var s = 1f
-                var rot = 0f
-                var a: Float
+                var sx = flight.startScaleX
+                var sy = flight.startScaleY
+                var rot = flight.startRotation
+                val a: Float
                 if (fly) {
-                    // Quadratic arc: up a little first, then down into the Bookshelf tab.
-                    val ex = flight.end.x
-                    val ey = flight.end.y
-                    val ctrlX = (flight.start.x + ex) * 0.5f
-                    val ctrlY = minOf(flight.start.y, ey) - 110.dp.toPx()
-                    val u = 1f - t
-                    cx = u * u * flight.start.x + 2f * u * t * ctrlX + t * t * ex
-                    cy = u * u * flight.start.y + 2f * u * t * ctrlY + t * t * ey
-                    s = 1f - 0.58f * t
-                    rot = -9f * sin(PI.toFloat() * t)
-                    a = (t / 0.08f).coerceIn(0f, 1f) * (if (t < 0.82f) 1f else ((1f - t) / 0.18f).coerceIn(0f, 1f))
-                } else if (leaf) {
-                    // Falling leaf: sinusoidal sway, slow turn, falling and fading.
-                    val wave = sin(t * 2.6f * PI.toFloat())
-                    cx += flight.sway * (34.dp.toPx() * wave * (1f - 0.35f * t) + 26.dp.toPx() * t)
-                    cy += 240.dp.toPx() * t.toDouble().pow(1.3).toFloat()
-                    rot = flight.sway * (12f * sin(t * 2.6f * PI.toFloat() + 0.7f) + 22f * t)
-                    s = 1f - 0.18f * t
-                    a = (t / 0.06f).coerceIn(0f, 1f) * (1f - t.toDouble().pow(1.5).toFloat()).coerceIn(0f, 1f)
+                    // Quadratic arc whose first leg continues the swipe (its start tangent matches the
+                    // release velocity), rising a little, then down into the Bookshelf tab.
+                    val e = FlyEasing.transform(t)
+                    val u = 1f - e
+                    val seconds = FLY_MILLIS / 1000f
+                    val lead = (flight.velocity.x * seconds / (2f * FLY_EASE_SLOPE))
+                        .coerceIn(30.dp.toPx(), 190.dp.toPx())
+                    val ctrlX = flight.start.x + lead
+                    val ctrlY = minOf(flight.start.y, flight.end.y) - 70.dp.toPx()
+                    cx = u * u * flight.start.x + 2f * u * e * ctrlX + e * e * flight.end.x
+                    cy = u * u * flight.start.y + 2f * u * e * ctrlY + e * e * flight.end.y
+                    val endScale = 20.dp.toPx() / wPx.coerceAtLeast(1f)
+                    sx = flight.startScaleX + (endScale - flight.startScaleX) * e
+                    sy = flight.startScaleY + (endScale - flight.startScaleY) * e
+                    rot = flight.startRotation * u - 9f * sin(PI.toFloat() * e)
+                    a = appear * (if (e < 0.82f) 1f else ((1f - e) / 0.18f).coerceIn(0f, 1f))
                 } else {
-                    // Calm motion (or no shelf on screen): a simple fade where the cover was.
-                    s = 1f - 0.04f * t
-                    a = (1f - t).coerceIn(0f, 1f)
+                    // No Bookshelf tab on screen: the lifted cover simply fades where it is.
+                    sx *= 1f - 0.04f * t
+                    sy *= 1f - 0.04f * t
+                    a = appear * (1f - t).coerceIn(0f, 1f)
                 }
                 translationX = cx - origin[0] - wPx / 2f
                 translationY = cy - origin[1] - hPx / 2f
-                scaleX = s
-                scaleY = s
+                scaleX = sx
+                scaleY = sy
                 rotationZ = rot
                 alpha = a
-                shadowElevation = (if (flight.toShelf) 10.dp else 14.dp).toPx() * a
-                shape = cardShape
-                clip = true
+                if (flight.wrapped) {
+                    shadowElevation = 10.dp.toPx() * a
+                    shape = parcelShape
+                    clip = true
+                }
             }
     ) {
         if (flight.wrapped) {
@@ -242,7 +271,8 @@ private fun LandingFlightItem(
                     }
             )
         } else {
-            CoverFace(book = flight.book, modifier = Modifier.fillMaxSize())
+            // The same 3D hero book the card shows, so the hand-off is invisible; it brings its own shadow.
+            HeroBook3D(book = flight.book, modifier = Modifier.fillMaxSize())
         }
     }
 }

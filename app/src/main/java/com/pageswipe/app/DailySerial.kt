@@ -170,31 +170,77 @@ internal object SerialStore {
     @Volatile
     var lastError: String = ""
 
-    private fun sourcesFor(id: Int): List<String> = listOf(
-        "https://www.gutenberg.org/cache/epub/$id/pg$id.txt",
-        "https://www.gutenberg.org/ebooks/$id.txt.utf-8",
-        "https://gutenberg.org/cache/epub/$id/pg$id.txt",
-        "https://www.gutenberg.org/files/$id/$id-0.txt",
-        "https://aleph.gutenberg.org/cache/epub/$id/pg$id.txt",
-    )
+    /** Gutenberg's mirror folder for an ebook number: 2852 -> "2/8/5/2852", 35 -> "3/35", 7 -> "0/7". */
+    private fun mirrorDir(id: Int): String {
+        val digits = id.toString()
+        if (digits.length == 1) return "0/$digits"
+        val parents = digits.dropLast(1).toCharArray().joinToString("/")
+        return "$parents/$digits"
+    }
+
+    /**
+     * Every place the book can come from, main site first. The mirrors live on other domains, so the book can still
+     * arrive when one network can't reach gutenberg.org. Plain-http mirrors are allowed only for these hosts
+     * (res/xml/network_security_config.xml); the texts are public domain and nothing personal is sent.
+     */
+    private fun sourcesFor(id: Int): List<String> {
+        val d = mirrorDir(id)
+        return listOf(
+            "https://www.gutenberg.org/cache/epub/$id/pg$id.txt",
+            "https://www.gutenberg.org/ebooks/$id.txt.utf-8",
+            "https://gutenberg.pglaf.org/cache/epub/$id/pg$id.txt",
+            "https://gutenberg.pglaf.org/$d/$id-0.txt",
+            "https://mirror.cs.odu.edu/gutenberg/cache/epub/$id/pg$id.txt",
+            "https://mirror.cs.odu.edu/gutenberg/$d/$id-0.txt",
+            "https://mirror.cs.odu.edu/gutenberg/$d/$id.txt",
+            "http://aleph.gutenberg.org/cache/epub/$id/pg$id.txt",
+            "http://aleph.gutenberg.org/$d/$id-0.txt",
+            "http://mirrors.xmission.com/gutenberg/$d/$id-0.txt",
+            "http://mirrors.xmission.com/gutenberg/$d/$id.txt",
+            "http://www.mirrorservice.org/sites/ftp.ibiblio.org/pub/docs/books/gutenberg/$d/$id-0.txt",
+            "http://mirror.csclub.uwaterloo.ca/gutenberg/$d/$id-0.txt",
+            "http://gutenberg.readingroo.ms/$d/$id-0.txt",
+        )
+    }
+
+    /** Short host name for error lines ("gutenberg.org", "pglaf.org"). */
+    private fun shortHost(url: String): String = try {
+        val h = URL(url).host
+        val parts = h.split('.')
+        if (parts.size >= 2) parts.takeLast(2).joinToString(".") else h
+    } catch (_: Exception) {
+        "?"
+    }
 
     /** Downloads the book once from Project Gutenberg, trying several addresses. Returns false when offline or on failure. */
     fun download(context: Context, id: Int): Boolean {
         if (isDownloaded(context, id)) return true
         lastError = ""
         var raw: String? = null
+        var firstError = ""
+        val failedHosts = LinkedHashSet<String>()
         for ((index, url) in sourcesFor(id).withIndex()) {
             raw = fetch(url)
+            if (raw != null && !looksLikeGutenbergText(raw)) {
+                lastError = "Not a book file · ${shortHost(url)}"
+                raw = null
+            }
             if (raw != null) break
+            if (firstError.isEmpty()) firstError = lastError
+            failedHosts.add(shortHost(url))
             if (index == 0) {
                 try {
-                    Thread.sleep(800L)
+                    Thread.sleep(600L)
                 } catch (_: InterruptedException) {
                     return false
                 }
             }
         }
-        if (raw == null) return false
+        if (raw == null) {
+            val others = failedHosts.size - 1
+            lastError = if (others > 0) "$firstError · and $others mirror sites also failed" else firstError
+            return false
+        }
         val cleaned = try {
             clean(raw)
         } catch (e: Exception) {
@@ -223,6 +269,10 @@ internal object SerialStore {
         }
     }
 
+    /** A real Gutenberg text has its start marker near the top and is long enough to be a book. */
+    private fun looksLikeGutenbergText(text: String): Boolean =
+        text.length > 20_000 && (text.contains("*** START OF") || text.contains("***START OF") || text.contains("Project Gutenberg"))
+
     /** GET with manual redirects (also across hosts), a browser-like agent, and a check that we got text, not a web page. */
     private fun fetch(startUrl: String): String? {
         var url = startUrl
@@ -235,8 +285,8 @@ internal object SerialStore {
                     setRequestProperty("User-Agent", USER_AGENT)
                     setRequestProperty("Accept", "text/plain,*/*;q=0.8")
                     setRequestProperty("Accept-Language", "en")
-                    connectTimeout = 20_000
-                    readTimeout = 45_000
+                    connectTimeout = 12_000
+                    readTimeout = 40_000
                     instanceFollowRedirects = false
                 }
                 val code = conn.responseCode
@@ -247,7 +297,9 @@ internal object SerialStore {
                         return null
                     }
                     var next = URL(URL(url), loc).toString()
-                    if (next.startsWith("http://")) next = "https://" + next.removePrefix("http://")
+                    if (next.startsWith("http://") && URL(next).host.endsWith("gutenberg.org") && !URL(next).host.startsWith("aleph")) {
+                        next = "https://" + next.removePrefix("http://")
+                    }
                     url = next
                     hops++
                     continue
@@ -268,13 +320,13 @@ internal object SerialStore {
                 lastError = "No internet, or this network blocks ${runCatching { URL(url).host }.getOrDefault("the site")}"
                 return null
             } catch (e: java.net.SocketTimeoutException) {
-                lastError = "The connection timed out"
+                lastError = "The connection timed out · ${runCatching { URL(url).host }.getOrDefault("?")}"
                 return null
             } catch (e: javax.net.ssl.SSLException) {
-                lastError = "Secure connection failed (${e.javaClass.simpleName})"
+                lastError = "Secure connection failed (${e.javaClass.simpleName}) · ${runCatching { URL(url).host }.getOrDefault("?")}"
                 return null
             } catch (e: Exception) {
-                lastError = "${e.javaClass.simpleName}${e.message?.let { ": " + it.take(60) } ?: ""}"
+                lastError = "${e.javaClass.simpleName}${e.message?.let { ": " + it.take(60) } ?: ""} · ${runCatching { URL(url).host }.getOrDefault("?")}"
                 return null
             } finally {
                 conn?.disconnect()

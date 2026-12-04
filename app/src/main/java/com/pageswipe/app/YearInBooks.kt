@@ -22,10 +22,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
@@ -289,6 +292,13 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
     val gold = lerp(palette.accentHighlight, palette.accentGold, 0.35f)
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        // v2.7.3: some phones and tablets don't hand a dialog its system-bar sizes, so the buttons slid under the
+        // gesture bar. Use the real insets when present, and never less than a comfortable minimum.
+        val density = LocalDensity.current
+        val insetTop = with(density) { WindowInsets.safeDrawing.getTop(this).toDp() }
+        val insetBottom = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() }
+        val safeTop = maxOf(insetTop, 28.dp) + 8.dp
+        val safeBottom = maxOf(insetBottom, 34.dp) + 10.dp
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -298,9 +308,7 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(start = 16.dp, end = 16.dp, top = safeTop, bottom = safeBottom)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -336,6 +344,21 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .pointerInput(pages.size) {
+                                // v2.7.3: tap the right side for the next page, the left side to go back (like stories).
+                                detectTapGestures { offset ->
+                                    val w = size.width.toFloat()
+                                    if (offset.x >= w * 0.45f) {
+                                        if (pagerState.currentPage < pages.size - 1) {
+                                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                                        }
+                                    } else if (offset.x <= w * 0.30f) {
+                                        if (pagerState.currentPage > 0) {
+                                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                                        }
+                                    }
+                                }
+                            }
                             .graphicsLayer {
                                 alpha = 0.25f + 0.75f * appear
                                 translationY = (1f - appear) * 40f

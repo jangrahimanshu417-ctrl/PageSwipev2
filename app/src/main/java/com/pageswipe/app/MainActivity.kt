@@ -15,6 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -129,9 +130,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -159,9 +160,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 class MainActivity : ComponentActivity() {
@@ -2995,6 +2999,24 @@ private fun DossierHeading(palette: ThemePalette, compact: Boolean) {
 /** Page-curl progress for a horizontal drag offset (room themes only); drives the paper's opacity. */
 private fun pageCurlProgress(x: Float): Float = (abs(x) / 700f).coerceIn(0f, 1f)
 
+// Swipe-card exit hand-off: slots of the card's exit array and its modes.
+private const val HERO_EXIT_MODE = 0
+private const val HERO_EXIT_X = 1
+private const val HERO_EXIT_V = 2
+private const val HERO_EXIT_SLOTS = 3
+private const val HERO_EXIT_NONE = 0f
+/** Left swipe: the card drifts down and away like a leaf. */
+private const val HERO_EXIT_DRIFT = 1f
+/** Right swipe: the cover lifts off to the shelf while the card glides on and fades. */
+private const val HERO_EXIT_GLIDE = 2f
+/** Calm motion: a quick fade in place. */
+private const val HERO_EXIT_FADE = 3f
+private const val HERO_DRIFT_MILLIS = 680
+private const val HERO_GLIDE_MILLIS = 320
+private const val HERO_CALM_FADE_MILLIS = 200
+/** How long the card keeps its own cover under the fading-in flight before hiding it. */
+private const val HERO_COVER_HANDOFF_MILLIS = 50L
+
 @Composable
 fun SwipeableBookHero(
     palette: ThemePalette,
@@ -3016,13 +3038,23 @@ fun SwipeableBookHero(
     val haptics = LocalHapticFeedback.current
     val landing = LocalSwipeLanding.current
     val offsetX = remember(book.id) { Animatable(0f) }
+    // Exit after a committed swipe (0..1): the card itself carries on from exactly where it was released.
+    val exitProgress = remember(book.id) { Animatable(0f) }
+    // Exit mode, release offset and release velocity (plain array: read by the layer, no recomposition).
+    val exitState = remember(book.id) { FloatArray(HERO_EXIT_SLOTS) }
+    // Set once a swipe commits: later drags are ignored so the exit and its callback always run to the end.
+    val exitLock = remember(book.id) { booleanArrayOf(false) }
+    // Release velocity: fed with the summed horizontal drag (the card moves with the finger).
+    val dragVelocity = remember(book.id) { VelocityTracker() }
+    val dragSum = remember(book.id) { FloatArray(1) }
     // Haptic tick state for the page curl (plain array: no recomposition while dragging).
     val curlTicked = remember(book.id) { booleanArrayOf(false) }
     // Page curl: sheet size, grab point, vertical finger travel and completion distance (see PageCurl.kt).
     val curlState = remember(book.id) { FloatArray(CURL_SLOTS) }
     val curlGeometry = remember { PageCurlGeometry() }
-    // Landing anchor: card position in root (untransformed) + cover centre inside the card, and a "measured" flag.
-    val landingAnchor = remember { FloatArray(5) }
+    // The cover box's coordinates: a right swipe lifts the cover out of the card from exactly where it is.
+    val coverCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    var coverDeparted by remember(book.id) { mutableStateOf(false) }
     var isCoverFlipped by remember(book.id) { mutableStateOf(false) }
     val flipAngle by animateFloatAsState(
         targetValue = if (isCoverFlipped) 180f else 0f,
@@ -3044,6 +3076,8 @@ fun SwipeableBookHero(
     val isWrapped = blind?.wrapped == true
     val showPaper = blind != null && blind.paperVisible
     val showCover = blind == null || blind.tear.value > 0f
+    val coverWidth = if (isUnfolded) 168.dp else 150.dp
+    val coverHeight = if (isUnfolded) 248.dp else 222.dp
 
     fun unwrapNow() {
         val wrap = blind ?: return
@@ -3056,11 +3090,18 @@ fun SwipeableBookHero(
         }
     }
 
-    fun settleBack() {
+    fun settleBack(velocityX: Float) {
         scope.launch {
             if (pageCurl) {
-                // The page lies back down slowly, like paper.
-                offsetX.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessLow))
+                // A stiff page lies back down firmly: critically damped, no wobble, never past flat.
+                offsetX.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = PAGE_CURL_SETTLE_STIFFNESS
+                    ),
+                    initialVelocity = pageCurlSettleVelocity(offsetX.value, velocityX)
+                )
             } else {
                 offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
             }
@@ -3085,59 +3126,111 @@ fun SwipeableBookHero(
         return if (right) 1450f else -1450f
     }
 
-    val exitMillis = if (pageCurl) 480 else 310
-
-    /** Swipes that land somewhere: the cover flies to the Bookshelf tab (right) or drifts away like a leaf (left). */
-    fun landSwipe(right: Boolean) {
+    /**
+     * Right swipe: the cover lifts out of the card from its exact on-screen place (position, rotation,
+     * scale), carrying the release velocity, and arcs into the Bookshelf tab. The flight fades in over
+     * the card's own cover for a few frames; then the card hides its cover — one continuous motion.
+     */
+    fun departCover(velocityX: Float) {
         val target = landing ?: return
-        if (landingAnchor[4] <= 0f) return
+        val coords = coverCoords[0] ?: return
+        if (!coords.isAttached) return
+        val w = coords.size.width.toFloat()
+        val h = coords.size.height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val topLeft = coords.localToRoot(Offset.Zero)
+        val topRight = coords.localToRoot(Offset(w, 0f))
+        val bottomLeft = coords.localToRoot(Offset(0f, h))
+        val acrossX = topRight.x - topLeft.x
+        val acrossY = topRight.y - topLeft.y
+        val downX = bottomLeft.x - topLeft.x
+        val downY = bottomLeft.y - topLeft.y
         target.startLanding(
             book = book,
             wrapped = blind?.wrapped == true,
-            startInRoot = Offset(landingAnchor[0] + landingAnchor[2], landingAnchor[1] + landingAnchor[3]),
-            toShelf = right,
+            startInRoot = coords.localToRoot(Offset(w / 2f, h / 2f)),
             calm = calmMotion,
-            coverWidth = if (isUnfolded) 168.dp else 150.dp,
-            coverHeight = if (isUnfolded) 248.dp else 222.dp
+            coverWidth = coverWidth,
+            coverHeight = coverHeight,
+            startRotation = Math.toDegrees(atan2(acrossY, acrossX).toDouble()).toFloat(),
+            startScaleX = sqrt(acrossX * acrossX + acrossY * acrossY) / w,
+            startScaleY = sqrt(downX * downX + downY * downY) / h,
+            velocityInRoot = Offset(velocityX, 0f)
         )
+        scope.launch {
+            delay(HERO_COVER_HANDOFF_MILLIS)
+            coverDeparted = true
+        }
     }
 
-    fun flyOff(right: Boolean) {
+    /**
+     * Carries a committed swipe through to its end, starting from the card's state at release.
+     * Left: the card drifts away like a leaf (or, in page-curl rooms, the completed turn is the exit).
+     * Right: the cover departs for the shelf while the card glides on and fades (or the page turns).
+     * Calm motion: a quick fade in place. The card never vanishes and reappears.
+     */
+    suspend fun exitCard(right: Boolean, velocityX: Float) {
+        exitState[HERO_EXIT_X] = offsetX.value
+        exitState[HERO_EXIT_V] = velocityX
+        when {
+            calmMotion -> {
+                exitState[HERO_EXIT_MODE] = HERO_EXIT_FADE
+                exitProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = HERO_CALM_FADE_MILLIS, easing = LinearEasing)
+                )
+                if (right) landing?.noteShelfArrival(calm = true)
+            }
+            pageCurl -> {
+                if (right) departCover(velocityX)
+                offsetX.animateTo(
+                    targetValue = exitTarget(right),
+                    animationSpec = tween(durationMillis = PAGE_CURL_TURN_MILLIS, easing = FastOutSlowInEasing)
+                )
+            }
+            else -> {
+                exitState[HERO_EXIT_MODE] = if (right) HERO_EXIT_GLIDE else HERO_EXIT_DRIFT
+                if (right) departCover(velocityX)
+                exitProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = if (right) HERO_GLIDE_MILLIS else HERO_DRIFT_MILLIS,
+                        easing = LinearEasing
+                    )
+                )
+            }
+        }
+    }
+
+    fun flyOff(right: Boolean, velocityX: Float) {
+        if (exitLock[0]) return
         val wrap = blind
         if (right && wrap != null && wrap.wrapped) {
             if (wrap.busy) {
-                settleBack()
+                settleBack(0f)
                 return
             }
             // Want to Read on a blind date: settle, tear the paper open, show the book, then carry on.
             wrap.busy = true
+            exitLock[0] = true
             scope.launch {
                 offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
                 wrap.unwrap { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                 onUnwrapped()
                 delay(650L)
-                offsetX.animateTo(
-                    targetValue = exitTarget(true),
-                    animationSpec = tween(durationMillis = exitMillis, easing = FastOutSlowInEasing)
-                )
+                exitCard(right = true, velocityX = 0f)
                 wrap.busy = false
-                landSwipe(true)
                 onSwipeRight()
             }
             return
         }
+        exitLock[0] = true
         scope.launch {
-            offsetX.animateTo(
-                targetValue = exitTarget(right),
-                animationSpec = tween(durationMillis = exitMillis, easing = FastOutSlowInEasing)
-            )
-            landSwipe(right)
+            exitCard(right, velocityX)
             if (right) onSwipeRight() else onSwipeLeft()
         }
     }
 
-    val coverWidth = if (isUnfolded) 168.dp else 150.dp
-    val coverHeight = if (isUnfolded) 248.dp else 222.dp
     val haloSize = if (isUnfolded) 300.dp else 272.dp
     val pacingText = book.pacing.ifBlank { book.pacingCategory().label }
     val pitch = remember(book.id) { pitchLineFor(book) }
@@ -3150,7 +3243,10 @@ fun SwipeableBookHero(
                     .matchParentSize()
                     .graphicsLayer {
                         // Under a page curl the next card lies flat beneath the lifting sheet.
-                        val ratio = (abs(offsetX.value) / (if (pageCurl) 220f else 550f)).coerceIn(0f, 1f)
+                        val exitT = exitProgress.value
+                        val swiped = (abs(offsetX.value) / (if (pageCurl) 220f else 550f)).coerceIn(0f, 1f)
+                        // While the card leaves on its own, the next one keeps coming forward.
+                        val ratio = if (exitState[HERO_EXIT_MODE] != HERO_EXIT_NONE) maxOf(swiped, exitT) else swiped
                         val s = if (pageCurl) 1f else 0.92f + ratio * 0.08f
                         scaleX = s
                         scaleY = s
@@ -3196,29 +3292,64 @@ fun SwipeableBookHero(
 
         Column(
             modifier = Modifier
-                // Before any layer: the card's untransformed position, where landings start from.
-                .onGloballyPositioned { coords ->
-                    val p = coords.positionInRoot()
-                    landingAnchor[0] = p.x
-                    landingAnchor[1] = p.y
-                }
                 .fillMaxWidth()
                 .graphicsLayer {
                     val x = offsetX.value
+                    // Read every frame so the layer follows the exit as soon as it starts.
+                    val t = exitProgress.value
+                    val mode = exitState[HERO_EXIT_MODE]
                     if (pageCurl) {
-                        // Real page curl (drawn below): the sheet stays on the desk; it fades only as the turn completes.
+                        // Page turn (drawn below): the page stays on the desk; it fades only as the turn completes.
                         translationX = 0f
                         rotationY = 0f
                         rotationZ = 0f
                         val end = curlState[CURL_END]
-                        alpha = if (end > 0f) (1f - ((abs(x) / end - 0.8f) / 0.2f)).coerceIn(0f, 1f) else 1f
+                        val turned = if (end > 0f) (1f - ((abs(x) / end - 0.8f) / 0.2f)).coerceIn(0f, 1f) else 1f
+                        alpha = if (mode == HERO_EXIT_FADE) turned * (1f - t) else turned
                     } else {
-                        val ratio = (abs(x) / 550f).coerceIn(0f, 1f)
-                        translationX = x
-                        rotationY = (x / 20f).coerceIn(-48f, 48f)
-                        rotationZ = (x / 34f).coerceIn(-16f, 16f)
-                        alpha = (1f - ratio * 0.4f).coerceIn(0.35f, 1f)
+                        // During an exit, everything starts from the card's pose at release (x0).
+                        val x0 = if (mode == HERO_EXIT_NONE) x else exitState[HERO_EXIT_X]
+                        val ratio = (abs(x0) / 550f).coerceIn(0f, 1f)
+                        val restAlpha = (1f - ratio * 0.4f).coerceIn(0.35f, 1f)
+                        val restRotationY = (x0 / 20f).coerceIn(-48f, 48f)
+                        val restRotationZ = (x0 / 34f).coerceIn(-16f, 16f)
                         cameraDistance = 13f * density
+                        if (mode == HERO_EXIT_DRIFT || mode == HERO_EXIT_GLIDE) {
+                            val drift = mode == HERO_EXIT_DRIFT
+                            val dir = if (drift) -1f else 1f
+                            val seconds = (if (drift) HERO_DRIFT_MILLIS else HERO_GLIDE_MILLIS) / 1000f
+                            val speed = (exitState[HERO_EXIT_V] * dir)
+                                .coerceIn(if (drift) 300f else 500f, if (drift) 2600f else 3200f)
+                            val ease = t * (2f - t)
+                            // Keeps the finger's release speed (d/dt at t = 0), then eases off.
+                            val carry = dir * speed * seconds * (t - 0.5f * t * t)
+                            if (drift) {
+                                // Let go like a leaf: a soft sway down and away, turning a little, shrinking, fading.
+                                val sway = sin(t * 1.5f * PI.toFloat()) * (1f - t)
+                                translationX = x0 + carry + dir * (26.dp.toPx() * t * t + 16.dp.toPx() * sway)
+                                translationY = 150.dp.toPx() * t * t * (1.4f - 0.4f * t)
+                                rotationZ = restRotationZ + dir * (10f * ease + 5f * sway)
+                                rotationY = restRotationY * (1f - 0.7f * ease)
+                                val shrink = 1f - 0.12f * ease
+                                scaleX = shrink
+                                scaleY = shrink
+                                alpha = restAlpha * (1f - t * t * (0.5f + 0.5f * t))
+                            } else {
+                                // The cover has lifted off to the shelf; the card glides on and fades.
+                                translationX = x0 + carry + dir * 40.dp.toPx() * t * t
+                                rotationZ = restRotationZ + dir * 4f * ease
+                                rotationY = restRotationY
+                                val shrink = 1f - 0.04f * ease
+                                scaleX = shrink
+                                scaleY = shrink
+                                alpha = restAlpha * (1f - ease)
+                            }
+                        } else {
+                            translationX = x0
+                            rotationY = restRotationY
+                            rotationZ = restRotationZ
+                            alpha = if (mode == HERO_EXIT_FADE) restAlpha * (1f - t) else restAlpha
+                        }
                     }
                 }
                 .drawWithContent {
@@ -3240,40 +3371,51 @@ fun SwipeableBookHero(
                         paperBack = curlPaperBack,
                         paperAlpha = (pageCurlProgress(x) * 5f).coerceIn(0f, 1f),
                         cornerRadiusPx = 22.dp.toPx(),
-                        shadowStrength = pageCurlShadowEnvelope(abs(x), size.width)
+                        shadowStrength = curlGeometry.shadowEnvelope
                     )
                 }
-                .pointerInput(book.id, pageCurl) {
+                .pointerInput(book.id, pageCurl, calmMotion) {
                     detectHorizontalDragGestures(
                         onDragStart = { start ->
-                            curlState[CURL_GRAB_Y] = start.y
-                            curlState[CURL_START_Y] = start.y
-                            curlState[CURL_DRAG_Y] = 0f
+                            if (!exitLock[0]) {
+                                curlState[CURL_GRAB_Y] = start.y
+                                curlState[CURL_START_Y] = start.y
+                                curlState[CURL_DRAG_Y] = 0f
+                            }
+                            dragVelocity.resetTracking()
+                            dragSum[0] = 0f
                         },
                         onDragEnd = {
-                            when {
-                                offsetX.value > PAGE_CURL_COMMIT_PX -> flyOff(true)
-                                offsetX.value < -PAGE_CURL_COMMIT_PX -> flyOff(false)
-                                else -> settleBack()
+                            if (!exitLock[0]) {
+                                val releaseVelocity = dragVelocity.calculateVelocity().x
+                                when {
+                                    offsetX.value > PAGE_CURL_COMMIT_PX -> flyOff(true, releaseVelocity)
+                                    offsetX.value < -PAGE_CURL_COMMIT_PX -> flyOff(false, releaseVelocity)
+                                    else -> settleBack(releaseVelocity)
+                                }
                             }
                         },
                         onDragCancel = {
-                            settleBack()
+                            if (!exitLock[0]) settleBack(0f)
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
-                            if (pageCurl) {
-                                curlState[CURL_DRAG_Y] = change.position.y - curlState[CURL_START_Y]
-                            }
-                            scope.launch {
-                                offsetX.snapTo(offsetX.value + dragAmount)
+                            if (!exitLock[0]) {
+                                dragSum[0] += dragAmount
+                                dragVelocity.addPosition(change.uptimeMillis, Offset(dragSum[0], 0f))
                                 if (pageCurl) {
-                                    val past = abs(offsetX.value) > PAGE_CURL_COMMIT_PX
-                                    if (past && !curlTicked[0]) {
-                                        curlTicked[0] = true
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    } else if (!past && curlTicked[0]) {
-                                        curlTicked[0] = false
+                                    curlState[CURL_DRAG_Y] = change.position.y - curlState[CURL_START_Y]
+                                }
+                                scope.launch {
+                                    offsetX.snapTo(offsetX.value + dragAmount)
+                                    if (pageCurl) {
+                                        val past = abs(offsetX.value) > PAGE_CURL_COMMIT_PX
+                                        if (past && !curlTicked[0]) {
+                                            curlTicked[0] = true
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        } else if (!past && curlTicked[0]) {
+                                            curlTicked[0] = false
+                                        }
                                     }
                                 }
                             }
@@ -3293,13 +3435,6 @@ fun SwipeableBookHero(
 
             Box(
                 modifier = Modifier
-                    .onGloballyPositioned { coords ->
-                        // Cover centre inside the card (the cover is centred in this halo box).
-                        val p = coords.positionInParent()
-                        landingAnchor[2] = p.x + coords.size.width / 2f
-                        landingAnchor[3] = p.y + coords.size.height / 2f
-                        landingAnchor[4] = 1f
-                    }
                     .fillMaxWidth()
                     .height(haloSize),
                 contentAlignment = Alignment.Center
@@ -3310,9 +3445,13 @@ fun SwipeableBookHero(
                         modifier = Modifier
                             .width(coverWidth)
                             .height(coverHeight)
+                            // Before the flip layer: the cover box as placed in the (moving) card.
+                            .onGloballyPositioned { coords -> coverCoords[0] = coords }
                             .graphicsLayer {
                                 rotationY = flipAngle
                                 cameraDistance = 12f * density
+                                // Hidden once the cover has lifted off to the shelf (it is flying in the overlay).
+                                alpha = if (coverDeparted) 0f else 1f
                             }
                             .clickable(onClickLabel = "Flip cover for the first-page hook") {
                                 isCoverFlipped = !isCoverFlipped
