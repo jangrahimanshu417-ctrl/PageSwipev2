@@ -5,16 +5,71 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# contents: write lets the unpack step commit the files from an uploaded update zip.
+# It uses only the built-in github.token. No secrets, no signing keys.
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: pageswipe-build
+  cancel-in-progress: false
 
 jobs:
   test-and-build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          token: ${{ github.token }}
+
+      # Upload ONE PageSwipe*.zip (a full project, without .github) at the repo root.
+      # This step unpacks it over the repo, applies pageswipe-delete.txt (optional list of paths to remove),
+      # deletes the zip, commits the result, then the build below runs on the unpacked code.
+      - name: Unpack an uploaded update zip
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=( PageSwipe*.zip pageswipe*.zip )
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "No update zip found. Building the repo as it is."
+            exit 0
+          fi
+          for z in "${zips[@]}"; do
+            echo "Unpacking $z"
+            # Refuse zips with absolute paths or '..' segments.
+            if unzip -Z1 "$z" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+              echo "::error::$z contains unsafe paths. Skipped."
+              exit 1
+            fi
+            unzip -o -q "$z" -x '.github/*' '*/.github/*' '__MACOSX/*'
+            git rm -q --cached --ignore-unmatch "$z" || true
+            rm -f "$z"
+          done
+          if [ -f pageswipe-delete.txt ]; then
+            echo "Applying pageswipe-delete.txt"
+            while IFS= read -r p || [ -n "$p" ]; do
+              p="$(echo "$p" | tr -d '\r' | sed 's/^ *//; s/ *$//')"
+              [ -z "$p" ] && continue
+              case "$p" in \#*) continue ;; esac
+              case "$p" in /*|*..*|.github*|.git|.git/*) echo "Skipping unsafe path: $p"; continue ;; esac
+              git rm -r -q --ignore-unmatch -- "$p" || true
+              rm -rf -- "$p"
+            done < pageswipe-delete.txt
+            git rm -q --cached --ignore-unmatch pageswipe-delete.txt || true
+            rm -f pageswipe-delete.txt
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing changed after unpacking."
+          else
+            git commit -q -m "Unpack update zip"
+            git push
+          fi
+
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
@@ -39,8 +94,7 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
-      # Play Store groundwork: an UNSIGNED release bundle. Play App Signing / the upload key are added later.
-      # If this step fails, the APK above has already been uploaded.
+      # Play Store groundwork: an UNSIGNED release bundle. Signing is added later by the owner.
       - name: Build release bundle (AAB)
         id: bundle
         continue-on-error: true
