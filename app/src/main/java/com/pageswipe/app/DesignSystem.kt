@@ -53,7 +53,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -63,7 +62,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
@@ -1236,25 +1234,18 @@ private fun CoverOrnament(foil: Color, modifier: Modifier = Modifier) {
     }
 }
 
-/** Cover face: real cover photo via coil, designed clothbound cover as placeholder / fallback. */
+/**
+ * Cover face: real cover photo via coil, designed clothbound cover underneath until it lands (or as fallback).
+ * v2.9.1: disk-cached and prefetched (CoverCache.kt); [large] picks the hero size, tiles use the medium image.
+ */
 @Composable
-fun CoverFace(book: BookVolume, modifier: Modifier = Modifier, goldFoil: Boolean = true) {
-    val coverUrl = remember(book.id, book.customCoverUrl, book.isbn) { book.resolvedCoverUrl() }
+fun CoverFace(book: BookVolume, modifier: Modifier = Modifier, goldFoil: Boolean = true, large: Boolean = false) {
     val tilt = LocalTilt.current
     val calm = LocalRoomEffects.current.calmMotion
     Box(modifier = modifier.background(book.bindingColor).clipToBounds()) {
         // v2.6: the cover shifts 2–4 dp with tilt (parallax), under a moving gold-leaf sheen.
         Box(modifier = Modifier.fillMaxSize().coverParallax(tilt, calm)) {
-            if (coverUrl != null) {
-                SubcomposeAsyncImage(
-                    model = coverUrl,
-                    contentDescription = book.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    loading = { DesignedClothCover(book, Modifier.fillMaxSize()) },
-                    error = { DesignedClothCover(book, Modifier.fillMaxSize()) }
-                )
-            } else {
+            CachedCoverImage(book = book, large = large, modifier = Modifier.fillMaxSize()) {
                 DesignedClothCover(book, Modifier.fillMaxSize())
             }
         }
@@ -1290,6 +1281,7 @@ fun HeroBook3D(book: BookVolume, modifier: Modifier = Modifier) {
         Row(modifier = Modifier.fillMaxSize()) {
             CoverFace(
                 book = book,
+                large = true,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()

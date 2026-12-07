@@ -301,6 +301,8 @@ fun ForYouRowsSection(
     val visible = rows.map { row -> row.copy(items = row.items.filter { it.book.id !in hiddenIds }) }
         .filter { it.items.size >= 3 }
     if (visible.isEmpty()) return
+    // v2.9.1: warm the first tiles of every row (tile size, same URL and cache keys as RowBookTile).
+    CoverPrefetchEffect(visible.flatMap { row -> row.items.take(8).map { it.book } }, large = false)
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(

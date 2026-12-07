@@ -24,7 +24,7 @@ object PrivacyPolicyLink {
     // TODO(owner): replace <github-username> with your GitHub username once GitHub Pages is on
     //   (repo Settings → Pages → Deploy from a branch → main → /docs). Use the SAME URL in Play Console.
     // =====================================================================================
-    const val URL: String = "https://<github-username>.github.io/PageSwipev2/privacy-policy.html"
+    const val URL: String = "https://jangrahimanshu417-ctrl.github.io/PageSwipev2/privacy-policy.html"
 
     /** Opens the policy in the reader's browser. Never crashes: no browser / blocked intent just returns false. */
     fun open(context: Context): Boolean = runCatching {

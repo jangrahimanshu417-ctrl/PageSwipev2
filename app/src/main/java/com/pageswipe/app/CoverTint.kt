@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.graphics.drawable.toBitmap
 import coil.imageLoader
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
@@ -84,8 +85,12 @@ private fun dominantCoverColor(source: Bitmap): Int? {
 }
 
 private suspend fun loadCoverTint(context: Context, url: String): Int? {
+    // v2.9.1: same disk key as the cover itself; never written to the memory cache, so this small
+    // software copy cannot replace the full-size cover there (that caused a re-fade on the detail page).
     val request = ImageRequest.Builder(context)
         .data(url)
+        .diskCacheKey(url)
+        .memoryCachePolicy(CachePolicy.DISABLED)
         .allowHardware(false)
         .size(96) // kt_check:ignore (ImageRequest.Builder.size, a member)
         .build()
@@ -104,7 +109,7 @@ private suspend fun loadCoverTint(context: Context, url: String): Int? {
 @Composable
 fun rememberCoverTint(book: BookVolume): Color? {
     val context = LocalContext.current
-    val url = remember(book.id, book.customCoverUrl, book.isbn) { book.resolvedCoverUrl() }
+    val url = remember(book.id, book.customCoverUrl, book.isbn) { CoverUrls.chain(book, true).firstOrNull() }
     var tint by remember(url) {
         mutableStateOf(url?.let { CoverTintCache.get(it) }?.takeIf { it != COVER_TINT_NONE }?.let { Color(it) })
     }

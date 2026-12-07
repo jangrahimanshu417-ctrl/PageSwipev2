@@ -739,6 +739,14 @@ fun PageSwipeV14App(
         if (!asked) statusToast = ScrollSwapTile.manualHint()
     }
 
+    // v2.9.1: real blurbs found in the background (SynopsisEnricher) replace generic synopses in the app state,
+    // so they are saved with the shelf and included in backups (never while the deck is on screen).
+    SynopsisWriteBackEffect(
+        deckVisible = activeTab == 0,
+        currentBooks = { books },
+        onUpgrades = { upgrades -> books = SynopsisEnricher.applyUpgrades(books, upgrades) }
+    )
+
     LaunchedEffect(phase, visualTheme, selectedStyles, books, baselineDna, tasteOverrides, extras) {
         CompleteProfileVault.saveToDevice(
             context,
@@ -1056,6 +1064,15 @@ fun PageSwipeV14App(
                                     (selectedStyles.isEmpty() || b.style in selectedStyles)
                             }
                             if (heartfeltBoost) MoodCheckIn.boostHeartfelt(fronted) else fronted
+                        }
+                        // v2.9.1: warm the next ~20 deck covers (hero size, same URL and cache keys as the card).
+                        CoverPrefetchEffect(deckRecommendations.take(20).map { it.book }, large = true)
+                        // v2.9.1: the next ~15 cards get their real blurbs looked up in the background.
+                        val deckAhead = deckRecommendations.take(15).map { it.book }
+                        val deckAheadKey = deckAhead.joinToString("|") { it.id }
+                        LaunchedEffect(deckAheadKey) {
+                            delay(900L)
+                            SynopsisEnricher.prefetch(context, deckAhead)
                         }
                         val mixControl: @Composable () -> Unit = {
                             ComfortAdventurePill(
@@ -2798,6 +2815,14 @@ fun ForYouRecommendationsTab(
     val haptics = LocalHapticFeedback.current
     val rows = rememberForYouRows(allBooks, tasteProfile, baselineDna, freshRows)
     var rowDetail by remember { mutableStateOf<ForYouRowItem?>(null) }
+    // v2.9.1: the first few books of each For You row get their real blurbs looked up in the background.
+    val rowsContext = LocalContext.current
+    val rowsAhead = remember(rows) { rows.flatMap { r -> r.items.take(4).map { it.book } }.distinctBy { it.id }.take(28) }
+    val rowsAheadKey = rowsAhead.joinToString("|") { it.id }
+    LaunchedEffect(rowsAheadKey) {
+        delay(2500L)
+        SynopsisEnricher.prefetch(rowsContext, rowsAhead)
+    }
 
     // Blind Date: every card when the toggle is on, otherwise ~1 in 6 (per book + session, never two in a row).
     val topId = top?.book?.id
@@ -3862,7 +3887,9 @@ private fun SwipeHintBadge(palette: ThemePalette, positive: Boolean, modifier: M
 
 @Composable
 fun StoryCard(palette: ThemePalette, book: BookVolume, modifier: Modifier = Modifier) {
-    val sections = remember(book.id, book.synopsis) { storySections(book.synopsis) }
+    // v2.9.1: a generic synopsis is looked up online as soon as the card is shown and swaps in with a fade.
+    val shown = rememberEnrichedBook(book)
+    val sections = remember(shown.id, shown.synopsis) { storySections(shown.synopsis) }
     val tags = remember(book.id) { moodTagsFor(book) }
     val brush = remember(palette) { Brush.linearGradient(listOf(palette.storyCardTop, palette.storyCardBottom)) }
     val shape = RoundedCornerShape(18.dp)
@@ -3888,12 +3915,11 @@ fun StoryCard(palette: ThemePalette, book: BookVolume, modifier: Modifier = Modi
                 color = palette.storyAccent
             )
         }
-        Text(
-            sections.premise,
-            fontFamily = FontFamily.Serif,
-            fontSize = 16.sp,
-            lineHeight = 24.sp,
-            color = palette.storyText
+        StoryPremiseText(
+            palette = palette,
+            premise = sections.premise,
+            source = shown.synopsisSource,
+            fetching = SynopsisEnricher.isFetching(book)
         )
         if (sections.pacing.isNotBlank()) {
             Text("PACING & VIBE", fontSize = 9.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.SemiBold, color = palette.storyAccent)

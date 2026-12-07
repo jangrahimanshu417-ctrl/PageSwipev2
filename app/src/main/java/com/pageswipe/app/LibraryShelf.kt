@@ -2149,7 +2149,9 @@ private fun LibraryBookDetail(
     val shape = if (asSheet) RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp) else RoundedCornerShape(24.dp)
     val fit = remember(book.id, liveDna) { libraryDnaFit(book, liveDna) }
     val rating = remember(book.id, book.ratingSummary) { readerRatingInfo(book) }
-    val premise = remember(book.id, book.synopsis) { storySections(book.synopsis).premise }
+    // v2.9.1: a generic synopsis is looked up online and replaced as soon as a real blurb is found.
+    val enrichedBook = rememberEnrichedBook(book)
+    val premise = remember(enrichedBook.id, enrichedBook.synopsis) { storySections(enrichedBook.synopsis).premise }
     val moods = remember(book.id) { moodTagsFor(book) }
     val dismissThreshold = with(LocalDensity.current) { 110.dp.toPx() }
     // Cover-tinted backdrop: the real cover's colour, softened, fading in once it is known.

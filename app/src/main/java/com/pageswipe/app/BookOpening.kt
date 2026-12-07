@@ -102,7 +102,9 @@ fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> 
     // 0 = the closed book sits exactly over the tapped cover ([origin]); 1 = centred, ready to open.
     val fly = remember(book.id) { Animatable(if (origin != null) 0f else 1f) }
     var closing by remember(book.id) { mutableStateOf(false) }
-    val premise = remember(book.id, book.synopsis) { storySections(book.synopsis).premise }
+    // v2.9.1: a generic synopsis is looked up online and replaced as soon as a real blurb is found.
+    val enrichedBook = rememberEnrichedBook(book)
+    val premise = remember(enrichedBook.id, enrichedBook.synopsis) { storySections(enrichedBook.synopsis).premise }
     val dialogView = LocalView.current
     var spreadBounds by remember(book.id) { mutableStateOf<Rect?>(null) }
     val dialogLoc = remember(book.id) { IntArray(2) }
@@ -211,6 +213,7 @@ fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> 
                         if (showCoverFace) {
                             CoverFace(
                                 book = book,
+                                large = true,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .clip(RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp, topStart = 2.dp, bottomStart = 2.dp))

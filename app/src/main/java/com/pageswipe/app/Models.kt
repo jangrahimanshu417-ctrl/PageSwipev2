@@ -141,7 +141,9 @@ data class BookVolume(
     /** When the reader marked this book as read in PageSwipe (epoch millis); 0 = unknown / older data. */
     val finishedAt: Long = 0L,
     /** v2.7 "Read page one": Google Books preview page when Google reports a viewable preview; "" = none known. */
-    val googlePreviewUrl: String = ""
+    val googlePreviewUrl: String = "",
+    /** v2.9.1: where the real blurb came from ("Google Books", "Open Library", "Wikipedia (CC BY-SA)"); "" = original text. */
+    val synopsisSource: String = ""
 ) {
     /** On the Reading Desk: started, still on the Want-to-Read shelf and not finished. */
     fun isCurrentlyReading(): Boolean =
@@ -1775,14 +1777,15 @@ object PublicBookSearchService {
         if (!body.isNullOrBlank()) {
             try {
                 val json = JSONObject(body)
-                val desc = extractOpenLibraryDescription(json).trim()
+                val desc = SynopsisText.cleanOpenLibrary(extractOpenLibraryDescription(json))
                 if (desc.length >= 60) {
                     return desc
                 }
             } catch (_: Exception) {
             }
         }
-        return firstSentence.trim()
+        // v2.9.1: the first sentence stays the opening hook; it is never used as the story itself.
+        return ""
     }
 
     private fun inferStyleFromSubjects(subjectsText: String, defaultStyle: BookThemeStyle): BookThemeStyle {
@@ -1993,7 +1996,7 @@ object PublicBookSearchService {
                 val onlineSynopsisRaw = if (workKey.isNotBlank() && i < 6) {
                     fetchOpenLibraryWorkSynopsis(workKey, firstSentence)
                 } else {
-                    firstSentence
+                    ""
                 }
 
                 val baseSynopsis = if (onlineSynopsisRaw.isNotBlank()) {
@@ -2378,6 +2381,7 @@ object CompleteProfileVault {
                 put("completed", b.completed)
                 put("isUserAdded", b.isUserAdded)
                 if (b.savedAt > 0L) put("savedAt", b.savedAt)
+                if (b.synopsisSource.isNotBlank()) put("synopsisSource", b.synopsisSource)
                 if (b.skipCount > 0) put("skipCount", b.skipCount)
                 if (b.dismissedAt > 0L) put("dismissedAt", b.dismissedAt)
                 if (b.readingStartedAt > 0L) put("readingStartedAt", b.readingStartedAt)
@@ -2543,7 +2547,8 @@ object CompleteProfileVault {
                             finishedAt = o.optLong("finishedAt", 0L).coerceAtLeast(0L),
                             googlePreviewUrl = o.optString("googlePreviewUrl", "").trim()
                                 .takeIf { it.startsWith("https://books.google.") }
-                                ?: ""
+                                ?: "",
+                            synopsisSource = o.optString("synopsisSource", "").trim().take(40)
                         )
                     )
                 }

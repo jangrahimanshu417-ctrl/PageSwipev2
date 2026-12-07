@@ -1009,6 +1009,10 @@ object BookSupply {
         adventure: Float
     ): Int = withContext(Dispatchers.IO) {
         ensureLoaded(context)
+        // v2.9.1: a pool saved by an older version gets its covers warmed once.
+        if (CoverMemory.claimPoolWarm(context)) {
+            CoverPrefetch.prefetchPool(context, synchronized(lock) { pool.map { it.book } })
+        }
         if (poolSize() >= SupplyLogic.POOL_TARGET) return@withContext 0
         val english = englishShelf(books)
         val excluded = keysOfBooks(books)
@@ -1061,6 +1065,8 @@ object BookSupply {
                     }
                 }
                 added += fresh.size
+                // v2.9.1: warm the new books' covers on disk (both sizes, low priority, capped workers).
+                CoverPrefetch.prefetchPool(context, fresh.map { it.book })
             }
             if (!roundOk) break
             round += 1
@@ -1259,8 +1265,8 @@ object BookSupply {
         val rating = doc.optDouble("ratings_average", 0.0).let { if (it.isNaN() || it < 0.0 || it > 5.0) 0.0 else it }
         val ratingCount = doc.optInt("ratings_count", 0).coerceAtLeast(0)
         val editions = doc.optInt("edition_count", 0).coerceAtLeast(0)
+        // v2.9.1: the first sentence is kept as the opening hook only; SynopsisEnricher fetches the real blurb.
         val base = when {
-            first.length >= 40 -> first
             subjects.isNotEmpty() -> "Open Library files this book under ${subjects.take(3).joinToString(", ")}."
             else -> "$title by $author, found for your Reading DNA on Open Library."
         }
@@ -1298,7 +1304,7 @@ object BookSupply {
             wildcard = q.wildcard,
             origin = q.kind + "|" + q.label,
             sourceKey = "ol:$workKey",
-            needsSynopsis = first.length < 120,
+            needsSynopsis = true,
             addedAt = now
         )
     }
@@ -1426,7 +1432,9 @@ object BookSupply {
         val updates: List<Pair<String, String?>> = coroutineScope {
             targets.map { item ->
                 async {
-                    val desc = withTimeoutOrNull(8_000L) { runCatching { workDescription(item.sourceKey.removePrefix("ol:")) }.getOrNull() }
+                    val desc = withTimeoutOrNull(8_000L) {
+                        runCatching { workDescription(item.sourceKey.removePrefix("ol:"))?.let { SynopsisText.cleanOpenLibrary(it) } }.getOrNull()
+                    }
                     item.book.id to desc
                 }
             }.awaitAll()
