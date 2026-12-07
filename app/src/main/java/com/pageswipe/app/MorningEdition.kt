@@ -271,6 +271,11 @@ fun MorningEditionDialog(
                         )
                     }
 
+                    // v2.9.0: offline dictionary status, size, Download / Remove and attribution.
+                    MorningSection("Dictionary", palette) {
+                        DictionarySettingsRow(palette = palette, modifier = Modifier.fillMaxWidth())
+                    }
+
                     GoldButton(
                         text = "Open my library",
                         onClick = onDismiss,

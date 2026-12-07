@@ -294,28 +294,31 @@ internal fun MorningReader(
                                 )
                             }
                             MorningOrnament(palette, Modifier.padding(vertical = 22.dp))
-                            for (paragraph in text.paragraphs) {
-                                if (morningIsHeading(paragraph)) {
-                                    Text(
-                                        text = paragraph.trim(),
-                                        color = palette.accentGold,
-                                        fontFamily = FontFamily.Serif,
-                                        fontSize = (textSize - 3f).coerceAtLeast(12f).sp,
-                                        letterSpacing = 1.4.sp,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 18.dp, bottom = 14.dp)
-                                    )
-                                } else {
-                                    Text(
-                                        text = paragraph,
-                                        color = palette.primaryText,
-                                        fontFamily = FontFamily.Serif,
-                                        fontSize = textSize.sp,
-                                        lineHeight = (textSize * 1.6f).sp,
-                                        modifier = Modifier.padding(bottom = (textSize * 0.75f).dp)
-                                    )
+                            // v2.9.0: long-press a word for its meaning (WordLookupHost / LookupText in DictionaryCard.kt).
+                            WordLookupHost(palette) {
+                                for (paragraph in text.paragraphs) {
+                                    if (morningIsHeading(paragraph)) {
+                                        Text(
+                                            text = paragraph.trim(),
+                                            color = palette.accentGold,
+                                            fontFamily = FontFamily.Serif,
+                                            fontSize = (textSize - 3f).coerceAtLeast(12f).sp,
+                                            letterSpacing = 1.4.sp,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 18.dp, bottom = 14.dp)
+                                        )
+                                    } else {
+                                        LookupText(
+                                            text = paragraph,
+                                            color = palette.primaryText,
+                                            fontFamily = FontFamily.Serif,
+                                            fontSize = textSize.sp,
+                                            lineHeight = (textSize * 1.6f).sp,
+                                            modifier = Modifier.padding(bottom = (textSize * 0.75f).dp)
+                                        )
+                                    }
                                 }
                             }
                             MorningOrnament(palette, Modifier.padding(top = 18.dp, bottom = 18.dp))

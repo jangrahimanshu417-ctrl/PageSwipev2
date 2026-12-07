@@ -2228,6 +2228,8 @@ private fun TopBarActions(
                         Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = palette.accentGold)
                     }
                 )
+                // v2.9.0 Play Store: the privacy policy link Google Play requires inside the app (PrivacyLink.kt).
+                PrivacyPolicyMenuItem(palette = palette, onOpened = { menuOpen = false })
                 Spacer(Modifier.height(12.dp))
             }
         }

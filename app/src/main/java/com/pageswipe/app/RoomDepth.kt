@@ -19,7 +19,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -273,16 +272,13 @@ internal fun DrawScope.drawSprig(x: Float, y: Float, dir: Float, p: ThemePalette
 // Text halo
 // ---------------------------------------------------------------------------
 
-/** Material typography with a soft halo behind body text in the painted rooms (other themes: default). */
+/** Material typography for the painted rooms (plain since v2.8.2: no text halo). */
 fun roomTypographyFor(palette: ThemePalette, isRoom: Boolean): Typography {
     val base = Typography()
+    // v2.8.2: the v2.8.1 halo is gone. It showed as a grey shadow behind text inside book pages and cards;
+    // the frosted Glass layer now keeps text readable over the painting instead.
     if (!isRoom) return base
-    val halo = Shadow(color = palette.pageSurface.copy(alpha = 0.72f), offset = Offset.Zero, blurRadius = 6f)
-    return base.copy(
-        bodyLarge = base.bodyLarge.copy(shadow = halo),
-        bodyMedium = base.bodyMedium.copy(shadow = halo),
-        bodySmall = base.bodySmall.copy(shadow = halo)
-    )
+    return base
 }
 
 // ---------------------------------------------------------------------------

@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.min
@@ -123,7 +124,13 @@ private enum class CelebrationScene(
     RAINBOW(false, Color(0xFF22303A), Color(0xFF9CC7DF), Color(0xFFEAF4E8), Color(0xFF8FB5D9), Color(0xFFF2D57A)),
     PEACOCK(false, Color(0xFF2E2418), Color(0xFF8FB3D6), Color(0xFFFBE8C2), Color(0xFF3E79B8), Color(0xFFD9B44A)),
     GARDEN_DOOR(false, Color(0xFF2E2418), Color(0xFFBFD4E4), Color(0xFFF3E6CC), Color(0xFFF2B5A0), Color(0xFFE9C46A)),
-    WINDSWEPT_SHORE(false, Color(0xFF22303A), Color(0xFF9EC0DA), Color(0xFFF4E2C2), Color(0xFFF7F4EE), Color(0xFFE3B341));
+    WINDSWEPT_SHORE(false, Color(0xFF22303A), Color(0xFF9EC0DA), Color(0xFFF4E2C2), Color(0xFFF7F4EE), Color(0xFFE3B341)),
+    WINDOW_MORNING(false, Color(0xFF2E2418), Color(0xFFA9C8E2), Color(0xFFF6DDB4), Color(0xFFF4C98A), Color(0xFFB9783A)),
+    MISTY_VALLEY(false, Color(0xFF22303A), Color(0xFFB9C9D6), Color(0xFFF1E6D2), Color(0xFFF2D49A), Color(0xFFE0A45A)),
+    SEEDLING_STAR(true, Color(0xFFF7EBD2), Color(0xFF0E1530), Color(0xFF2E3A62), Color(0xFFF6E3EA), Color(0xFFE9C46A)),
+    HAMMOCK_SHADE(false, Color(0xFF26301F), Color(0xFFC9DCC0), Color(0xFFF2E8CF), Color(0xFFF3D3DA), Color(0xFFD9A441)),
+    HAWK_RIDGE(false, Color(0xFF2A2433), Color(0xFF7E9CC8), Color(0xFFF6D2A6), Color(0xFFF2C46E), Color(0xFFB8742E)),
+    HOME_DUSK(true, Color(0xFFF7EBD2), Color(0xFF1A2348), Color(0xFFD99A78), Color(0xFFF6D28A), Color(0xFFE07B39));
 
     companion object {
         fun forKey(key: String): CelebrationScene = when (key) {
@@ -137,6 +144,12 @@ private enum class CelebrationScene(
             "unmotivated" -> PEACOCK
             "stuck" -> GARDEN_DOOR
             "restless" -> WINDSWEPT_SHORE
+            "woke" -> WINDOW_MORNING
+            "uncertain" -> MISTY_VALLEY
+            "doubting" -> SEEDLING_STAR
+            "burnout" -> HAMMOCK_SHADE
+            "bigday" -> HAWK_RIDGE
+            "homesick" -> HOME_DUSK
             else -> CLOUDS_PART
         }
     }
@@ -187,6 +200,8 @@ private class CelebrationKit(seed: Int) {
     val roseGlow: Brush = celUnitRadial(Color(0xFFF9CFD6), 0.8f)
     val lightVeil: Brush = celUnitRadial(Color(0xFFFBF4E6), 0.78f)
     val darkVeil: Brush = celUnitRadial(Color(0xFF0C1226), 0.5f)
+    val mistGlow: Brush = celUnitRadial(Color(0xFFF3F1EA), 0.85f)
+    val fireGlow: Brush = celUnitRadial(Color(0xFFFFC36E), 0.95f)
     val eyeBrush: Brush = Brush.radialGradient(
         0.00f to Color(0xFF14235C),
         0.30f to Color(0xFF1D4FA3),
@@ -707,6 +722,12 @@ private fun DrawScope.celScene(scene: CelebrationScene, t: Float, k: Celebration
         CelebrationScene.PEACOCK -> celPeacockScene(t, k)
         CelebrationScene.GARDEN_DOOR -> celGardenDoor(t, k)
         CelebrationScene.WINDSWEPT_SHORE -> celShore(t, k)
+        CelebrationScene.WINDOW_MORNING -> celWindowMorning(t, k)
+        CelebrationScene.MISTY_VALLEY -> celMistyValley(t, k)
+        CelebrationScene.SEEDLING_STAR -> celSeedlingStar(t, k)
+        CelebrationScene.HAMMOCK_SHADE -> celHammock(t, k)
+        CelebrationScene.HAWK_RIDGE -> celHawkRidge(t, k)
+        CelebrationScene.HOME_DUSK -> celHomeDusk(t, k)
     }
 }
 
@@ -1817,4 +1838,1278 @@ private fun DrawScope.celShore(t: Float, k: CelebrationKit) {
         drawCircle(Color(0xFFFFFDF6), radius = r, center = Offset(x, y), alpha = 0.75f)
     }
     celGrass(k, 0, 46, t, 0.86f, 1.02f, 0.2f, wind, Color(0xFFA7A066), Color(0xFF8D9757))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// v2.9.0 scenes: just woke up, uncertain, doubting myself, burnt out, before a big day, missing home
+// ---------------------------------------------------------------------------------------------------------------
+
+/** A winding trail through the valley, as cubic Bézier points (x, y pairs, fractions of width / height), near to far. */
+private val CEL_TRAIL = floatArrayOf(0.46f, 1.03f, 0.98f, 0.84f, 0.06f, 0.68f, 0.63f, 0.566f)
+
+/** The road home, near to far. */
+private val CEL_ROAD = floatArrayOf(0.24f, 1.03f, 0.98f, 0.9f, 0.1f, 0.75f, 0.6f, 0.682f)
+
+/** Mountain silhouettes for the dawn ridge (x, y pairs, fractions of width / height), left to right. */
+private val CEL_RANGE_FAR = floatArrayOf(
+    -0.02f, 0.56f, 0.08f, 0.52f, 0.16f, 0.545f, 0.27f, 0.492f, 0.36f, 0.53f, 0.44f, 0.515f,
+    0.52f, 0.55f, 0.63f, 0.53f, 0.74f, 0.5f, 0.84f, 0.535f, 0.93f, 0.505f, 1.02f, 0.54f,
+)
+private val CEL_RANGE_MAIN = floatArrayOf(
+    -0.02f, 0.64f, 0.1f, 0.6f, 0.22f, 0.625f, 0.34f, 0.578f, 0.44f, 0.6f, 0.53f, 0.548f,
+    0.575f, 0.5f, 0.615f, 0.462f, 0.66f, 0.5f, 0.72f, 0.53f, 0.8f, 0.565f, 0.9f, 0.585f, 1.02f, 0.6f,
+)
+private val CEL_RANGE_SNOW = floatArrayOf(
+    0.585f, 0.49f, 0.615f, 0.462f, 0.648f, 0.488f, 0.634f, 0.494f, 0.622f, 0.486f, 0.606f, 0.497f,
+)
+private val CEL_RANGE_MID = floatArrayOf(
+    -0.02f, 0.71f, 0.15f, 0.68f, 0.3f, 0.715f, 0.5f, 0.695f, 0.7f, 0.735f, 0.85f, 0.7f, 1.02f, 0.725f,
+)
+private val CEL_RANGE_NEAR = floatArrayOf(
+    -0.02f, 0.84f, 0.12f, 0.8f, 0.26f, 0.825f, 0.4f, 0.86f, 0.58f, 0.875f, 0.76f, 0.85f, 0.9f, 0.868f, 1.02f, 0.86f,
+)
+
+/** The misty valley's rolling slopes (x, y pairs, fractions of width / height), left to right. */
+private val CEL_VALLEY_FAR = floatArrayOf(
+    -0.04f, 0.5f, 0.1f, 0.468f, 0.24f, 0.49f, 0.38f, 0.528f, 0.52f, 0.548f, 0.66f, 0.54f, 0.8f, 0.5f, 0.92f, 0.474f, 1.04f, 0.49f,
+)
+private val CEL_VALLEY_LEFT = floatArrayOf(
+    -0.04f, 0.53f, 0.12f, 0.535f, 0.28f, 0.565f, 0.44f, 0.605f, 0.58f, 0.66f, 0.62f, 0.7f,
+)
+private val CEL_VALLEY_RIGHT = floatArrayOf(
+    0.44f, 0.66f, 0.56f, 0.61f, 0.7f, 0.578f, 0.84f, 0.553f, 0.95f, 0.537f, 1.04f, 0.535f,
+)
+
+/** The rise the little home stands on (x, y pairs, fractions of width / height), left to right. */
+private val CEL_HOME_HILL = floatArrayOf(-0.04f, 0.735f, 0.2f, 0.7f, 0.45f, 0.668f, 0.7f, 0.66f, 0.9f, 0.688f, 1.04f, 0.71f)
+
+private fun celRibX(b: FloatArray, w: Float, s: Float): Float = w * celBez(b[0], b[2], b[4], b[6], s)
+
+private fun celRibY(b: FloatArray, h: Float, s: Float): Float = h * celBez(b[1], b[3], b[5], b[7], s)
+
+/** Width of a trail at [s] (0 = near, 1 = far): it narrows quickly with distance. */
+private fun celRibW(near: Float, far: Float, s: Float): Float = celMix(near, far, 1f - (1f - s) * (1f - s))
+
+/** Fills [p] with a trail of the Bézier [b], [near] wide at the bottom and [far] wide at the far end, in pixels. */
+private fun DrawScope.celRibbon(p: Path, b: FloatArray, near: Float, far: Float) {
+    val w = size.width
+    val h = size.height
+    p.reset()
+    for (q in 0..28) {
+        val s = q / 28f
+        val x = celRibX(b, w, s) - celRibW(near, far, s) * 0.5f
+        if (q == 0) p.moveTo(x, celRibY(b, h, s)) else p.lineTo(x, celRibY(b, h, s))
+    }
+    for (q in 28 downTo 0) {
+        val s = q / 28f
+        p.lineTo(celRibX(b, w, s) + celRibW(near, far, s) * 0.5f, celRibY(b, h, s))
+    }
+    p.close()
+}
+
+/** A mountain range from (x, y) fraction pairs, filled down to the bottom of the screen. */
+private fun DrawScope.celRange(p: Path, pts: FloatArray, color: Color) {
+    val w = size.width
+    val h = size.height
+    p.reset()
+    p.moveTo(pts[0] * w, h)
+    for (q in 0 until pts.size / 2) {
+        p.lineTo(pts[q * 2] * w, pts[q * 2 + 1] * h)
+    }
+    p.lineTo(pts[pts.size - 2] * w, h)
+    p.close()
+    drawPath(p, color)
+}
+
+/** Rolling land through the midpoints of (x, y) fraction pairs (the pairs act as control points), filled to the bottom. */
+private fun DrawScope.celRolling(p: Path, pts: FloatArray, color: Color) {
+    val w = size.width
+    val h = size.height
+    val n = pts.size / 2
+    p.reset()
+    p.moveTo(pts[0] * w, h)
+    p.lineTo(pts[0] * w, pts[1] * h)
+    var mx = pts[0] * w
+    var my = pts[1] * h
+    for (q in 1 until n - 1) {
+        val cx = pts[q * 2] * w
+        val cy = pts[q * 2 + 1] * h
+        val nx = (cx + pts[q * 2 + 2] * w) * 0.5f
+        val ny = (cy + pts[q * 2 + 3] * h) * 0.5f
+        p.cubicTo(mx + (cx - mx) * 0.667f, my + (cy - my) * 0.667f, nx + (cx - nx) * 0.667f, ny + (cy - ny) * 0.667f, nx, ny)
+        mx = nx
+        my = ny
+    }
+    p.lineTo(pts[n * 2 - 2] * w, pts[n * 2 - 1] * h)
+    p.lineTo(pts[n * 2 - 2] * w, h)
+    p.close()
+    drawPath(p, color)
+}
+
+/** A conifer: three stacked tiers on a short trunk, standing on (x, y). */
+private fun DrawScope.celPine(p: Path, x: Float, y: Float, tall: Float, color: Color, alpha: Float) {
+    if (alpha <= 0.01f || tall < 1f) return
+    drawLine(color, Offset(x, y), Offset(x, y - tall * 0.2f), strokeWidth = tall * 0.06f, alpha = alpha)
+    for (q in 0 until 3) {
+        val base = y - tall * (0.12f + q * 0.24f)
+        val top = base - tall * (0.5f - q * 0.06f)
+        val half = tall * (0.27f - q * 0.06f)
+        p.reset()
+        p.moveTo(x - half, base)
+        val rise = base - top
+        p.cubicTo(x - half * 0.6f, base - rise * 0.3f, x - half * 0.2f, base - rise * 0.62f, x, top)
+        p.cubicTo(x + half * 0.2f, base - rise * 0.62f, x + half * 0.6f, base - rise * 0.3f, x + half, base)
+        p.close()
+        drawPath(p, color, alpha = alpha)
+    }
+}
+
+/** A porcelain teacup on its saucer, standing on (x, y), [s] pixels tall-ish, with [steam] (0..1) rising from it. */
+private fun DrawScope.celTeacup(cup: Path, x: Float, y: Float, s: Float, t: Float, steam: Float) {
+    drawOval(Color(0xFF4A3828), topLeft = Offset(x - s * 1.0f, y - s * 0.08f), size = Size(s * 2.0f, s * 0.22f), alpha = 0.2f)
+    drawOval(Color(0xFFE6DCCB), topLeft = Offset(x - s * 0.88f, y - s * 0.19f), size = Size(s * 1.76f, s * 0.3f))
+    drawOval(Color(0xFFF8F3EA), topLeft = Offset(x - s * 0.84f, y - s * 0.22f), size = Size(s * 1.68f, s * 0.26f))
+    drawOval(Color(0xFFDCD1BE), topLeft = Offset(x - s * 0.42f, y - s * 0.18f), size = Size(s * 0.84f, s * 0.14f))
+    drawOval(
+        Color(0xFFF1E9DB), topLeft = Offset(x + s * 0.36f, y - s * 0.78f), size = Size(s * 0.42f, s * 0.4f),
+        style = Stroke(width = s * 0.09f)
+    )
+    cup.reset()
+    cup.moveTo(x - s * 0.56f, y - s * 0.9f)
+    cup.cubicTo(x - s * 0.56f, y - s * 0.46f, x - s * 0.38f, y - s * 0.2f, x - s * 0.22f, y - s * 0.17f)
+    cup.lineTo(x + s * 0.22f, y - s * 0.17f)
+    cup.cubicTo(x + s * 0.38f, y - s * 0.2f, x + s * 0.56f, y - s * 0.46f, x + s * 0.56f, y - s * 0.9f)
+    cup.close()
+    drawPath(
+        cup,
+        brush = Brush.horizontalGradient(
+            listOf(Color(0xFFD9CDB8), Color(0xFFFBF7EF), Color(0xFFF3ECDF), Color(0xFFDCD0BC)),
+            startX = x - s * 0.56f,
+            endX = x + s * 0.56f
+        )
+    )
+    drawArc(
+        Color(0xFF6F8FB8), startAngle = 18f, sweepAngle = 144f, useCenter = false,
+        topLeft = Offset(x - s * 0.53f, y - s * 1.0f), size = Size(s * 1.06f, s * 0.34f),
+        alpha = 0.85f, style = Stroke(width = s * 0.05f)
+    )
+    drawOval(Color(0xFFFBF7EF), topLeft = Offset(x - s * 0.56f, y - s * 0.98f), size = Size(s * 1.12f, s * 0.17f))
+    drawOval(Color(0xFFA4683A), topLeft = Offset(x - s * 0.48f, y - s * 0.962f), size = Size(s * 0.96f, s * 0.125f))
+    drawOval(Color(0xFFC98E55), topLeft = Offset(x - s * 0.3f, y - s * 0.955f), size = Size(s * 0.5f, s * 0.06f), alpha = 0.5f)
+    if (steam <= 0.01f) return
+    for (j in 0 until 3) {
+        val bx = x + (j - 1) * s * 0.2f
+        val by = y - s * 0.98f
+        for (q in 0 until 10) {
+            val a0 = q / 10f
+            val a1 = (q + 1) / 10f
+            val x0 = bx + sin(a0 * 4.2f - t * 1.7f + j * 2.1f) * s * 0.2f * a0 + a0 * s * 0.12f * (j - 1)
+            val x1 = bx + sin(a1 * 4.2f - t * 1.7f + j * 2.1f) * s * 0.2f * a1 + a1 * s * 0.12f * (j - 1)
+            drawLine(
+                Color(0xFFFFFFFF), Offset(x0, by - a0 * s * 2.3f), Offset(x1, by - a1 * s * 2.3f),
+                strokeWidth = s * 0.09f * (1f - 0.45f * a0), cap = StrokeCap.Round,
+                alpha = steam * 0.3f * sin(a0 * CEL_PI + 0.15f) * (0.75f + 0.25f * sin(t * 1.3f + j * 2f))
+            )
+        }
+    }
+}
+
+// --- just woke up: the curtains drift open on a sunrise, tea steams, birds hop on the sill and fly off -----------
+
+private fun DrawScope.celWindowMorning(t: Float, k: CelebrationKit) {
+    val w = size.width
+    val h = size.height
+    val u = min(w, h)
+    val open = celEaseOut(celSeg(t, 0.25f, 2.4f))
+    val morn = celSmooth(t / 3.6f)
+    val light = open * (0.45f + 0.55f * morn)
+    val wl = w * 0.13f
+    val wr = w * 0.87f
+    val cx = w * 0.5f
+    val yT = h * 0.2f
+    val archH = h * 0.1f
+    val yS = h * 0.63f
+    val ledge = yS - u * 0.012f
+    // The room, warming as the light comes in.
+    celSky(
+        lerp(Color(0xFFC2AC8C), Color(0xFFF1E1C4), light),
+        lerp(Color(0xFFB59D7C), Color(0xFFEAD5B2), light),
+        lerp(Color(0xFF9C8466), Color(0xFFD9BE96), light),
+        0.6f
+    )
+    celGlow(k.warmGlow, cx, h * 0.42f, w * 0.95f, h * 0.42f, 0.15f + 0.45f * light)
+    // The view through the window: dawn warming into a bright morning.
+    val win = k.path2
+    win.reset()
+    win.moveTo(wl, yS)
+    win.lineTo(wl, yT)
+    win.arcTo(Rect(wl, yT - archH, wr, yT + archH), 180f, 180f, false)
+    win.lineTo(wr, yS)
+    win.close()
+    val sunX = w * 0.64f
+    val sunY = h * celMix(0.6f, 0.455f, celEaseOut(t / 4.2f))
+    clipPath(win) {
+        celBand(yT - archH, yS, lerp(Color(0xFFAEB9D3), Color(0xFF98C3E6), morn), lerp(Color(0xFFF3C29A), Color(0xFFFBE6C0), morn))
+        celGlow(k.warmGlow, sunX, sunY, w * 0.75f, w * 0.6f, 0.55f + 0.35f * morn)
+        celRays(k.path, sunX, sunY, h * 0.42f, 192f, 348f, 9, 2.8f, Color(0xFFFFF2CF), 0.2f * morn)
+        drawCircle(Color(0xFFFFF3D2), radius = u * 0.055f, center = Offset(sunX, sunY), alpha = 0.96f)
+        celCloud(w * 0.3f + t * u * 0.01f, h * 0.15f, u * 0.08f, lerp(Color(0xFFF1D3CB), Color(0xFFFFF8EE), morn), lerp(Color(0xFFDDB9B2), Color(0xFFEFE4D8), morn))
+        celCloud(w * 0.24f + t * u * 0.006f, h * 0.5f, u * 0.06f, lerp(Color(0xFFEFCFC4), Color(0xFFFFF6EA), morn), lerp(Color(0xFFDDB9B2), Color(0xFFEFE4D8), morn))
+        celFarBirds(k, 30, 4, t, 0.43f, 0.06f, Color(0xFF7A6A62), 0.45f * morn, 0.03f, 0.7f)
+        celHill(k.path, h * 0.552f, h * 0.012f, 0.8f, lerp(Color(0xFFA9A6C0), Color(0xFFB2C6CB), morn))
+        celHill(k.path, h * 0.583f, h * 0.01f, 2.7f, lerp(Color(0xFF8E9A8C), Color(0xFF97B48B), morn))
+        for (j in 0 until 7) {
+            val i = 140 + j
+            val tx = w * (0.16f + 0.7f * k.rx[i])
+            val tr = u * (0.012f + 0.012f * k.rs[i])
+            val ty = h * 0.592f + tr * 0.2f
+            drawCircle(lerp(Color(0xFF75866F), Color(0xFF7D9C6B), morn), radius = tr, center = Offset(tx, ty - tr))
+            drawCircle(lerp(Color(0xFF6A7A63), Color(0xFF6F8F5E), morn), radius = tr * 0.7f, center = Offset(tx + tr * 0.6f, ty - tr * 0.6f))
+        }
+        celBand(h * 0.6f, yS, lerp(Color(0xFF8DA383), Color(0xFFA6C487), morn), lerp(Color(0xFF7C9373), Color(0xFF8DB06E), morn))
+        // The birds take off one by one and fly out into the morning, getting smaller.
+        for (j in 0 until 3) {
+            val tk = 3.0f + j * 0.5f
+            val e = celSeg(t, tk, tk + 2.3f)
+            if (e <= 0f || e >= 1f) continue
+            val facing = if (j == 1) -1f else 1f
+            val x0 = w * (0.38f + 0.11f * j) - facing * u * 0.06f * 0.3f * 3f
+            val y0 = ledge - u * 0.04f
+            val tx = sunX + (j - 1) * w * 0.14f
+            val ty = h * (0.47f - 0.012f * j)
+            val ee = celSmooth(e)
+            val x = celBez(x0, x0 - facing * w * 0.05f, tx - (j - 1) * w * 0.05f, tx, ee)
+            val y = celBez(y0, y0 - h * 0.1f, ty + h * 0.05f, ty, ee)
+            val glide = celSmooth((e - 0.55f) / 0.35f)
+            val flap = celMix(sin(t * 17f + j * 2f), 0.22f + 0.08f * sin(t * 2f + j), glide)
+            celBird(k.path, x, y, u * 0.06f * celMix(0.85f, 0.25f, ee), flap, Color(0xFF6E5A4C), 1f - celSmooth((e - 0.8f) / 0.2f))
+        }
+    }
+    // Window frame, transom and fanlight.
+    val frame = lerp(Color(0xFFD9CCB5), Color(0xFFF6EFE2), light)
+    val frameShade = lerp(Color(0xFF9E8D74), Color(0xFFCBBBA0), light)
+    drawPath(win, frameShade, style = Stroke(width = u * 0.044f))
+    drawPath(win, frame, style = Stroke(width = u * 0.03f))
+    drawLine(frame, Offset(wl, yT), Offset(wr, yT), strokeWidth = u * 0.016f)
+    for (q in 1..4) {
+        val a = (180f + q * 36f) * CEL_DEG
+        drawLine(frame, Offset(cx, yT), Offset(cx + cos(a) * (wr - wl) * 0.5f, yT + sin(a) * archH), strokeWidth = u * 0.008f)
+    }
+    drawArc(
+        frame, startAngle = 180f, sweepAngle = 180f, useCenter = true,
+        topLeft = Offset(cx - u * 0.05f, yT - u * 0.05f), size = Size(u * 0.1f, u * 0.1f)
+    )
+    // Sill, and the panelled wall below it.
+    drawRect(Color(0xFF6B5540), topLeft = Offset(wl - u * 0.05f, yS + u * 0.02f), size = Size(wr - wl + u * 0.1f, u * 0.016f), alpha = 0.28f)
+    drawRoundRect(
+        lerp(Color(0xFFD8C9B0), Color(0xFFF3E8D6), light),
+        topLeft = Offset(wl - u * 0.06f, ledge),
+        size = Size(wr - wl + u * 0.12f, u * 0.034f),
+        cornerRadius = CornerRadius(u * 0.008f, u * 0.008f)
+    )
+    drawLine(Color(0xFFFFFBF2), Offset(wl - u * 0.05f, ledge + u * 0.004f), Offset(wr + u * 0.05f, ledge + u * 0.004f), strokeWidth = u * 0.004f, alpha = 0.5f * light)
+    val wain = h * 0.8f
+    celBand(wain, h, lerp(Color(0xFF8A6C50), Color(0xFFB48E68), light), lerp(Color(0xFF725740), Color(0xFF977352), light))
+    drawRect(lerp(Color(0xFFA4835F), Color(0xFFCFAE84), light), topLeft = Offset(0f, wain - u * 0.012f), size = Size(w, u * 0.024f))
+    for (q in 0 until 3) {
+        drawRoundRect(
+            Color(0xFF5A4030), topLeft = Offset(w * (0.06f + q * 0.31f), wain + u * 0.05f), size = Size(w * 0.26f, h * 0.2f - u * 0.1f),
+            cornerRadius = CornerRadius(u * 0.01f, u * 0.01f), alpha = 0.32f, style = Stroke(width = u * 0.006f)
+        )
+    }
+    // Light pours in, onto the sill and down the wall.
+    if (light > 0.01f) {
+        val lp = k.path
+        lp.reset()
+        lp.moveTo(wl + w * 0.04f, yS + u * 0.02f)
+        lp.lineTo(wr - w * 0.02f, yS + u * 0.02f)
+        lp.lineTo(wr - w * 0.3f, h)
+        lp.lineTo(wl - w * 0.16f, h)
+        lp.close()
+        drawPath(
+            lp,
+            brush = Brush.verticalGradient(listOf(Color(0xFFFFEBC0), Color(0x00FFEBC0)), startY = yS, endY = h),
+            alpha = 0.5f * light
+        )
+        celRays(k.path, sunX, sunY, h * 0.6f, 70f, 120f, 4, 3.2f, Color(0xFFFFEDC4), 0.12f * light)
+    }
+    // A little pot of herbs on the left, the cup of tea on the right.
+    val px = w * 0.24f
+    val ps = u * 0.05f
+    for (j in 0 until 7) {
+        val deg = -66f + j * 22f + sin(t * 1.3f + j) * 3f
+        celLeaf(k, px, ledge - ps * 0.95f, deg, ps * (0.95f + 0.25f * (3 - abs(j - 3)) / 3f), ps * 0.42f, if (j % 2 == 0) Color(0xFF6E8F4E) else Color(0xFF85A65E), 1f)
+    }
+    val pot = k.path
+    pot.reset()
+    pot.moveTo(px - ps * 0.62f, ledge - ps * 1.0f)
+    pot.lineTo(px + ps * 0.62f, ledge - ps * 1.0f)
+    pot.lineTo(px + ps * 0.46f, ledge)
+    pot.lineTo(px - ps * 0.46f, ledge)
+    pot.close()
+    drawPath(pot, Color(0xFFB56E48))
+    drawRect(Color(0xFFA05E3C), topLeft = Offset(px - ps * 0.68f, ledge - ps * 1.06f), size = Size(ps * 1.36f, ps * 0.24f))
+    drawRect(Color(0xFFFFE2B8), topLeft = Offset(px + ps * 0.2f, ledge - ps * 0.8f), size = Size(ps * 0.2f, ps * 0.76f), alpha = 0.25f * light)
+    celTeacup(k.path3, w * 0.75f, ledge, u * 0.06f, t, 0.5f + 0.5f * light)
+    // Three small birds hop along the sill until it is time to go.
+    val bs = u * 0.06f
+    for (j in 0 until 3) {
+        val tk = 3.0f + j * 0.5f
+        if (t >= tk) continue
+        val facing = if (j == 1) -1f else 1f
+        val hp = (t - 0.9f - j * 0.35f) / 0.85f
+        var hop = 0f
+        var lift = 0f
+        if (hp >= 3f) {
+            hop = 3f
+        } else if (hp > 0f) {
+            val n = floor(hp)
+            val ph = celClamp((hp - n) / 0.32f)
+            hop = n + celSmooth(ph)
+            lift = sin(ph * CEL_PI) * bs * 0.24f
+        }
+        val crouch = celSmooth((t - (tk - 0.25f)) / 0.25f) * bs * 0.05f
+        val bx = w * (0.38f + 0.11f * j) - facing * bs * 0.3f * hop
+        val body = if (j == 0) Color(0xFF8A6E55) else if (j == 1) Color(0xFF6D86A8) else Color(0xFF8E7659)
+        val breast = if (j == 0) Color(0xFFD98A55) else if (j == 1) Color(0xFFE6C77E) else Color(0xFFEBDCC3)
+        val wing = if (j == 0) Color(0xFF6E5442) else if (j == 1) Color(0xFF4E6A8E) else Color(0xFF6F5A43)
+        celPerched(k.path, bx, ledge - lift + crouch, bs, facing, body, breast, wing, sin(t * 2.6f + j * 1.9f))
+    }
+    // The curtains, drifting open.
+    celCurtain(k, -1f, t, open, light, wl)
+    celCurtain(k, 1f, t, open, light, wr)
+    drawLine(Color(0xFF9C7A46), Offset(0f, h * 0.075f), Offset(w, h * 0.075f), strokeWidth = u * 0.014f, cap = StrokeCap.Round)
+    drawCircle(Color(0xFFB8955A), radius = u * 0.016f, center = Offset(u * 0.03f, h * 0.075f))
+    drawCircle(Color(0xFFB8955A), radius = u * 0.016f, center = Offset(w - u * 0.03f, h * 0.075f))
+    celMotes(k, 60, 26, t, Color(0xFFFFF0CC), 0.75f * light, 0.012f, 0.34f, 0.98f)
+}
+
+/** One linen curtain ([side] -1 = left, 1 = right), gathered towards [edgeX] as [open] goes from 0 to 1. */
+private fun DrawScope.celCurtain(k: CelebrationKit, side: Float, t: Float, open: Float, light: Float, edgeX: Float) {
+    val w = size.width
+    val h = size.height
+    val u = min(w, h)
+    val top = h * 0.08f
+    val bottom = h * 0.75f
+    val outer = -w * 0.04f
+    val edge = if (side < 0f) edgeX else w - edgeX
+    val p = k.path
+    p.reset()
+    p.moveTo(celSide(side, w, outer), top)
+    for (q in 0..20) {
+        val yn = q / 20f
+        p.lineTo(celSide(side, w, celCurtainEdge(w, u, edge, yn, t, open, side)), top + (bottom - top) * yn)
+    }
+    p.lineTo(celSide(side, w, outer), bottom)
+    p.close()
+    drawPath(p, lerp(Color(0xFFE3D1B6), Color(0xFFF8EEDC), light), alpha = 0.96f)
+    // Soft folds: shadow lines with a highlight beside each.
+    for (f in 1..4) {
+        val fr = f / 5f
+        for (layer in 0 until 2) {
+            val shift = if (layer == 0) 0f else 0.07f
+            p.reset()
+            for (q in 0..16) {
+                val yn = q / 16f
+                val inner = celCurtainEdge(w, u, edge, yn, t, open, side)
+                val x = celSide(side, w, celMix(outer, inner, fr + shift))
+                if (q == 0) p.moveTo(x, top + (bottom - top) * yn) else p.lineTo(x, top + (bottom - top) * yn)
+            }
+            if (layer == 0) {
+                drawPath(p, Color(0xFFB59B78), alpha = 0.16f, style = Stroke(width = u * 0.03f, cap = StrokeCap.Round))
+                drawPath(p, Color(0xFFA88D6A), alpha = 0.16f, style = Stroke(width = u * 0.012f, cap = StrokeCap.Round))
+            } else {
+                drawPath(p, Color(0xFFFFFBF3), alpha = 0.3f, style = Stroke(width = u * 0.014f, cap = StrokeCap.Round))
+            }
+        }
+    }
+    drawLine(
+        Color(0xFFCDB797), Offset(celSide(side, w, outer), bottom), Offset(celSide(side, w, celCurtainEdge(w, u, edge, 1f, t, open, side)), bottom),
+        strokeWidth = u * 0.01f
+    )
+    for (r in 0 until 6) {
+        val rx = celSide(side, w, celMix(outer + w * 0.05f, celCurtainEdge(w, u, edge, 0f, t, open, side), r / 5f))
+        drawCircle(Color(0xFF9C7A46), radius = u * 0.011f, center = Offset(rx, h * 0.075f), style = Stroke(width = u * 0.004f))
+    }
+    // The brass tie-back cord, once gathered.
+    val tie = celSmooth((open - 0.55f) / 0.35f)
+    if (tie > 0.01f) {
+        val ty = top + (bottom - top) * 0.55f
+        val ix = celSide(side, w, celCurtainEdge(w, u, edge, 0.55f, t, open, side))
+        drawLine(Color(0xFFB8913F), Offset(celSide(side, w, outer), ty - u * 0.012f), Offset(ix, ty + u * 0.006f), strokeWidth = u * 0.012f, cap = StrokeCap.Round, alpha = tie)
+        drawOval(Color(0xFFC9A355), topLeft = Offset(ix - u * 0.012f, ty), size = Size(u * 0.024f, u * 0.05f), alpha = tie)
+    }
+}
+
+/** Mirrors an x measured for the left curtain onto [side]. */
+private fun celSide(side: Float, w: Float, x: Float): Float = if (side < 0f) x else w - x
+
+/** Inner edge of the (left) curtain at height fraction [yn]: straight down the middle when closed, an hourglass gather when open. */
+private fun celCurtainEdge(w: Float, u: Float, edge: Float, yn: Float, t: Float, open: Float, side: Float): Float {
+    val q = (yn - 0.55f) / 0.55f
+    val gathered = edge - w * 0.02f + w * 0.12f * (0.3f + 0.7f * q * q)
+    val sway = sin(t * 0.8f + yn * 2.2f + side) * u * 0.008f * yn * (0.4f + 0.6f * open)
+    return celMix(w * 0.505f, gathered, open) + sway
+}
+
+// --- uncertain: morning mist lifts off a valley; stepping-stones light up, one by one, towards a lighthouse ----------
+
+private fun DrawScope.celMistyValley(t: Float, k: CelebrationKit) {
+    val w = size.width
+    val h = size.height
+    val u = min(w, h)
+    val lift = celSmooth(celSeg(t, 0.2f, 3.6f))
+    celSky(Color(0xFFADC0D2), lerp(Color(0xFFE1E2DF), Color(0xFFF1E3CC), lift), Color(0xFFF4E2C4), 0.5f)
+    val sunX = w * 0.26f
+    val sunY = h * celMix(0.505f, 0.465f, lift)
+    celGlow(k.warmGlow, sunX, sunY, w * 0.75f, h * 0.2f, 0.35f + 0.45f * lift)
+    drawCircle(Color(0xFFFFF2D8), radius = u * 0.048f, center = Offset(sunX, sunY), alpha = 0.3f + 0.6f * lift)
+    // Far hills and the still lake at the head of the valley.
+    celRolling(k.path, CEL_VALLEY_FAR, lerp(Color(0xFFC6CCD4), Color(0xFFA9B6C4), lift))
+    celBand(h * 0.532f, h * 0.62f, lerp(Color(0xFFDDE1E2), Color(0xFFEDE6D6), lift), lerp(Color(0xFFC3CCD1), Color(0xFFC6D2D2), lift))
+    for (j in 0 until 4) {
+        val y = h * (0.54f + j * 0.008f)
+        val half = u * (0.05f + j * 0.025f)
+        drawLine(Color(0xFFFFF2D6), Offset(sunX - half, y), Offset(sunX + half, y), strokeWidth = u * 0.003f, cap = StrokeCap.Round, alpha = (0.5f - j * 0.1f) * lift)
+    }
+    celRolling(k.path, CEL_VALLEY_RIGHT, lerp(Color(0xFFA9B5AC), Color(0xFF8FA68E), lift))
+    celRolling(k.path, CEL_VALLEY_LEFT, lerp(Color(0xFFB0BBB2), Color(0xFF98AE90), lift))
+    for (j in 0 until 8) {
+        val i = 120 + j
+        val left = j < 5
+        val fx = if (left) 0.03f + j * 0.075f + k.rx[i] * 0.03f else 0.76f + (j - 5) * 0.08f + k.rx[i] * 0.03f
+        val fy = if (left) 0.535f + fx * fx * 0.25f else 0.598f - (fx - 0.7f) * 0.2f
+        celPine(k.path, w * fx, h * fy, u * (0.06f + 0.04f * k.rs[i]), lerp(Color(0xFF8C9B92), Color(0xFF5F7A62), lift), 1f)
+    }
+    // The meadow, and the trail winding up to the shore.
+    celHill(k.path, h * 0.655f, h * 0.012f, 1.3f, lerp(Color(0xFFADBDA2), Color(0xFFA2BF84), lift))
+    for (j in 0 until 2) {
+        val tx = if (j == 0) w * 0.1f else w * 0.9f
+        val ty = h * (0.69f + 0.015f * j)
+        val tr = u * (0.075f + 0.02f * j)
+        drawLine(Color(0xFF6A5A48), Offset(tx, ty), Offset(tx, ty - tr * 1.1f), strokeWidth = tr * 0.16f)
+        drawCircle(lerp(Color(0xFF9DAD98), Color(0xFF6F8D5C), lift), radius = tr, center = Offset(tx, ty - tr * 1.5f))
+        drawCircle(lerp(Color(0xFFA5B49F), Color(0xFF7C9A66), lift), radius = tr * 0.72f, center = Offset(tx - tr * 0.55f, ty - tr * 1.15f))
+        drawCircle(lerp(Color(0xFFADBBA6), Color(0xFF8AA872), lift), radius = tr * 0.62f, center = Offset(tx + tr * 0.5f, ty - tr * 1.9f))
+    }
+    celHill(k.path, h * 0.76f, h * 0.014f, 3.9f, lerp(Color(0xFF9EB092), Color(0xFF8DB06E), lift))
+    celHill(k.path, h * 0.87f, h * 0.012f, 5.2f, lerp(Color(0xFF93A687), Color(0xFF7A9E5C), lift))
+    celGrass(k, 40, 36, t, 0.88f, 1.02f, 0.07f, 0.12f, Color(0xFF6F8C50), Color(0xFF5E7A45))
+    celRibbon(k.path, CEL_TRAIL, w * 0.3f, u * 0.018f)
+    drawPath(k.path, lerp(Color(0xFFD6CDB8), Color(0xFFE7D7B4), lift))
+    // The lighthouse on its knoll by the water.
+    val lx = w * 0.655f
+    val ly = h * 0.572f
+    val lh = h * 0.07f
+    val bw = u * 0.05f
+    drawOval(lerp(Color(0xFF8F9C90), Color(0xFF7D9373), lift), topLeft = Offset(lx - u * 0.09f, ly - u * 0.014f), size = Size(u * 0.18f, u * 0.05f))
+    val tw = k.path
+    tw.reset()
+    tw.moveTo(lx - bw * 0.5f, ly)
+    tw.lineTo(lx - bw * 0.33f, ly - lh)
+    tw.lineTo(lx + bw * 0.33f, ly - lh)
+    tw.lineTo(lx + bw * 0.5f, ly)
+    tw.close()
+    drawPath(tw, Color(0xFFF2EDE3))
+    for (q in 0 until 2) {
+        val f0 = 0.2f + q * 0.38f
+        val f1 = f0 + 0.16f
+        tw.reset()
+        tw.moveTo(lx - celMix(bw * 0.5f, bw * 0.33f, f0), ly - lh * f0)
+        tw.lineTo(lx - celMix(bw * 0.5f, bw * 0.33f, f1), ly - lh * f1)
+        tw.lineTo(lx + celMix(bw * 0.5f, bw * 0.33f, f1), ly - lh * f1)
+        tw.lineTo(lx + celMix(bw * 0.5f, bw * 0.33f, f0), ly - lh * f0)
+        tw.close()
+        drawPath(tw, Color(0xFFB8604E), alpha = 0.9f)
+    }
+    tw.reset()
+    tw.moveTo(lx + bw * 0.12f, ly)
+    tw.lineTo(lx + bw * 0.1f, ly - lh)
+    tw.lineTo(lx + bw * 0.33f, ly - lh)
+    tw.lineTo(lx + bw * 0.5f, ly)
+    tw.close()
+    drawPath(tw, Color(0xFF5E6470), alpha = 0.16f)
+    val lampY = ly - lh - u * 0.016f
+    drawRect(Color(0xFF3E3D44), topLeft = Offset(lx - bw * 0.44f, ly - lh - u * 0.005f), size = Size(bw * 0.88f, u * 0.007f))
+    drawRect(Color(0xFFFFE9B0), topLeft = Offset(lx - bw * 0.24f, lampY - u * 0.011f), size = Size(bw * 0.48f, u * 0.022f))
+    tw.reset()
+    tw.moveTo(lx - bw * 0.34f, lampY - u * 0.011f)
+    tw.lineTo(lx, lampY - u * 0.032f)
+    tw.lineTo(lx + bw * 0.34f, lampY - u * 0.011f)
+    tw.close()
+    drawPath(tw, Color(0xFF3E3D44))
+    // Stepping-stones along the trail (they light up later, above the mist).
+    for (j in 0 until 11) {
+        val sp = 0.05f + 0.86f * j / 10f
+        val lit = celSmooth(celSeg(t, 0.9f + j * 0.27f, 1.35f + j * 0.27f))
+        val wid = celRibW(w * 0.3f, u * 0.018f, sp)
+        val sx = celRibX(CEL_TRAIL, w, sp) + (if (j % 2 == 0) -1f else 1f) * wid * 0.1f
+        val sy = celRibY(CEL_TRAIL, h, sp)
+        celStone(sx, sy, wid * 0.62f, 0f, 1f)
+    }
+    // The mist: a haze over everything, and soft banks lying in the valley, lifting and thinning.
+    drawRect(Color(0xFFEDEBE5), alpha = 0.82f * (1f - lift))
+    for (j in 0 until 10) {
+        val i = 20 + j
+        val bx = w * (-0.1f + 1.2f * k.rx[i]) + t * u * 0.04f * (k.rv[i] - 0.5f)
+        val by = h * (0.5f + 0.4f * k.ry[i]) - lift * h * (0.05f + 0.08f * k.rv[i])
+        celGlow(k.mistGlow, bx, by, w * (0.45f + 0.35f * k.rs[i]), h * (0.03f + 0.025f * k.rv[i]), (0.95f - 0.65f * lift) * (0.6f + 0.4f * k.rs[i]))
+    }
+    // The lighthouse lamp and its slow beam, glowing through the mist.
+    val beat = 0.9f + 0.1f * sin(t * 2f)
+    celGlow(k.warmGlow, lx, lampY, u * 0.17f, u * 0.17f, (0.55f + 0.35f * lift) * beat)
+    val turn = cos(t * 1.2f)
+    celRays(k.path, lx, lampY, w * 0.55f, if (turn > 0f) 181f else -1f, if (turn > 0f) 181f else -1f, 1, 5f, Color(0xFFFFF0C8), 0.45f * turn * turn * (0.4f + 0.6f * lift))
+    drawCircle(Color(0xFFFFF7DE), radius = u * 0.007f, center = Offset(lx, lampY))
+    for (j in 0 until 11) {
+        val sp = 0.05f + 0.86f * j / 10f
+        val lit = celSmooth(celSeg(t, 0.9f + j * 0.27f, 1.35f + j * 0.27f))
+        if (lit <= 0f) continue
+        val wid = celRibW(w * 0.3f, u * 0.018f, sp)
+        val sx = celRibX(CEL_TRAIL, w, sp) + (if (j % 2 == 0) -1f else 1f) * wid * 0.1f
+        val sy = celRibY(CEL_TRAIL, h, sp)
+        val flick = 0.9f + 0.1f * sin(t * 2.4f + j * 1.3f)
+        celGlow(k.warmGlow, sx, sy - wid * 0.05f, wid * 0.75f, wid * 0.3f, lit * flick)
+        celStone(sx, sy, wid * 0.62f, lit, lit)
+    }
+    // Wildflowers open beside the trail as the light passes; birds and motes once the air is clear.
+    for (j in 0 until 16) {
+        val i = 80 + j
+        val sp = 0.04f + 0.6f * k.ry[i]
+        val side = if (j % 2 == 0) -1f else 1f
+        val wid = celRibW(w * 0.3f, u * 0.018f, sp)
+        val fx = celRibX(CEL_TRAIL, w, sp) + side * (wid * 0.5f + u * 0.025f * (0.4f + k.rs[i]))
+        val fy = celRibY(CEL_TRAIL, h, sp)
+        val near = 1f - sp
+        val bloom = celEaseOut(celSeg(t, 1.1f + sp * 4f, 1.9f + sp * 4f))
+        if (bloom <= 0f) continue
+        val stem = u * (0.012f + 0.03f * near) * bloom
+        drawLine(Color(0xFF5E7F43), Offset(fx, fy), Offset(fx, fy - stem), strokeWidth = u * 0.003f)
+        celWildflower(fx, fy - stem, u * (0.008f + 0.016f * near) * bloom, k.rc[i], k.rp[i] * 6f)
+    }
+    celFarBirds(k, 130, 3, t, 0.45f, 0.04f, Color(0xFF6F6A68), 0.5f * lift, 0.03f, 0.8f)
+    celMotes(k, 100, 20, t, Color(0xFFFFF4DA), 0.6f * lift, 0.02f, 0.3f, 0.95f)
+}
+
+/** A flat stepping-stone seen from above at (x, y), [sw] wide; [lit] warms it to a soft gold. */
+private fun DrawScope.celStone(x: Float, y: Float, sw: Float, lit: Float, alpha: Float) {
+    if (alpha <= 0.01f) return
+    val sh = sw * 0.34f
+    drawOval(Color(0xFF5E5D55), topLeft = Offset(x - sw * 0.52f, y - sh * 0.36f), size = Size(sw * 1.04f, sh), alpha = 0.35f * alpha)
+    drawOval(lerp(Color(0xFF8E8C82), Color(0xFFE9C987), lit), topLeft = Offset(x - sw * 0.5f, y - sh * 0.62f), size = Size(sw, sh), alpha = alpha)
+    drawOval(lerp(Color(0xFFB3B0A4), Color(0xFFFFEFC6), lit), topLeft = Offset(x - sw * 0.4f, y - sh * 0.6f), size = Size(sw * 0.74f, sh * 0.68f), alpha = 0.85f * alpha)
+    drawOval(lerp(Color(0xFFCAC7BB), Color(0xFFFFF8E4), lit), topLeft = Offset(x - sw * 0.26f, y - sh * 0.56f), size = Size(sw * 0.4f, sh * 0.32f), alpha = 0.6f * alpha)
+}
+
+// --- doubting myself: a seedling in the dark grows into a sturdy tree in flower; one star shines, then others join ---
+
+private fun DrawScope.celSeedlingStar(t: Float, k: CelebrationKit) {
+    val w = size.width
+    val h = size.height
+    val u = min(w, h)
+    val dawn = celSmooth(celSeg(t, 1.5f, 4.5f))
+    val flower = celSmooth(celSeg(t, 2.9f, 4.2f))
+    celSky(Color(0xFF0B1230), lerp(Color(0xFF1B2550), Color(0xFF242F5C), dawn), lerp(Color(0xFF2C3662), Color(0xFF484877), dawn), 0.55f)
+    celGlow(k.roseGlow, w * 0.5f, h * 0.86f, w * 0.9f, h * 0.16f, 0.1f + 0.18f * dawn)
+    // One star brightens; the others come out around it, outwards from it.
+    val starX = w * 0.5f
+    val starY = h * 0.115f
+    val bright = celSmooth(celSeg(t, 0.25f, 1.9f))
+    for (i in 0 until 64) {
+        val x = w * k.rx[i]
+        val y = h * 0.72f * k.ry[i]
+        val dx = (x - starX) / w
+        val dy = (y - starY) / h
+        val appear = celSmooth(celSeg(t, 1.3f + sqrt(dx * dx + dy * dy) * 2.6f, 1.9f + sqrt(dx * dx + dy * dy) * 2.6f))
+        if (appear <= 0f) continue
+        val twinkle = 0.72f + 0.28f * sin(t * (0.6f + 0.7f * k.rv[i]) + k.rp[i] * CEL_TAU)
+        val r = u * (0.0012f + 0.0026f * k.rs[i] * k.rs[i])
+        val a = appear * twinkle * (0.45f + 0.5f * k.rs[i])
+        if (k.rs[i] > 0.88f) drawCircle(Color(0xFFE9EEFF), radius = r * 4f, center = Offset(x, y), alpha = a * 0.12f)
+        drawCircle(Color(0xFFF4F1E4), radius = r, center = Offset(x, y), alpha = a)
+    }
+    celGlow(k.coolGlow, starX, starY, u * 0.17f, u * 0.17f, 0.15f + 0.6f * bright)
+    celGlow(k.warmGlow, starX, starY, u * 0.05f, u * 0.05f, 0.25f + 0.6f * bright)
+    val flare = u * (0.014f + 0.02f * bright)
+    drawLine(Color(0xFFFFF6E0), Offset(starX - flare, starY), Offset(starX + flare, starY), strokeWidth = u * 0.002f, cap = StrokeCap.Round, alpha = 0.2f * bright)
+    drawLine(Color(0xFFFFF6E0), Offset(starX, starY - flare), Offset(starX, starY + flare), strokeWidth = u * 0.002f, cap = StrokeCap.Round, alpha = 0.2f * bright)
+    drawCircle(Color(0xFFFFF8E8), radius = u * (0.005f + 0.004f * bright), center = Offset(starX, starY), alpha = 0.5f + 0.5f * bright)
+    // Hills, and the little rise the tree grows on.
+    celHill(k.path, h * 0.77f, h * 0.018f, 0.6f, lerp(Color(0xFF19213F), Color(0xFF222A4A), dawn))
+    val bx = w * 0.5f
+    val by = h * 0.842f
+    drawOval(Color(0xFF151C36), topLeft = Offset(bx - w * 0.42f, by - h * 0.018f), size = Size(w * 0.84f, h * 0.08f))
+    celHill(k.path, h * 0.862f, h * 0.01f, 2.4f, Color(0xFF121932))
+    // The tree: wood first, then the crown, then leaves and blossom, so nothing pokes through.
+    celGlow(k.warmGlow, bx, h * 0.62f, u * 0.6f, h * 0.2f, 0.06f + 0.2f * flower)
+    // The seedling: a little stem and two first leaves, lifted on the young trunk until the branches take over.
+    val sprout = 1f - celSmooth(celSeg(t, 0.9f, 1.6f))
+    val stemTop = by - maxOf(u * 0.04f, h * 0.118f * celEaseOut(celSeg(t, 0.35f, 1.45f)))
+    if (sprout > 0.01f) {
+        celGlow(k.warmGlow, bx, stemTop, u * 0.13f, u * 0.11f, 0.45f * sprout)
+        drawLine(Color(0xFF7FA35E), Offset(bx, by), Offset(bx, stemTop), strokeWidth = u * 0.007f, cap = StrokeCap.Round, alpha = sprout)
+    }
+    val root = celSmooth(celSeg(t, 0.35f, 1.4f))
+    drawOval(Color(0xFF0A0F22), topLeft = Offset(bx - u * 0.16f * root, by - u * 0.012f), size = Size(u * 0.32f * root, u * 0.03f), alpha = 0.6f)
+    for (layer in 0 until 3) {
+        celLimb(k, bx, by, 0f, h * 0.118f, u * 0.068f, 0, 0, t, layer)
+    }
+    if (sprout > 0.01f) {
+        celLeaf(k, bx, stemTop, -58f + sin(t * 1.5f) * 4f, u * 0.04f, u * 0.024f, Color(0xFF8DB86A), sprout)
+        celLeaf(k, bx, stemTop, 58f + sin(t * 1.4f + 1f) * 4f, u * 0.037f, u * 0.023f, Color(0xFF7FAA5E), sprout)
+    }
+    // Blossom that has already fallen, gathering on the ground.
+    for (j in 0 until 10) {
+        val i = 94 + j
+        val a = celSmooth(celSeg(t, 3.4f + k.rv[i] * 1.2f, 3.8f + k.rv[i] * 1.2f))
+        if (a <= 0f) continue
+        val px = bx + (k.rx[i] - 0.5f) * w * 0.5f
+        val py = by + (k.ry[i] - 0.3f) * h * 0.03f
+        drawOval(Color(0xFFF2D3DB), topLeft = Offset(px - u * 0.007f, py - u * 0.003f), size = Size(u * 0.014f, u * 0.006f), alpha = 0.75f * a)
+    }
+    // Petals let go; a few warm motes drift up.
+    for (j in 0 until 14) {
+        val i = 80 + j
+        val cyc = celFrac(t * (0.15f + 0.08f * k.rv[i]) + k.rp[i])
+        val x = w * (0.5f + (k.rx[i] - 0.5f) * 0.55f) + cyc * w * 0.18f + sin(t * 1.2f + i) * u * 0.02f
+        val y = h * (0.53f + (k.ry[i] - 0.5f) * 0.12f) + cyc * h * 0.3f
+        val len = u * 0.016f
+        k.frame.set(x, y, t * 60f + k.rp[i] * 360f)
+        celPetal(k.path, k.frame, len, len * 0.7f, CEL_NOTCHED)
+        drawPath(k.path, Color(0xFFF7DDE4), alpha = sin(cyc * CEL_PI) * flower * 0.85f)
+    }
+    celMotes(k, 100, 16, t, Color(0xFFFFE9B0), 0.45f * flower, 0.02f, 0.45f, 0.85f)
+    celGrass(k, 120, 28, t, 0.87f, 1.02f, 0.06f, 0.1f, Color(0xFF0E152A), Color(0xFF151E36))
+}
+
+/**
+ * One limb of the growing tree and, recursively, everything above it. [layer] 0 draws the wood, 1 the soft crown,
+ * 2 the leaves and blossom. [id] picks this limb's seeded quirks.
+ */
+private fun DrawScope.celLimb(k: CelebrationKit, x: Float, y: Float, deg: Float, len: Float, thick: Float, depth: Int, id: Int, t: Float, layer: Int) {
+    val start = 0.35f + depth * 0.42f
+    val g = celEaseOut(celSeg(t, start, start + 1.1f))
+    if (g <= 0f) return
+    val u = min(size.width, size.height)
+    val r = id % CEL_N
+    val l = len * g
+    val bow = (k.rv[r] - 0.5f) * len * 0.12f
+    val hw0 = thick * 0.5f * celMix(0.3f, 1f, g)
+    val hw1 = hw0 * (if (depth == 4) 0.4f else 0.64f)
+    val f = k.frame
+    f.set(x, y, deg)
+    val ex = f.x(l, 0f)
+    val ey = f.y(l, 0f)
+    if (layer == 0) {
+        val p = k.path
+        p.reset()
+        p.moveTo(f.x(0f, -hw0), f.y(0f, -hw0))
+        p.cubicTo(f.x(l * 0.33f, bow - hw0 * 0.9f), f.y(l * 0.33f, bow - hw0 * 0.9f), f.x(l * 0.66f, bow - hw1 * 1.1f), f.y(l * 0.66f, bow - hw1 * 1.1f), f.x(l, -hw1), f.y(l, -hw1))
+        p.lineTo(f.x(l, hw1), f.y(l, hw1))
+        p.cubicTo(f.x(l * 0.66f, bow + hw1 * 1.1f), f.y(l * 0.66f, bow + hw1 * 1.1f), f.x(l * 0.33f, bow + hw0 * 0.9f), f.y(l * 0.33f, bow + hw0 * 0.9f), f.x(0f, hw0), f.y(0f, hw0))
+        p.close()
+        drawPath(p, Color(0xFF4A3B34))
+        drawLine(
+            Color(0xFF9A8270), Offset(f.x(l * 0.05f, bow * 0.5f - hw0 * 0.55f), f.y(l * 0.05f, bow * 0.5f - hw0 * 0.55f)),
+            Offset(f.x(l * 0.95f, bow * 0.5f - hw1 * 0.55f), f.y(l * 0.95f, bow * 0.5f - hw1 * 0.55f)),
+            strokeWidth = hw1 * 0.45f, cap = StrokeCap.Round, alpha = 0.3f
+        )
+    }
+    if (layer == 1 && depth >= 2) {
+        val crown = celEaseOut(celSeg(t, 1.9f + depth * 0.15f + k.rv[r] * 0.5f, 2.8f + depth * 0.15f + k.rv[r] * 0.5f))
+        if (crown > 0f) {
+            val cr = u * (0.15f - depth * 0.025f) * crown
+            drawCircle(Color(0xFF2C4639), radius = cr, center = Offset(ex, ey - cr * 0.2f), alpha = 0.95f)
+            drawCircle(Color(0xFF3B5D46), radius = cr * 0.7f, center = Offset(ex - cr * 0.25f, ey - cr * 0.45f), alpha = 0.9f)
+            drawCircle(Color(0xFF4A7052), radius = cr * 0.36f, center = Offset(ex - cr * 0.38f, ey - cr * 0.62f), alpha = 0.55f)
+        }
+    }
+    if (layer == 2 && depth == 3) {
+        val bloom = celEaseOut(celSeg(t, 2.8f + k.rc[r] * 0.8f, 3.6f + k.rc[r] * 0.8f))
+        celBlossom(ex + u * 0.03f, ey - u * 0.02f, u * 0.015f * bloom, k.rp[r] * 6f, Color(0xFFF6CCD6), Color(0xFFE9C46A), 1f)
+        celBlossom(ex - u * 0.035f, ey - u * 0.045f, u * 0.013f * bloom, k.rc[r] * 6f, Color(0xFFFCEFE8), Color(0xFFE2B240), 1f)
+    }
+    if (depth < 4) {
+        val sway = sin(t * 0.9f + depth * 0.7f + k.rp[r] * 3f) * depth * 0.8f
+        val n = if (depth == 0) 3 else 2
+        for (c in 0 until n) {
+            val off = if (n == 3) (c - 1) * 30f else (if (c == 0) -1f else 1f) * (17f + depth * 3f)
+            val child = deg + off - deg * 0.3f + (k.rs[(r * 3 + c + 1) % CEL_N] - 0.5f) * 12f + sway
+            val shrink = if (n == 3 && c == 1) 0.8f else 0.72f
+            celLimb(k, ex, ey, child, len * shrink, thick * 0.62f, depth + 1, id * 3 + c + 1, t, layer)
+        }
+    } else if (layer == 2) {
+        val leaf = celEaseOut(celSeg(t, 2.3f + k.rv[r] * 0.5f, 3.1f + k.rv[r] * 0.5f))
+        val bloom = celEaseOut(celSeg(t, 2.9f + k.rv[r] * 0.7f, 3.7f + k.rv[r] * 0.7f))
+        for (q in 0 until 2) {
+            val c = if (q == 1) Color(0xFF5E8A55) else Color(0xFF4E7A4A)
+            celLeaf(k, ex, ey, deg + (q * 2 - 1) * 34f + sin(t * 1.3f + r) * 5f, u * 0.034f * leaf, u * 0.017f * leaf, c, 0.95f)
+        }
+        val pink = r % 2 == 0
+        celBlossom(
+            ex, ey - u * 0.006f, u * 0.015f * bloom, k.rp[r] * 6f,
+            if (pink) Color(0xFFF6CCD6) else Color(0xFFFCEFE8), if (pink) Color(0xFFE9C46A) else Color(0xFFE2B240), 1f
+        )
+    }
+}
+
+/** A small five-petal blossom. */
+private fun DrawScope.celBlossom(x: Float, y: Float, r: Float, phase: Float, petal: Color, heart: Color, alpha: Float) {
+    if (r < 0.5f || alpha <= 0.01f) return
+    for (q in 0 until 5) {
+        val a = phase + q * (CEL_TAU / 5f)
+        drawCircle(petal, radius = r * 0.52f, center = Offset(x + cos(a) * r * 0.55f, y + sin(a) * r * 0.55f), alpha = alpha)
+    }
+    drawCircle(heart, radius = r * 0.24f, center = Offset(x, y), alpha = alpha)
+}
+
+// --- burnt out: a hammock in green shade; soft rain on the leaves eases into dappled sun; tea, a book, petals -------
+
+private fun DrawScope.celHammock(t: Float, k: CelebrationKit) {
+    val w = size.width
+    val h = size.height
+    val u = min(w, h)
+    val sun = celSmooth(celSeg(t, 1.1f, 3.4f))
+    val rain = 1f - celSmooth(celSeg(t, 0.2f, 2.6f))
+    celSky(
+        lerp(Color(0xFFA9B6A9), Color(0xFFD3E3C8), sun),
+        lerp(Color(0xFFC3CABB), Color(0xFFF2EDD4), sun),
+        lerp(Color(0xFFA4B096), Color(0xFFD8E0B2), sun),
+        0.5f
+    )
+    celGlow(k.warmGlow, w * 0.62f, h * 0.44f, w * 0.8f, h * 0.3f, 0.12f + 0.5f * sun)
+    // A far line of trees, the meadow, and sunbeams slanting through the leaves.
+    for (j in 0 until 9) {
+        val tr = u * (0.075f + 0.02f * sin(j * 2.3f))
+        val tx = w * (j / 8f) + sin(j * 1.7f) * u * 0.03f
+        drawCircle(lerp(Color(0xFF8E9C8A), Color(0xFF9DB487), sun), radius = tr, center = Offset(tx, h * 0.585f - tr * 0.4f))
+    }
+    celHill(k.path, h * 0.6f, h * 0.008f, 1.1f, lerp(Color(0xFFA2AF95), Color(0xFFB7CF8F), sun))
+    celHill(k.path, h * 0.7f, h * 0.012f, 3.3f, lerp(Color(0xFF8C9D7E), Color(0xFF9DBD74), sun))
+    celBand(h * 0.78f, h, lerp(Color(0xFF7E9171), Color(0xFF8BAE66), sun), lerp(Color(0xFF6C7F60), Color(0xFF6F9250), sun))
+    celRays(k.path, w * 0.78f, -h * 0.06f, h * 1.05f, 100f, 128f, 5, 2.2f, Color(0xFFFFF6D8), 0.24f * sun)
+    // Dappled sun on the grass, shifting as the leaves move.
+    for (j in 0 until 12) {
+        val i = 86 + j
+        val dx = w * (0.04f + 0.92f * k.rx[i])
+        val dy = h * (0.79f + 0.18f * k.ry[i])
+        val dr = u * (0.035f + 0.05f * k.rs[i])
+        val a = sun * 0.42f * (0.55f + 0.45f * sin(t * 1.1f + k.rp[i] * CEL_TAU))
+        celGlow(k.warmGlow, dx, dy, dr, dr * 0.32f, a * 1.6f)
+    }
+    // Two trunks, and the canopy overhead.
+    celTrunk(k.path, w * 0.075f, -1f, u)
+    celTrunk(k.path, w * 0.925f, 1f, u)
+    val leafDark = lerp(Color(0xFF3A5134), Color(0xFF465F3D), sun)
+    celBand(0f, h * 0.1f, leafDark, leafDark.copy(alpha = 0f))
+    for (j in 0 until 30) {
+        val i = 100 + j
+        val x = w * (-0.06f + 1.12f * k.rx[i]) + sin(t * 0.8f + k.rp[i] * CEL_TAU) * u * 0.005f
+        val edge = (abs(k.rx[i] - 0.5f) * 2f) * (abs(k.rx[i] - 0.5f) * 2f)
+        val y = h * (0.0f + 0.13f * k.ry[i] + 0.15f * edge)
+        val r = u * (0.07f + 0.06f * k.rs[i])
+        val base = if (k.rc[i] < 0.35f) Color(0xFF48653F) else if (k.rc[i] < 0.7f) Color(0xFF5B7C4F) else Color(0xFF6F925B)
+        drawCircle(lerp(base, Color(0xFF3C5235), 0.35f * (1f - sun)), radius = r, center = Offset(x, y))
+        drawCircle(lerp(base, Color(0xFFB5CF86), 0.3f * sun), radius = r * 0.62f, center = Offset(x - r * 0.22f, y - r * 0.26f), alpha = 0.55f)
+    }
+    // Leaves hanging from the lower edge of the canopy, dripping while it rains.
+    for (j in 0 until 18) {
+        val e = j / 17f
+        val edge = (abs(e - 0.5f) * 2f) * (abs(e - 0.5f) * 2f)
+        val lx = w * (-0.02f + 1.04f * e)
+        val ly = h * (0.12f + 0.17f * edge) + sin(j * 2.7f) * h * 0.012f
+        val deg = 180f + sin(j * 1.3f) * 35f + sin(t * 1.4f + j) * 6f
+        celLeaf(k, lx, ly, deg, u * (0.04f + 0.012f * sin(j * 3.1f)), u * 0.02f, if (j % 3 == 0) Color(0xFF7E9C58) else Color(0xFF5F7F45), 1f)
+        val drip = celFrac(t * 0.9f + j * 0.37f)
+        if (rain > 0.05f) {
+            drawCircle(Color(0xFFEAF2F2), radius = u * 0.0035f, center = Offset(lx, ly + u * 0.045f + drip * h * 0.06f), alpha = rain * (1f - drip) * 0.7f)
+        }
+    }
+    // The hammock, swaying a little.
+    val swing = sin(t * 1.05f) * u * 0.01f
+    val ax = w * 0.1f
+    val ay = h * 0.56f
+    val bx = w * 0.9f
+    val l0 = w * 0.25f + swing
+    val r0 = w * 0.75f + swing
+    val top = h * 0.615f
+    val belly = h * 0.66f
+    val rope = Color(0xFFE6DCC6)
+    for (q in 0 until 5) {
+        val f = q / 4f
+        drawLine(rope, Offset(ax, ay), Offset(l0 + f * w * 0.01f, celMix(top, belly, f)), strokeWidth = u * 0.0035f, alpha = 0.9f)
+        drawLine(rope, Offset(bx, ay), Offset(r0 - f * w * 0.01f, celMix(top, belly, f)), strokeWidth = u * 0.0035f, alpha = 0.9f)
+    }
+    drawCircle(Color(0xFF8C7458), radius = u * 0.008f, center = Offset(ax, ay))
+    drawCircle(Color(0xFF8C7458), radius = u * 0.008f, center = Offset(bx, ay))
+    val fab = k.path2
+    fab.reset()
+    fab.moveTo(l0, top)
+    fab.cubicTo(l0 + (r0 - l0) * 0.26f, top + h * 0.085f, l0 + (r0 - l0) * 0.74f, top + h * 0.085f, r0, top)
+    fab.lineTo(r0 - w * 0.01f, belly)
+    fab.cubicTo(l0 + (r0 - l0) * 0.74f, belly + h * 0.105f, l0 + (r0 - l0) * 0.26f, belly + h * 0.105f, l0 + w * 0.01f, belly)
+    fab.close()
+    drawPath(fab, lerp(Color(0xFFDCCFB2), Color(0xFFF2E7CD), sun))
+    clipPath(fab) {
+        for (q in 1..5) {
+            val f = q / 6f
+            val st = k.path
+            st.reset()
+            for (s in 0..16) {
+                val e = s / 16f
+                val ty = celBez(top, top + h * 0.085f, top + h * 0.085f, top, e)
+                val by = celBez(belly, belly + h * 0.105f, belly + h * 0.105f, belly, e)
+                val x = celMix(l0, r0, celBez(0f, 0.26f, 0.74f, 1f, e))
+                if (s == 0) st.moveTo(x, celMix(ty, by, f)) else st.lineTo(x, celMix(ty, by, f))
+            }
+            val c = if (q % 2 == 0) Color(0xFF8FA77F) else Color(0xFFC98B6B)
+            drawPath(st, c, alpha = 0.75f, style = Stroke(width = u * 0.009f))
+        }
+        drawRect(Color(0xFF5E4B38), topLeft = Offset(l0, top + h * 0.1f), size = Size(r0 - l0, h * 0.06f), alpha = 0.12f)
+    }
+    drawPath(fab, Color(0xFFFFF9EC), alpha = 0.5f, style = Stroke(width = u * 0.004f))
+    for (q in 0 until 14) {
+        val e = (q + 0.5f) / 14f
+        val fx = celMix(l0, r0, celBez(0f, 0.26f, 0.74f, 1f, e))
+        val fy = celBez(belly, belly + h * 0.105f, belly + h * 0.105f, belly, e)
+        drawLine(Color(0xFFE3D5B8), Offset(fx, fy), Offset(fx + swing * 0.3f, fy + u * 0.022f), strokeWidth = u * 0.003f, cap = StrokeCap.Round)
+    }
+    // A cushion at one end, and a book left open, face down, at the other.
+    val cy = celBez(top, top + h * 0.085f, top + h * 0.085f, top, 0.16f)
+    drawRoundRect(
+        Color(0xFFE3D6BE), topLeft = Offset(l0 + w * 0.025f, cy - h * 0.026f), size = Size(w * 0.13f, h * 0.04f),
+        cornerRadius = CornerRadius(h * 0.018f, h * 0.018f)
+    )
+    drawRoundRect(
+        Color(0xFFF7F0E3), topLeft = Offset(l0 + w * 0.03f, cy - h * 0.03f), size = Size(w * 0.12f, h * 0.034f),
+        cornerRadius = CornerRadius(h * 0.016f, h * 0.016f)
+    )
+    val bkx = celMix(l0, r0, 0.64f)
+    val bky = celBez(top, top + h * 0.085f, top + h * 0.085f, top, 0.64f) + h * 0.004f
+    celOpenBook(k.path, bkx, bky, u * 0.07f, u * 0.045f, u * 0.05f)
+    // A tree stump with a cup of tea, steaming more as the rain stops.
+    val sx = w * 0.79f
+    val sy = h * 0.875f
+    val sr = u * 0.085f
+    drawOval(Color(0xFF3E4A2E), topLeft = Offset(sx - sr * 1.2f, sy - sr * 0.12f), size = Size(sr * 2.4f, sr * 0.4f), alpha = 0.25f)
+    drawRect(Color(0xFF6E5440), topLeft = Offset(sx - sr, sy - sr * 0.75f), size = Size(sr * 2f, sr * 0.8f))
+    drawOval(Color(0xFF6E5440), topLeft = Offset(sx - sr, sy - sr * 0.15f), size = Size(sr * 2f, sr * 0.36f))
+    for (q in 0 until 4) {
+        drawLine(Color(0xFF594333), Offset(sx - sr * (0.75f - q * 0.45f), sy - sr * 0.6f), Offset(sx - sr * (0.78f - q * 0.45f), sy + sr * 0.1f), strokeWidth = u * 0.004f, alpha = 0.6f)
+    }
+    drawOval(Color(0xFFD8BE92), topLeft = Offset(sx - sr, sy - sr * 0.93f), size = Size(sr * 2f, sr * 0.36f))
+    drawOval(Color(0xFFB9996C), topLeft = Offset(sx - sr * 0.6f, sy - sr * 0.86f), size = Size(sr * 1.2f, sr * 0.22f), alpha = 0.7f, style = Stroke(width = u * 0.003f))
+    drawOval(Color(0xFFB9996C), topLeft = Offset(sx - sr * 0.3f, sy - sr * 0.8f), size = Size(sr * 0.6f, sr * 0.11f), alpha = 0.7f, style = Stroke(width = u * 0.003f))
+    celTeacup(k.path3, sx + sr * 0.1f, sy - sr * 0.7f, u * 0.05f, t, 0.45f + 0.55f * sun)
+    celGrass(k, 130, 20, t, 0.9f, 1.02f, 0.06f, 0.1f, Color(0xFF6E8F4E), Color(0xFF5E7F43))
+    // Soft rain, thinning drop by drop, with small rings where it lands.
+    if (rain > 0.01f) {
+        for (i in 0 until 60) {
+            val keep = celSmooth((rain - k.rc[i] * 0.8f) / 0.2f)
+            if (keep <= 0f) continue
+            val y = h * (celFrac(k.ry[i] + t * (0.75f + 0.35f * k.rv[i])) * 1.1f - 0.05f)
+            val x = w * k.rx[i] + (y - h * 0.5f) * 0.06f
+            val len = u * (0.025f + 0.025f * k.rs[i])
+            drawLine(
+                Color(0xFFE8EFF0), Offset(x, y), Offset(x - len * 0.06f, y - len),
+                strokeWidth = u * 0.0016f, cap = StrokeCap.Round, alpha = keep * (0.25f + 0.3f * k.rs[i])
+            )
+        }
+        for (j in 0 until 10) {
+            val i = 60 + j
+            val age = celFrac(t * 1.3f + k.rp[i])
+            val rr = u * 0.016f * age
+            drawOval(
+                Color(0xFFEFF5F2), topLeft = Offset(w * k.rx[i] - rr, h * (0.8f + 0.18f * k.ry[i]) - rr * 0.3f), size = Size(rr * 2f, rr * 0.6f),
+                alpha = (1f - age) * 0.5f * rain, style = Stroke(width = u * 0.002f)
+            )
+        }
+    }
+    celPetalShower(k, 70, 16, t, 1.6f, Color(0xFFF7DCE3), Color(0xFFFFF5EA), Color(0xFFF2D0D8), 0.05f, 0.85f, 0.012f)
+}
+
+/** A tall trunk rising from the grass at [x], leaning out a little towards [side] (-1 left, 1 right). */
+private fun DrawScope.celTrunk(p: Path, x: Float, side: Float, u: Float) {
+    val h = size.height
+    val bw = u * 0.095f
+    p.reset()
+    p.moveTo(x - bw * 0.62f, h * 0.97f)
+    p.cubicTo(x - bw * 0.45f, h * 0.7f, x - bw * 0.4f + side * u * 0.02f, h * 0.35f, x - bw * 0.32f + side * u * 0.03f, 0f)
+    p.lineTo(x + bw * 0.32f + side * u * 0.03f, 0f)
+    p.cubicTo(x + bw * 0.4f + side * u * 0.02f, h * 0.35f, x + bw * 0.45f, h * 0.7f, x + bw * 0.62f, h * 0.97f)
+    p.close()
+    drawPath(p, Color(0xFF5E4A3A))
+    drawLine(Color(0xFF8C7560), Offset(x - side * bw * 0.22f, h * 0.95f), Offset(x - side * bw * 0.15f + side * u * 0.03f, 0f), strokeWidth = bw * 0.12f, alpha = 0.45f)
+    for (q in 0 until 5) {
+        val y = h * (0.2f + q * 0.16f)
+        drawLine(Color(0xFF4A3A2D), Offset(x - bw * 0.2f, y), Offset(x + bw * 0.12f, y + u * 0.03f), strokeWidth = u * 0.004f, alpha = 0.5f)
+    }
+    drawLine(Color(0xFF5E4A3A), Offset(x, h * 0.3f), Offset(x - side * u * 0.16f, h * 0.17f), strokeWidth = bw * 0.28f, cap = StrokeCap.Round)
+}
+
+/** A book left open and face down, its spine up, seen three-quarter on; (x, y) is the middle of its front edge. */
+private fun DrawScope.celOpenBook(p: Path, x: Float, y: Float, half: Float, tall: Float, depth: Float) {
+    val dx = depth * 0.55f
+    val dy = -depth * 0.35f
+    drawOval(Color(0xFF4A3A2A), topLeft = Offset(x - half * 1.05f, y - tall * 0.12f), size = Size(half * 2.1f + dx, tall * 0.3f), alpha = 0.18f)
+    for (side in 0 until 2) {
+        val sgn = if (side == 0) -1f else 1f
+        p.reset()
+        p.moveTo(x, y - tall)
+        p.lineTo(x + dx, y - tall + dy)
+        p.lineTo(x + dx + sgn * half, y + dy)
+        p.lineTo(x + sgn * half, y)
+        p.close()
+        drawPath(p, if (side == 0) Color(0xFF6E2C22) else Color(0xFF8E3D2F))
+    }
+    p.reset()
+    p.moveTo(x - half * 0.9f, y + tall * 0.02f)
+    p.lineTo(x, y - tall * 0.9f)
+    p.lineTo(x + half * 0.9f, y + tall * 0.02f)
+    p.close()
+    drawPath(p, Color(0xFFF4EBD8))
+    for (q in 1..3) {
+        val f = q / 4f
+        drawLine(Color(0xFFCDBFA4), Offset(x - half * 0.9f * f, y - tall * 0.9f * (1f - f)), Offset(x + half * 0.9f * f, y - tall * 0.9f * (1f - f)), strokeWidth = half * 0.015f, alpha = 0.6f)
+    }
+    drawLine(Color(0xFFD9B45A), Offset(x, y - tall), Offset(x + dx, y - tall + dy), strokeWidth = half * 0.06f, cap = StrokeCap.Round, alpha = 0.85f)
+}
+
+// --- before a big day: dawn on a mountain ridge; a hawk rises on a thermal and soars as the sun crests the peak ----
+
+private fun DrawScope.celHawkRidge(t: Float, k: CelebrationKit) {
+    val w = size.width
+    val h = size.height
+    val u = min(w, h)
+    val dawn = celSmooth(t / 3.2f)
+    celSky(
+        lerp(Color(0xFF34406E), Color(0xFF7097C6), dawn),
+        lerp(Color(0xFFA287A8), Color(0xFFF2C9A6), dawn),
+        lerp(Color(0xFFE6A27C), Color(0xFFFBE1B2), dawn),
+        0.56f
+    )
+    for (i in 0 until 30) {
+        val a = (1f - celSmooth(celSeg(t, 0.4f + k.rv[i] * 1.2f, 1.4f + k.rv[i] * 1.2f))) * (0.4f + 0.5f * k.rs[i])
+        if (a <= 0.01f) continue
+        drawCircle(Color(0xFFF4F1E4), radius = u * (0.0012f + 0.002f * k.rs[i]), center = Offset(w * k.rx[i], h * 0.4f * k.ry[i]), alpha = a)
+    }
+    // The sun climbs behind the peak and crests it.
+    val peakX = w * 0.615f
+    val peakY = h * 0.462f
+    val sunR = u * 0.062f
+    val sunY = h * celMix(0.59f, 0.425f, celEaseOut(celSeg(t, 0.3f, 4.6f)))
+    val crest = celSmooth((peakY - sunY) / (sunR * 0.8f))
+    celGlow(k.warmGlow, peakX, sunY, w * 0.9f, w * 0.7f, 0.35f + 0.5f * dawn)
+    celRays(k.path, peakX, sunY, h * 0.4f, 198f, 342f, 9, 2.2f, Color(0xFFFFF0C8), 0.11f * crest)
+    drawCircle(Color(0xFFFFEFC6), radius = sunR, center = Offset(peakX, sunY))
+    // The ranges, far to near, with valley mist between them.
+    celRange(k.path, CEL_RANGE_FAR, lerp(Color(0xFF7D7AA0), Color(0xFFB4AAC6), dawn))
+    celGlow(k.lightVeil, w * 0.3f, h * 0.56f, w * 0.6f, h * 0.035f, 0.5f)
+    celRange(k.path, CEL_RANGE_MAIN, lerp(Color(0xFF4A4868), Color(0xFF6F6789), dawn))
+    celPoly(k.path, CEL_RANGE_SNOW, lerp(Color(0xFFA9A2BE), Color(0xFFF7E8E0), dawn))
+    celRidgeLine(k.path, CEL_RANGE_MAIN, Color(0xFFFFD98E), u * 0.004f, 0.75f * crest)
+    for (j in 0 until 5) {
+        val i = 140 + j
+        val mx = w * (k.rx[i] * 1.2f - 0.1f) + t * u * 0.01f * (k.rv[i] - 0.5f)
+        celGlow(k.lightVeil, mx, h * (0.6f + 0.08f * k.ry[i]), w * (0.35f + 0.2f * k.rs[i]), h * 0.03f, 0.4f)
+    }
+    celRange(k.path, CEL_RANGE_MID, lerp(Color(0xFF3B3A57), Color(0xFF575170), dawn))
+    celRidgeLine(k.path, CEL_RANGE_MID, Color(0xFFF6C98A), u * 0.003f, 0.4f * crest)
+    // The hawk: circling up on the warm air, then gliding out across the sun.
+    val g = celSmooth(celSeg(t, 2.9f, 4.0f))
+    val gx0 = celHawkX(w, u, 2.9f)
+    val gy0 = celHawkY(h, u, 2.9f)
+    val gvx = (peakX - gx0) / 1.5f
+    val gvy = (h * 0.425f - gy0) / 1.5f
+    val hx = celMix(celHawkX(w, u, t), gx0 + (t - 2.9f) * gvx, g)
+    val hy = celMix(celHawkY(h, u, t), gy0 + (t - 2.9f) * gvy, g)
+    val nt = t + 0.03f
+    val nx = celMix(celHawkX(w, u, nt), gx0 + (nt - 2.9f) * gvx, g)
+    val ny = celMix(celHawkY(h, u, nt), gy0 + (nt - 2.9f) * gvy, g)
+    val heading = atan2(nx - hx, hy - ny) / CEL_DEG
+    val bank = sin(1.2f + t * 1.7f) * 0.5f * (1f - g)
+    val flap = (1f - celSmooth(t / 1.3f)) * (0.5f + 0.5f * sin(t * 9f))
+    celHawk(k, hx, hy, u * 0.09f, heading, bank, flap, crest)
+    // The near ridge where we stand.
+    celRange(k.path, CEL_RANGE_NEAR, lerp(Color(0xFF272535), Color(0xFF3C3645), dawn))
+    celRidgeLine(k.path, CEL_RANGE_NEAR, Color(0xFFF6C98A), u * 0.003f, 0.35f * crest)
+    celPine(k.path, w * 0.1f, h * 0.81f, u * 0.2f, lerp(Color(0xFF1D1C28), Color(0xFF2B2833), dawn), 1f)
+    celPine(k.path, w * 0.19f, h * 0.815f, u * 0.13f, lerp(Color(0xFF1D1C28), Color(0xFF2B2833), dawn), 1f)
+    for (j in 0 until 3) {
+        val rx = w * (0.55f + j * 0.14f)
+        val ry = h * (0.9f + 0.02f * j)
+        val rr = u * (0.05f + 0.02f * j)
+        drawOval(lerp(Color(0xFF2C2A38), Color(0xFF423C4A), dawn), topLeft = Offset(rx - rr, ry - rr * 0.8f), size = Size(rr * 2f, rr * 1.3f))
+        drawOval(lerp(Color(0xFF3A3747), Color(0xFF5A5262), dawn), topLeft = Offset(rx - rr * 0.75f, ry - rr * 0.78f), size = Size(rr * 1.3f, rr * 0.7f), alpha = 0.8f)
+        drawOval(Color(0xFFF6C98A), topLeft = Offset(rx - rr * 0.55f, ry - rr * 0.8f), size = Size(rr * 0.9f, rr * 0.22f), alpha = 0.3f * crest)
+    }
+    celGrass(k, 100, 30, t, 0.86f, 1.02f, 0.05f, 0.14f, Color(0xFF2E2C3A), Color(0xFF3A3543))
+    celMotes(k, 40, 18, t, Color(0xFFFFE6A8), 0.6f * crest, 0.02f, 0.45f, 0.95f)
+}
+
+/** The hawk's thermal: a widening spiral whose centre climbs out of the valley. */
+private fun celHawkX(w: Float, u: Float, t: Float): Float =
+    w * 0.38f + cos(1.2f + t * 1.7f) * u * (0.11f + 0.06f * celSeg(t, 0f, 3.4f))
+
+private fun celHawkY(h: Float, u: Float, t: Float): Float =
+    h * celMix(0.8f, 0.55f, celSmooth(celSeg(t, 0f, 3.4f))) + sin(1.2f + t * 1.7f) * u * (0.11f + 0.06f * celSeg(t, 0f, 3.4f)) * 0.55f
+
+/** A soaring hawk seen from below, wings spread, [s] pixels per half-span, heading [deg] (0 = up). */
+private fun DrawScope.celHawk(k: CelebrationKit, x: Float, y: Float, s: Float, deg: Float, bank: Float, flap: Float, rim: Float) {
+    val f = k.frame
+    val p = k.path
+    val body = Color(0xFF4F3D31)
+    for (side in 0 until 2) {
+        val sg = if (side == 0) -1f else 1f
+        val span = s * (1f + sg * bank * 0.22f) * (1f - flap * 0.3f)
+        f.set(x, y, deg)
+        p.reset()
+        p.moveTo(f.x(s * 0.16f, sg * s * 0.05f), f.y(s * 0.16f, sg * s * 0.05f))
+        p.cubicTo(
+            f.x(s * 0.27f, sg * span * 0.3f), f.y(s * 0.27f, sg * span * 0.3f),
+            f.x(s * 0.2f, sg * span * 0.6f), f.y(s * 0.2f, sg * span * 0.6f),
+            f.x(s * 0.08f, sg * span * 0.82f), f.y(s * 0.08f, sg * span * 0.82f)
+        )
+        p.lineTo(f.x(-s * 0.02f, sg * span * 0.9f), f.y(-s * 0.02f, sg * span * 0.9f))
+        p.lineTo(f.x(-s * 0.2f, sg * span * 0.86f), f.y(-s * 0.2f, sg * span * 0.86f))
+        p.cubicTo(
+            f.x(-s * 0.36f, sg * span * 0.62f), f.y(-s * 0.36f, sg * span * 0.62f),
+            f.x(-s * 0.36f, sg * span * 0.28f), f.y(-s * 0.36f, sg * span * 0.28f),
+            f.x(-s * 0.2f, sg * s * 0.05f), f.y(-s * 0.2f, sg * s * 0.05f)
+        )
+        p.close()
+        drawPath(p, body)
+        if (rim > 0.01f) drawPath(p, Color(0xFFFFD98E), alpha = 0.4f * rim, style = Stroke(width = s * 0.025f))
+        p.reset()
+        p.moveTo(f.x(s * 0.1f, sg * s * 0.08f), f.y(s * 0.1f, sg * s * 0.08f))
+        p.cubicTo(
+            f.x(s * 0.14f, sg * span * 0.35f), f.y(s * 0.14f, sg * span * 0.35f),
+            f.x(s * 0.08f, sg * span * 0.6f), f.y(s * 0.08f, sg * span * 0.6f),
+            f.x(s * 0.02f, sg * span * 0.76f), f.y(s * 0.02f, sg * span * 0.76f)
+        )
+        p.cubicTo(
+            f.x(-s * 0.06f, sg * span * 0.6f), f.y(-s * 0.06f, sg * span * 0.6f),
+            f.x(-s * 0.08f, sg * span * 0.3f), f.y(-s * 0.08f, sg * span * 0.3f),
+            f.x(-s * 0.06f, sg * s * 0.08f), f.y(-s * 0.06f, sg * s * 0.08f)
+        )
+        p.close()
+        drawPath(p, Color(0xFF9C7E5E), alpha = 0.55f)
+        // Five fingered primaries at the wingtip, swept a little back.
+        for (q in 0 until 5) {
+            f.set(x, y, deg)
+            val fx = f.x(-s * (0.0f + q * 0.045f), sg * span * (0.88f - q * 0.008f))
+            val fy = f.y(-s * (0.0f + q * 0.045f), sg * span * (0.88f - q * 0.008f))
+            f.set(fx, fy, deg + sg * (86f + q * 8f))
+            celPetal(p, f, s * 0.22f * (1f - abs(q - 1.5f) * 0.1f), s * 0.06f, CEL_POINTED)
+            drawPath(p, Color(0xFF3A2D25))
+        }
+    }
+    f.set(x, y, deg)
+    // Fanned rufous tail, body and head.
+    p.reset()
+    p.moveTo(f.x(-s * 0.26f, -s * 0.06f), f.y(-s * 0.26f, -s * 0.06f))
+    p.lineTo(f.x(-s * 0.58f, -s * 0.2f), f.y(-s * 0.58f, -s * 0.2f))
+    p.cubicTo(f.x(-s * 0.68f, -s * 0.1f), f.y(-s * 0.68f, -s * 0.1f), f.x(-s * 0.68f, s * 0.1f), f.y(-s * 0.68f, s * 0.1f), f.x(-s * 0.58f, s * 0.2f), f.y(-s * 0.58f, s * 0.2f))
+    p.lineTo(f.x(-s * 0.26f, s * 0.06f), f.y(-s * 0.26f, s * 0.06f))
+    p.close()
+    drawPath(p, Color(0xFFA0603E))
+    p.reset()
+    p.moveTo(f.x(-s * 0.3f, 0f), f.y(-s * 0.3f, 0f))
+    p.cubicTo(f.x(-s * 0.26f, -s * 0.1f), f.y(-s * 0.26f, -s * 0.1f), f.x(s * 0.24f, -s * 0.1f), f.y(s * 0.24f, -s * 0.1f), f.x(s * 0.3f, 0f), f.y(s * 0.3f, 0f))
+    p.cubicTo(f.x(s * 0.24f, s * 0.1f), f.y(s * 0.24f, s * 0.1f), f.x(-s * 0.26f, s * 0.1f), f.y(-s * 0.26f, s * 0.1f), f.x(-s * 0.3f, 0f), f.y(-s * 0.3f, 0f))
+    p.close()
+    drawPath(p, Color(0xFF6E5442))
+    drawCircle(Color(0xFF4A392E), radius = s * 0.075f, center = Offset(f.x(s * 0.33f, 0f), f.y(s * 0.33f, 0f)))
+    drawCircle(Color(0xFFD9B45A), radius = s * 0.022f, center = Offset(f.x(s * 0.42f, 0f), f.y(s * 0.42f, 0f)))
+}
+
+/** A closed polygon from (x, y) fraction pairs. */
+private fun DrawScope.celPoly(p: Path, pts: FloatArray, color: Color) {
+    val w = size.width
+    val h = size.height
+    p.reset()
+    p.moveTo(pts[0] * w, pts[1] * h)
+    for (q in 1 until pts.size / 2) {
+        p.lineTo(pts[q * 2] * w, pts[q * 2 + 1] * h)
+    }
+    p.close()
+    drawPath(p, color)
+}
+
+/** Light catching the top edge of a range. */
+private fun DrawScope.celRidgeLine(p: Path, pts: FloatArray, color: Color, width: Float, alpha: Float) {
+    if (alpha <= 0.01f) return
+    val w = size.width
+    val h = size.height
+    p.reset()
+    p.moveTo(pts[0] * w, pts[1] * h)
+    for (q in 1 until pts.size / 2) {
+        p.lineTo(pts[q * 2] * w, pts[q * 2 + 1] * h)
+    }
+    drawPath(p, color, alpha = alpha, style = Stroke(width = width, cap = StrokeCap.Round))
+}
+
+// --- missing home: dusk; a little home with a warm lit window, a diya on the step, fireflies, the road home -------
+
+private fun DrawScope.celHomeDusk(t: Float, k: CelebrationKit) {
+    val w = size.width
+    val h = size.height
+    val u = min(w, h)
+    val dusk = celSmooth(t / 4f)
+    celSky(
+        lerp(Color(0xFF28325F), Color(0xFF1A224B), dusk),
+        lerp(Color(0xFF7C6C99), Color(0xFF5B5589), dusk),
+        lerp(Color(0xFFF1B68A), Color(0xFFDB9B7B), dusk),
+        0.5f
+    )
+    celGlow(k.warmGlow, w * 0.3f, h * 0.6f, w * 0.9f, h * 0.12f, 0.35f)
+    // The evening star, then the first stars, one by one.
+    for (i in 0 until 55) {
+        val appear = if (i == 0) celSmooth(celSeg(t, 0.2f, 1.0f)) else celSmooth(celSeg(t, 0.7f + k.rv[i] * 3.2f, 1.3f + k.rv[i] * 3.2f))
+        if (appear <= 0f) continue
+        val x = if (i == 0) w * 0.2f else w * k.rx[i]
+        val y = if (i == 0) h * 0.13f else h * 0.55f * k.ry[i] * (0.4f + 0.6f * k.ry[i])
+        val twinkle = 0.75f + 0.25f * sin(t * (0.6f + 0.7f * k.rv[i]) + k.rp[i] * CEL_TAU)
+        val r = if (i == 0) u * 0.0055f else u * (0.0012f + 0.0024f * k.rs[i] * k.rs[i])
+        val a = appear * twinkle * (if (i == 0) 1f else 0.4f + 0.5f * k.rs[i])
+        if (i == 0) celGlow(k.coolGlow, x, y, u * 0.06f, u * 0.06f, 0.7f * appear)
+        drawCircle(Color(0xFFF6F1E2), radius = r, center = Offset(x, y), alpha = a)
+    }
+    // Far hills, with a few village lights coming on.
+    celHill(k.path, h * 0.6f, h * 0.012f, 0.5f, lerp(Color(0xFF5E5C88), Color(0xFF494C7A), dusk))
+    for (j in 0 until 6) {
+        val i = 55 + j
+        val on = celSmooth(celSeg(t, 1.0f + k.rv[i] * 2f, 1.5f + k.rv[i] * 2f))
+        if (on <= 0f) continue
+        val lx = w * (0.05f + 0.9f * k.rx[i])
+        val ly = h * (0.612f + 0.02f * k.ry[i])
+        celGlow(k.fireGlow, lx, ly, u * 0.02f, u * 0.02f, 0.5f * on)
+        drawCircle(Color(0xFFFFD98E), radius = u * 0.0035f, center = Offset(lx, ly), alpha = on * (0.8f + 0.2f * sin(t * 2f + j)))
+    }
+    celHill(k.path, h * 0.645f, h * 0.01f, 2.2f, lerp(Color(0xFF424A74), Color(0xFF353C66), dusk))
+    // The rise, a tree beside the house, the meadow.
+    celRolling(k.path, CEL_HOME_HILL, lerp(Color(0xFF3B4860), Color(0xFF2F3B54), dusk))
+    val hx = w * 0.62f
+    val gy = h * 0.668f
+    val tree = lerp(Color(0xFF2A3549), Color(0xFF222C40), dusk)
+    drawLine(tree, Offset(w * 0.3f, gy + h * 0.008f), Offset(w * 0.3f, gy - h * 0.06f), strokeWidth = u * 0.02f)
+    drawCircle(tree, radius = u * 0.09f, center = Offset(w * 0.3f, gy - h * 0.085f))
+    drawCircle(tree, radius = u * 0.07f, center = Offset(w * 0.24f, gy - h * 0.06f))
+    drawCircle(tree, radius = u * 0.065f, center = Offset(w * 0.355f, gy - h * 0.055f))
+    drawCircle(tree, radius = u * 0.045f, center = Offset(w * 0.86f, gy - u * 0.015f))
+    drawCircle(tree, radius = u * 0.034f, center = Offset(w * 0.91f, gy - u * 0.002f))
+    celHill(k.path, h * 0.8f, h * 0.014f, 4.1f, lerp(Color(0xFF2A344B), Color(0xFF222B40), dusk))
+    celGrass(k, 110, 30, t, 0.88f, 1.02f, 0.06f, 0.1f, Color(0xFF1A2236), Color(0xFF20293E))
+    // The road home, winding up to the door.
+    celRibbon(k.path, CEL_ROAD, w * 0.34f, u * 0.05f)
+    drawPath(k.path, lerp(Color(0xFF807284), Color(0xFF655A6E), dusk))
+    celGlow(k.fireGlow, celRibX(CEL_ROAD, w, 0.9f), celRibY(CEL_ROAD, h, 0.9f), u * 0.12f, u * 0.035f, 0.3f * celSmooth(celSeg(t, 1.5f, 2.1f)))
+    // The house.
+    val lit1 = celSmooth(celSeg(t, 0.8f, 1.5f))
+    val lit2 = celSmooth(celSeg(t, 1.2f, 1.9f))
+    val diya = celSmooth(celSeg(t, 1.5f, 2.1f))
+    val hw = u * 0.36f
+    val wallH = h * 0.072f
+    val roofH = h * 0.05f
+    val left = hx - hw * 0.5f
+    val right = hx + hw * 0.5f
+    val eave = gy - wallH
+    celGlow(k.fireGlow, hx, gy + u * 0.03f, u * 0.32f, u * 0.08f, 0.35f * lit1)
+    drawRect(lerp(Color(0xFF5E3C38), Color(0xFF4A3034), dusk), topLeft = Offset(hx + hw * 0.2f, eave - roofH * 0.95f), size = Size(u * 0.032f, roofH * 0.7f))
+    drawRect(lerp(Color(0xFFB89E8E), Color(0xFF94797A), dusk), topLeft = Offset(left, eave), size = Size(hw, wallH))
+    drawRect(Color(0xFF2E2A40), topLeft = Offset(right - hw * 0.14f, eave), size = Size(hw * 0.14f, wallH), alpha = 0.25f)
+    val roof = k.path
+    roof.reset()
+    roof.moveTo(left - u * 0.03f, eave + u * 0.004f)
+    roof.lineTo(hx, eave - roofH)
+    roof.lineTo(right + u * 0.03f, eave + u * 0.004f)
+    roof.close()
+    drawPath(roof, lerp(Color(0xFF6E403A), Color(0xFF52323A), dusk))
+    for (q in 1..3) {
+        val f = q / 4f
+        val half = (hw * 0.5f + u * 0.03f) * (1f - f)
+        drawLine(Color(0xFF2E1E24), Offset(hx - half, eave - roofH * f), Offset(hx + half, eave - roofH * f), strokeWidth = u * 0.003f, alpha = 0.35f)
+    }
+    drawLine(Color(0xFF3E2A2E), Offset(left - u * 0.03f, eave + u * 0.004f), Offset(right + u * 0.03f, eave + u * 0.004f), strokeWidth = u * 0.006f)
+    // Smoke curling up from the chimney.
+    val cx = hx + hw * 0.2f + u * 0.016f
+    val cy = eave - roofH * 0.95f
+    for (j in 0 until 2) {
+        for (q in 0 until 10) {
+            val a0 = q / 10f
+            val a1 = (q + 1) / 10f
+            val x0 = cx + sin(a0 * 3.6f - t * 1.1f + j * 2.4f) * u * 0.02f * a0 + a0 * u * 0.06f
+            val x1 = cx + sin(a1 * 3.6f - t * 1.1f + j * 2.4f) * u * 0.02f * a1 + a1 * u * 0.06f
+            drawLine(
+                Color(0xFFD9D2E0), Offset(x0, cy - a0 * h * 0.07f), Offset(x1, cy - a1 * h * 0.07f),
+                strokeWidth = u * (0.012f + 0.012f * a0), cap = StrokeCap.Round, alpha = 0.18f * sin(a0 * CEL_PI + 0.2f)
+            )
+        }
+    }
+    // Two warm windows lighting up, and the door with light at its edge.
+    for (j in 0 until 2) {
+        val lit = if (j == 0) lit1 else lit2
+        val wx = hx + (if (j == 0) -1f else 1f) * hw * 0.29f
+        val wy = eave + wallH * 0.36f
+        val ww = u * 0.066f
+        val wh = wallH * 0.42f
+        celGlow(k.fireGlow, wx, wy, u * 0.12f, u * 0.09f, 0.55f * lit)
+        drawRect(lerp(Color(0xFF3A3550), Color(0xFFFFCB72), lit), topLeft = Offset(wx - ww * 0.5f, wy - wh * 0.5f), size = Size(ww, wh))
+        drawRect(Color(0xFFFFE7B0), topLeft = Offset(wx - ww * 0.42f, wy - wh * 0.42f), size = Size(ww * 0.84f, wh * 0.4f), alpha = 0.45f * lit)
+        val frame = Color(0xFF3A2A2A)
+        drawLine(frame, Offset(wx, wy - wh * 0.5f), Offset(wx, wy + wh * 0.5f), strokeWidth = u * 0.004f)
+        drawLine(frame, Offset(wx - ww * 0.5f, wy), Offset(wx + ww * 0.5f, wy), strokeWidth = u * 0.004f)
+        drawRect(frame, topLeft = Offset(wx - ww * 0.5f, wy - wh * 0.5f), size = Size(ww, wh), style = Stroke(width = u * 0.005f))
+        drawRect(Color(0xFFCDBFB0), topLeft = Offset(wx - ww * 0.6f, wy + wh * 0.5f), size = Size(ww * 1.2f, u * 0.006f), alpha = 0.8f)
+    }
+    val dw = u * 0.052f
+    val dh = wallH * 0.64f
+    drawRoundRect(
+        lerp(Color(0xFF6A4630), Color(0xFF55382A), dusk), topLeft = Offset(hx - dw * 0.5f, gy - dh), size = Size(dw, dh),
+        cornerRadius = CornerRadius(dw * 0.5f, dw * 0.5f)
+    )
+    drawRect(Color(0xFFFFCB72), topLeft = Offset(hx + dw * 0.38f, gy - dh * 0.8f), size = Size(dw * 0.1f, dh * 0.8f), alpha = 0.85f * lit1)
+    drawCircle(Color(0xFFD9B45A), radius = u * 0.0035f, center = Offset(hx - dw * 0.25f, gy - dh * 0.45f))
+    // The step, and the diya burning on it.
+    drawRect(lerp(Color(0xFF9A8E96), Color(0xFF7C7080), dusk), topLeft = Offset(hx - u * 0.06f, gy - u * 0.004f), size = Size(u * 0.12f, u * 0.014f))
+    drawRect(lerp(Color(0xFF8A7E88), Color(0xFF6C6272), dusk), topLeft = Offset(hx - u * 0.075f, gy + u * 0.01f), size = Size(u * 0.15f, u * 0.014f))
+    celDiya(k, hx + u * 0.036f, gy - u * 0.004f, u * 0.036f, t, diya)
+    // Fireflies over the meadow.
+    for (j in 0 until 30) {
+        val i = 70 + j
+        val appear = celSmooth(celSeg(t, 0.8f + k.rv[i] * 2f, 1.6f + k.rv[i] * 2f))
+        if (appear <= 0f) continue
+        val x = w * k.rx[i] + sin(t * (0.5f + 0.4f * k.rv[i]) + k.rp[i] * CEL_TAU) * u * 0.05f
+        val y = h * (0.68f + 0.28f * k.ry[i]) + cos(t * (0.4f + 0.3f * k.rs[i]) + k.rp[i] * 9f) * u * 0.025f - t * u * 0.006f
+        val glow = appear * (0.5f + 0.5f * sin(t * (1.0f + 1.1f * k.rv[i]) + k.rp[i] * 13f))
+        val r = u * (0.003f + 0.002f * k.rs[i])
+        drawCircle(Color(0xFFF2E27A), radius = r * 5f, center = Offset(x, y), alpha = 0.08f * glow)
+        drawCircle(Color(0xFFF2E27A), radius = r * 2.2f, center = Offset(x, y), alpha = 0.22f * glow)
+        drawCircle(Color(0xFFFFF9DC), radius = r, center = Offset(x, y), alpha = 0.9f * glow)
+    }
+}
+
+/** A clay diya standing on (x, y), [s] wide, its flame lit by [lit] and flickering softly. */
+private fun DrawScope.celDiya(k: CelebrationKit, x: Float, y: Float, s: Float, t: Float, lit: Float) {
+    val flame = s * (1.05f + 0.08f * sin(t * 13f) + 0.05f * sin(t * 21f + 1f)) * lit
+    if (lit > 0.01f) {
+        celGlow(k.fireGlow, x, y - s * 0.6f, s * 3.2f, s * 2.6f, 0.85f * lit)
+    }
+    drawArc(
+        Color(0xFFA4552E), startAngle = 0f, sweepAngle = 180f, useCenter = true,
+        topLeft = Offset(x - s * 0.5f, y - s * 0.42f), size = Size(s, s * 0.62f)
+    )
+    drawOval(Color(0xFF7E3E22), topLeft = Offset(x - s * 0.5f, y - s * 0.2f), size = Size(s, s * 0.14f))
+    drawArc(
+        Color(0xFFD08A4E), startAngle = 20f, sweepAngle = 140f, useCenter = false,
+        topLeft = Offset(x - s * 0.42f, y - s * 0.36f), size = Size(s * 0.84f, s * 0.48f),
+        alpha = 0.6f, style = Stroke(width = s * 0.05f)
+    )
+    if (flame < 0.5f) return
+    val sway = sin(t * 3.1f) * 6f
+    k.frame.set(x + s * 0.28f, y - s * 0.16f, sway)
+    celPetal(k.path, k.frame, flame, flame * 0.42f, CEL_POINTED)
+    drawPath(k.path, Color(0xFFF29A3A), alpha = lit)
+    celPetal(k.path, k.frame, flame * 0.66f, flame * 0.26f, CEL_POINTED)
+    drawPath(k.path, Color(0xFFFFE9A6), alpha = lit)
 }

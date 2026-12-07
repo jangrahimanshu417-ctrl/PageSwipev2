@@ -97,8 +97,10 @@ internal class PharmacyFeeling(
  */
 internal object PharmacyLibrary {
     private val ORDER = listOf(
+        "woke",
         "anxious", "overwhelmed", "sleepless", "lonely", "heartbroken",
         "grieving", "angry", "unmotivated", "stuck", "restless",
+        "uncertain", "doubting", "burnout", "bigday", "homesick",
     )
     private const val ASSET = "pharmacy/pharmacy.json"
     private const val KEY_RECENT = "pharm_recent"
@@ -777,15 +779,18 @@ private fun PharmacyStoryBody(palette: ThemePalette, story: PharmacyStory, textS
         fontSize = (textSize - 3f).coerceAtLeast(13f).sp
     )
     MorningOrnament(palette, Modifier.padding(vertical = 22.dp))
-    for (paragraph in story.paragraphs) {
-        Text(
-            text = paragraph,
-            color = palette.primaryText,
-            fontFamily = FontFamily.Serif,
-            fontSize = textSize.sp,
-            lineHeight = (textSize * 1.6f).sp,
-            modifier = Modifier.padding(bottom = (textSize * 0.8f).dp)
-        )
+    // v2.9.0: long-press a word for its meaning (DictionaryCard.kt).
+    WordLookupHost(palette) {
+        for (paragraph in story.paragraphs) {
+            LookupText(
+                text = paragraph,
+                color = palette.primaryText,
+                fontFamily = FontFamily.Serif,
+                fontSize = textSize.sp,
+                lineHeight = (textSize * 1.6f).sp,
+                modifier = Modifier.padding(bottom = (textSize * 0.8f).dp)
+            )
+        }
     }
     if (story.takeaway.isNotBlank() || story.tryThis.isNotBlank()) {
         Spacer(Modifier.height(10.dp))

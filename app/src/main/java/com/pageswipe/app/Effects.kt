@@ -418,6 +418,9 @@ class DeckledEdgeShape(private val seed: Int = 11, private val depth: Dp = 2.dp,
     }
 }
 
-/** A gentle ink bleed for display headings in painted rooms. */
-fun inkBleedShadow(textColor: Color): Shadow =
-    Shadow(color = textColor.copy(alpha = 0.32f), offset = Offset(0f, 0.6f), blurRadius = 2.4f)
+/**
+ * v2.9.0: no more blurred "ink bleed" behind headings. It read as a grey shadow behind text on the
+ * parchment pages and cards. Kept as a function (callers unchanged) but it now draws nothing.
+ */
+@Suppress("UNUSED_PARAMETER")
+fun inkBleedShadow(textColor: Color): Shadow = Shadow.None

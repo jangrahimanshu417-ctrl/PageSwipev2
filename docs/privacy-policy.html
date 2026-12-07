@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy · PageSwipe</title>
+<meta name="description" content="How the PageSwipe Android app handles your data: no account, no ads, no analytics. Your reading life stays on your phone.">
+<style>
+  :root {
+    --paper: #f5eddb;
+    --paper-deep: #ece0c4;
+    --card: #fbf6ea;
+    --ink: #2a1f17;
+    --ink-soft: #5a4a3b;
+    --gold: #8a6a2c;
+    --gold-soft: #c9a96a;
+    --rule: rgba(138, 106, 44, 0.35);
+    --leather: #3a2a20;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #1d1612;
+      --paper-deep: #261d17;
+      --card: #2a2019;
+      --ink: #f1e7d3;
+      --ink-soft: #cdbca0;
+      --gold: #d9b56c;
+      --gold-soft: #a8894f;
+      --rule: rgba(217, 181, 108, 0.3);
+      --leather: #120d0a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    background-image: radial-gradient(ellipse at top, var(--card) 0%, var(--paper) 55%, var(--paper-deep) 100%);
+    background-attachment: fixed;
+    color: var(--ink);
+    font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif;
+    font-size: 1.06rem;
+    line-height: 1.68;
+  }
+  .page { max-width: 760px; margin: 0 auto; padding: 2.4rem 1.25rem 4rem; }
+  header { text-align: center; margin-bottom: 2rem; }
+  .eyebrow {
+    font-variant: small-caps; letter-spacing: 0.18em; color: var(--gold);
+    font-size: 0.95rem; margin: 0 0 0.4rem;
+  }
+  h1, h2, h3 {
+    font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    font-weight: 600; line-height: 1.25; color: var(--ink);
+  }
+  h1 { font-size: clamp(2rem, 6vw, 2.8rem); margin: 0.2rem 0 0.6rem; letter-spacing: 0.01em; }
+  h2 {
+    font-size: 1.45rem; margin: 2.6rem 0 0.8rem; padding-bottom: 0.35rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  h3 { font-size: 1.12rem; margin: 1.6rem 0 0.4rem; }
+  p, li { color: var(--ink); }
+  .meta { color: var(--ink-soft); font-style: italic; margin: 0; }
+  .ornament { display: block; margin: 1.1rem auto 0; width: 150px; height: 16px; color: var(--gold); }
+  a { color: var(--gold); text-decoration-thickness: 1px; text-underline-offset: 3px; overflow-wrap: anywhere; }
+  a:hover, a:focus { color: var(--ink); }
+  .summary {
+    background: var(--card); border: 1px solid var(--rule); border-radius: 14px;
+    padding: 1.2rem 1.4rem; box-shadow: 0 6px 22px rgba(42, 31, 23, 0.08);
+  }
+  .summary h2 { border: 0; margin-top: 0.2rem; padding: 0; font-size: 1.25rem; }
+  .summary ul { margin: 0.4rem 0 0.2rem; padding-left: 1.2rem; }
+  .summary li { margin: 0.35rem 0; }
+  .toc { columns: 2; column-gap: 2rem; padding-left: 1.2rem; margin: 0.4rem 0 0; }
+  .toc li { margin: 0.15rem 0; break-inside: avoid; }
+  table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.97rem; }
+  th, td { text-align: left; vertical-align: top; padding: 0.65rem 0.7rem; border-bottom: 1px solid var(--rule); }
+  th {
+    font-variant: small-caps; letter-spacing: 0.06em; font-weight: 600; color: var(--gold);
+    background: var(--card);
+  }
+  td strong { display: block; }
+  .note {
+    border-left: 3px solid var(--gold-soft); padding: 0.4rem 0 0.4rem 1rem; margin: 1rem 0;
+    color: var(--ink-soft);
+  }
+  code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 0.9em; }
+  footer {
+    margin-top: 3rem; padding-top: 1.2rem; border-top: 1px solid var(--rule);
+    color: var(--ink-soft); font-size: 0.95rem; text-align: center;
+  }
+  @media (max-width: 640px) {
+    body { font-size: 1.02rem; }
+    .toc { columns: 1; }
+    table, thead, tbody, tr, th, td { display: block; }
+    thead { position: absolute; left: -9999px; }
+    tr { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; margin: 0 0 0.9rem; padding: 0.4rem 0.2rem; }
+    td { border: 0; padding: 0.35rem 0.8rem; }
+    td::before {
+      content: attr(data-label); display: block; font-variant: small-caps; letter-spacing: 0.06em;
+      color: var(--gold); font-size: 0.9rem;
+    }
+  }
+  @media print {
+    body { background: #fff; color: #000; }
+    .summary, tr { box-shadow: none; }
+  }
+</style>
+</head>
+<body>
+<main class="page">
+  <header>
+    <p class="eyebrow">PageSwipe · Android app</p>
+    <h1>Privacy Policy</h1>
+    <p class="meta">Effective date: 7 December 2026 · Applies to PageSwipe version 2.9.0 and later</p>
+    <svg class="ornament" viewBox="0 0 150 16" aria-hidden="true">
+      <path d="M0 8 H58 M92 8 H150" stroke="currentColor" stroke-width="1"/>
+      <path d="M75 2 L81 8 L75 14 L69 8 Z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+      <circle cx="62" cy="8" r="1.6" fill="currentColor"/><circle cx="88" cy="8" r="1.6" fill="currentColor"/>
+    </svg>
+  </header>
+
+  <section class="summary" aria-labelledby="short">
+    <h2 id="short">The short version</h2>
+    <ul>
+      <li><strong>No account.</strong> PageSwipe never asks you to sign up or sign in.</li>
+      <li><strong>Nothing is collected by the developer.</strong> There is no PageSwipe server, no analytics, no crash-reporting service, no advertising and no tracking.</li>
+      <li><strong>Your reading life stays on your phone.</strong> Your swipes, shelf, ratings, notes, highlights, reading progress and settings are stored only on your device.</li>
+      <li><strong>To find books, the app asks public book services directly</strong> (Open Library, Google Books, Project Gutenberg and a free dictionary). They receive only what each request needs, such as search words, a book number or a single word, along with your device's internet (IP) address, as with any website.</li>
+    </ul>
+  </section>
+
+  <nav aria-label="Contents">
+    <h2>Contents</h2>
+    <ol class="toc">
+      <li><a href="#who">Who we are</a></li>
+      <li><a href="#device">What stays on your device</a></li>
+      <li><a href="#collect">What the developer collects</a></li>
+      <li><a href="#services">Services the app contacts</a></li>
+      <li><a href="#scanner">The QR code scanner</a></li>
+      <li><a href="#links">Links and sharing you start</a></li>
+      <li><a href="#permissions">Permissions</a></li>
+      <li><a href="#security">Security</a></li>
+      <li><a href="#choices">Your choices and deleting data</a></li>
+      <li><a href="#children">Children</a></li>
+      <li><a href="#changes">Changes to this policy</a></li>
+      <li><a href="#contact">Contact</a></li>
+    </ol>
+  </nav>
+
+  <section id="who">
+    <h2>1. Who we are</h2>
+    <p>PageSwipe is a book-discovery and reading-companion app for Android, made and published by an independent developer based in India (“we”, “us”). This policy explains what happens to information when you use the PageSwipe app (package <code>com.pageswipe.app</code>). If you have any question, write to <strong>[Your contact email]</strong>.</p>
+  </section>
+
+  <section id="device">
+    <h2>2. What stays on your device</h2>
+    <p>PageSwipe saves the following in the app's private storage on your phone so the app can work and remember you. None of it is sent to us.</p>
+    <ul>
+      <li>Your taste choices, swipes (likes and passes), saved and rated books, shelves and your “Reading DNA”.</li>
+      <li>Reading progress (page numbers), streaks, reading-time logs, bookplates you have earned and your “Year in Books” summary.</li>
+      <li>Highlights, quotes and notes you type in, mood check-ins and the feelings you pick in the Book Pharmacy.</li>
+      <li>Settings such as your reading room, lighting, motion, notification times, the Lock Screen Line and the Quick Settings tile.</li>
+      <li>Cached book lists, book covers and descriptions, so that the app is fast and works partly offline.</li>
+      <li>Public-domain texts downloaded for the Daily Serial, the offline dictionary if you choose to download it, and word meanings you have already looked up.</li>
+    </ul>
+    <p>Android's automatic cloud backup is turned off for PageSwipe, so this data is not copied to your Google account. It is removed when you uninstall the app or clear its storage.</p>
+    <p><strong>Backups you make yourself.</strong> “Save backup” writes your complete reading profile to a file in a place <em>you</em> choose (for example your Downloads folder or a cloud drive you pick). That file contains your whole reading history, so keep it private. “Restore backup” and the library import (for example a Goodreads or Google Play Books export, or a plain list) read a file you pick, on your device only.</p>
+  </section>
+
+  <section id="collect">
+    <h2>3. What the developer collects</h2>
+    <p><strong>Nothing.</strong> We do not run any server for PageSwipe and we receive no data from the app. PageSwipe contains no advertising, no analytics or crash-reporting tools, does not use your advertising ID, and does not access your location, contacts, photos, microphone or files (other than the files you choose to open or save). We do not sell, rent or share personal information, because we never receive any.</p>
+  </section>
+
+  <section id="services">
+    <h2>4. Services the app contacts</h2>
+    <p>To show you books and texts, PageSwipe connects <em>directly</em> from your phone to the public services below. We do not see these requests. Like every website, each service receives your device's IP address and basic technical details (such as the app's name and version in the request header) and handles them under its own privacy policy.</p>
+    <table>
+      <thead>
+        <tr><th scope="col">Service</th><th scope="col">When</th><th scope="col">What it receives</th><th scope="col">Its policy</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td data-label="Service"><strong>Open Library</strong> (Internet Archive)<br><code>openlibrary.org</code>, <code>covers.openlibrary.org</code></td>
+          <td data-label="When">Finding new books, the search box, book details and cover pictures.</td>
+          <td data-label="What it receives">Search words (genres and subjects drawn from your tastes, or the title or author you type), Open Library book identifiers and ISBNs for covers.</td>
+          <td data-label="Its policy"><a href="https://archive.org/about/terms">Internet Archive terms &amp; privacy policy</a></td>
+        </tr>
+        <tr>
+          <td data-label="Service"><strong>Google Books</strong> (Google)<br><code>www.googleapis.com</code>, <code>books.google.com</code></td>
+          <td data-label="When">Finding new books, the search box and cover pictures.</td>
+          <td data-label="What it receives">Search words (as above), page numbers of results and a language filter.</td>
+          <td data-label="Its policy"><a href="https://policies.google.com/privacy">Google Privacy Policy</a></td>
+        </tr>
+        <tr>
+          <td data-label="Service"><strong>Project Gutenberg</strong> and its official mirror sites<br><code>gutenberg.org</code>, <code>gutenberg.pglaf.org</code>, <code>mirror.cs.odu.edu</code> and others</td>
+          <td data-label="When">Downloading the public-domain book for the Daily Serial.</td>
+          <td data-label="What it receives">Only the catalogue number of the public-domain book being downloaded.</td>
+          <td data-label="Its policy"><a href="https://www.gutenberg.org/policy/privacy_policy.html">Project Gutenberg Privacy Policy</a></td>
+        </tr>
+        <tr>
+          <td data-label="Service"><strong>Free Dictionary API</strong><br><code>api.dictionaryapi.dev</code></td>
+          <td data-label="When">When you long-press a word in a story and its meaning is not already saved on your phone.</td>
+          <td data-label="What it receives">That word, and up to a few of its simpler forms (for example “running” and “run”).</td>
+          <td data-label="Its policy"><a href="https://dictionaryapi.dev/">dictionaryapi.dev</a> (a free, community-run service)</td>
+        </tr>
+        <tr>
+          <td data-label="Service"><strong>GitHub</strong><br><code>raw.githubusercontent.com</code></td>
+          <td data-label="When">Only if you accept the offer to download the offline Wordset dictionary (about 8 MB).</td>
+          <td data-label="What it receives">A plain file download. Nothing about you or your reading.</td>
+          <td data-label="Its policy"><a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub General Privacy Statement</a></td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="note">Book information, covers and descriptions shown in PageSwipe come from Open Library and Google Books. Daily Serial texts come from Project Gutenberg. Word meanings come from the Wordset dictionary (licensed CC BY-SA 4.0) and from Wiktionary (CC BY-SA) through the Free Dictionary API.</p>
+  </section>
+
+  <section id="scanner">
+    <h2>5. The QR code scanner</h2>
+    <p>“Taste match with a friend” lets you scan a friend's QR code. Scanning uses Google's code scanner, which runs inside Google Play services: PageSwipe itself never gets camera access and only receives the text of the code you scanned. The scanner only starts when you tap Scan.</p>
+    <p>Google documents that its ML Kit libraries, which include this scanner, may contact Google's servers to receive updates and may send Google technical diagnostics and usage information. That includes device model and Android version, the app's package name and version, performance metrics and identifiers for each installation that are not meant to identify you. Google says this data is encrypted in transit and not shared with third parties. See <a href="https://developers.google.com/ml-kit/android-data-disclosure">Google's ML Kit data disclosure</a>, the <a href="https://developers.google.com/ml-kit/terms">ML Kit terms</a> and the <a href="https://policies.google.com/privacy">Google Privacy Policy</a>. If you'd rather not use the scanner, you can paste a friend's taste code as text instead.</p>
+  </section>
+
+  <section id="links">
+    <h2>6. Links and sharing you start</h2>
+    <ul>
+      <li><strong>Store and preview links.</strong> Buttons such as “Google Play Books”, “Amazon” or a book preview open that service in your browser or its own app, with the book's title and author in the link. They open only when you tap them, and that service's own privacy policy applies from then on.</li>
+      <li><strong>Sharing.</strong> When you share a bookplate, a reading card, your reading sky or a quote, Android's share sheet sends it only to the app or person <em>you</em> choose.</li>
+      <li><strong>Taste codes.</strong> A taste code (and its QR code) holds only a compact summary of your reading taste: genre, pace and mood scores, a few trait numbers and how many of your choices it is based on. It does not include your name or your list of books.</li>
+    </ul>
+  </section>
+
+  <section id="permissions">
+    <h2>7. Permissions</h2>
+    <table>
+      <thead>
+        <tr><th scope="col">Permission</th><th scope="col">Why</th></tr>
+      </thead>
+      <tbody>
+        <tr><td data-label="Permission">Internet</td><td data-label="Why">To find books, covers, serial texts and word meanings from the services listed above.</td></tr>
+        <tr><td data-label="Permission">Notifications <em>(optional)</em></td><td data-label="Why">The Morning Edition and the evening reading nudge, only if you turn them on. They are created on your phone, not sent from a server.</td></tr>
+        <tr><td data-label="Permission">Run at start-up</td><td data-label="Why">To set your reminders again after the phone restarts or the app updates.</td></tr>
+        <tr><td data-label="Permission">Do Not Disturb access <em>(optional)</em></td><td data-label="Why">Focus Session can silence interruptions while you read, only if you grant this in Android's settings. Your previous setting is restored afterwards.</td></tr>
+        <tr><td data-label="Permission">Set wallpaper <em>(optional)</em></td><td data-label="Why">Lock Screen Line places a daily quote on your lock screen only, and only if you turn it on.</td></tr>
+      </tbody>
+    </table>
+    <p>PageSwipe does not request location, contacts, camera, microphone, phone, SMS or storage permissions. The home-screen widget and the Quick Settings tile only show information that is already on your device.</p>
+  </section>
+
+  <section id="security">
+    <h2>8. Security</h2>
+    <p>Your data is kept in the app's private storage, which other apps cannot read. Searches, covers, book details and dictionary lookups travel over encrypted HTTPS connections. If Project Gutenberg's main site can't be reached, the Daily Serial may try a few older Gutenberg mirror sites that only offer unencrypted HTTP. Those requests contain nothing except the catalogue number of a public-domain book.</p>
+  </section>
+
+  <section id="choices">
+    <h2>9. Your choices and deleting data</h2>
+    <ul>
+      <li>Delete everything: uninstall PageSwipe, or go to Android <em>Settings → Apps → PageSwipe → Storage → Clear storage</em>. Delete any backup files you saved yourself.</li>
+      <li>Turn notifications, Focus Session, the Lock Screen Line or festival decorations on or off at any time from the app menu or Android's settings.</li>
+      <li>You don't have to use the search box, the dictionary, the Daily Serial or the scanner. Most of the app keeps working with what's already on your phone.</li>
+    </ul>
+    <p>Because we hold no data about you, there is nothing for us to access, correct or delete on our side, and no account to close. You are still welcome to contact us with any privacy question. For data that a service in section 4 may keep (for example its server logs), please contact that service under its own policy.</p>
+  </section>
+
+  <section id="children">
+    <h2>10. Children</h2>
+    <p>PageSwipe is a general reading app and is not designed for children under 13. It has no accounts, no chat and no advertising, and we do not knowingly collect personal information from anyone, including children. Book covers and descriptions come from public catalogues, and some titles are written for adults. If you believe a child has sent us personal information, contact us and we will delete it.</p>
+  </section>
+
+  <section id="changes">
+    <h2>11. Changes to this policy</h2>
+    <p>If PageSwipe's handling of data changes, we will update this page and its effective date before the new version of the app is released. Important changes will also be noted in the app's release notes on Google Play.</p>
+  </section>
+
+  <section id="contact">
+    <h2>12. Contact</h2>
+    <p>Developer of PageSwipe, India<br>Email: <strong>[Your contact email]</strong></p>
+  </section>
+
+  <footer>
+    <p>PageSwipe is independent and is not affiliated with Google, Amazon, the Internet Archive, Project Gutenberg, GitHub or any other service named on this page. Names are used only to describe where information comes from.</p>
+    <p><a href="index.html">PageSwipe home</a></p>
+  </footer>
+</main>
+</body>
+</html>

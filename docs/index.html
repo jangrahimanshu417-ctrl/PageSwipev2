@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PageSwipe · Find your next book by swiping</title>
+<meta name="description" content="PageSwipe is an Android app for discovering books by swiping, keeping a reading shelf and enjoying short daily reads. No account, no ads, no tracking.">
+<style>
+  :root {
+    --paper: #f5eddb; --paper-deep: #ece0c4; --card: #fbf6ea;
+    --ink: #2a1f17; --ink-soft: #5a4a3b; --gold: #8a6a2c; --rule: rgba(138, 106, 44, 0.35);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #1d1612; --paper-deep: #261d17; --card: #2a2019;
+      --ink: #f1e7d3; --ink-soft: #cdbca0; --gold: #d9b56c; --rule: rgba(217, 181, 108, 0.3);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; min-height: 100vh; color: var(--ink);
+    background: radial-gradient(ellipse at top, var(--card) 0%, var(--paper) 55%, var(--paper-deep) 100%) fixed;
+    font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif;
+    font-size: 1.06rem; line-height: 1.68;
+  }
+  .page { max-width: 680px; margin: 0 auto; padding: 3.2rem 1.25rem 3rem; text-align: center; }
+  .eyebrow { font-variant: small-caps; letter-spacing: 0.2em; color: var(--gold); margin: 0; }
+  h1 { font-size: clamp(2.4rem, 9vw, 3.4rem); font-weight: 600; margin: 0.3rem 0 0.4rem; letter-spacing: 0.01em; }
+  .tagline { font-style: italic; color: var(--ink-soft); margin: 0 0 1.6rem; font-size: 1.15rem; }
+  .ornament { display: block; margin: 0 auto 1.8rem; width: 150px; height: 16px; color: var(--gold); }
+  .card {
+    background: var(--card); border: 1px solid var(--rule); border-radius: 16px;
+    padding: 1.3rem 1.5rem; text-align: left; box-shadow: 0 6px 22px rgba(42, 31, 23, 0.08);
+  }
+  .card ul { margin: 0.3rem 0; padding-left: 1.2rem; }
+  .card li { margin: 0.4rem 0; }
+  .links { margin: 2rem 0 0; display: flex; gap: 0.8rem; justify-content: center; flex-wrap: wrap; }
+  .button {
+    display: inline-block; padding: 0.7rem 1.3rem; border-radius: 999px; text-decoration: none;
+    border: 1px solid var(--gold); color: var(--gold); font-variant: small-caps; letter-spacing: 0.08em;
+  }
+  .button.primary { background: var(--gold); color: var(--card); }
+  .button:hover, .button:focus { filter: brightness(1.08); }
+  footer { margin-top: 2.6rem; color: var(--ink-soft); font-size: 0.92rem; }
+  a { color: var(--gold); }
+</style>
+</head>
+<body>
+<main class="page">
+  <p class="eyebrow">An Android reading companion</p>
+  <h1>PageSwipe</h1>
+  <p class="tagline">Find your next book by swiping, in a reading room of your own.</p>
+  <svg class="ornament" viewBox="0 0 150 16" aria-hidden="true">
+    <path d="M0 8 H58 M92 8 H150" stroke="currentColor" stroke-width="1"/>
+    <path d="M75 2 L81 8 L75 14 L69 8 Z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+    <circle cx="62" cy="8" r="1.6" fill="currentColor"/><circle cx="88" cy="8" r="1.6" fill="currentColor"/>
+  </svg>
+
+  <section class="card" aria-label="About PageSwipe">
+    <ul>
+      <li>Swipe right on books you'd like to read and left on the rest; your suggestions learn from both.</li>
+      <li>Keep a bookshelf, log the page you're on and collect bookplates as you read.</li>
+      <li>A short Morning Edition: a public-domain Daily Serial, a short story and gentle Book Pharmacy stories.</li>
+      <li>No account, no ads, no tracking. Your reading life stays on your phone.</li>
+    </ul>
+  </section>
+
+  <nav class="links" aria-label="Pages">
+    <a class="button primary" href="privacy-policy.html">Privacy policy</a>
+  </nav>
+
+  <footer>
+    <p>Questions: [Your contact email]</p>
+    <p>PageSwipe is independent and not affiliated with Google, Open Library or Project Gutenberg.</p>
+  </footer>
+</main>
+</body>
+</html>
