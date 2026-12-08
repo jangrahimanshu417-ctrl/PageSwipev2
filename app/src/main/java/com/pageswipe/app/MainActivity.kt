@@ -137,14 +137,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -708,6 +705,24 @@ fun PageSwipeV14App(
         }
     }
 
+    // v3.0: Day / Night / Follow time from the Room panel; the light wash plays only when the look changes.
+    fun setRoomLighting(target: RoomLighting) {
+        if (target == roomLighting) return
+        val goingNight = target.isNight(RoomClock.isNightNow())
+        if (goingNight != roomNight) {
+            scope.launch {
+                lightWash.play(lightWash.lampOrigin, goingNight, calmMotion) {
+                    extras = extras.copy(roomLighting = target.name)
+                }
+            }
+        } else {
+            extras = extras.copy(roomLighting = target.name)
+        }
+        if (target == RoomLighting.AUTO) {
+            statusToast = "The room follows the time of day again: lamps on from 7 pm to 6 am."
+        }
+    }
+
     val paletteStep = roomPaletteStep.value
     val palette = remember(visualTheme, paletteStep) { roomPaletteFor(visualTheme, paletteStep / 12f) }
 
@@ -1114,19 +1129,18 @@ fun PageSwipeV14App(
                             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                         }
 
-                        // v2.6: the pull-chain brass lamp hangs by the menu in painted rooms.
-                        // v2.8.2: beside it, the brass desk lamp opens the reading-glass dial.
+                        // v3.0: ONE brass "Room" sconce in the top bar (painted rooms). Its panel holds Light
+                        // (day / night / follow time, with the pull-chain lamp), Glass (the dial) and Room depth.
                         val brassLamp: @Composable () -> Unit = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                PullChainLamp(
-                                    night = roomNight,
-                                    calmMotion = calmMotion,
-                                    onPull = { origin -> pullLampChain(origin) },
-                                    onPositioned = { centre -> lightWash.lampOrigin = centre }
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                GlassLampButton(palette = palette, calmMotion = calmMotion)
-                            }
+                            RoomControlButton(
+                                palette = palette,
+                                calmMotion = calmMotion,
+                                night = roomNight,
+                                lighting = roomLighting,
+                                onSetLighting = { target -> setRoomLighting(target) },
+                                onPullChain = { pullLampChain(lightWash.lampOrigin) },
+                                onPositioned = { centre -> lightWash.lampOrigin = centre }
+                            )
                         }
                         Column(modifier = Modifier.fillMaxSize()) {
                             StudioTopBar(
@@ -1134,6 +1148,7 @@ fun PageSwipeV14App(
                                 isUnfolded = isUnfolded,
                                 visualTheme = visualTheme,
                                 savedCount = wantList.size,
+                                calmMotion = calmMotion,
                                 statusMessage = statusToast,
                                 onClearStatus = { statusToast = "" },
                                 onSelectTheme = { chosen -> visualTheme = chosen },
@@ -1207,6 +1222,7 @@ fun PageSwipeV14App(
                                         }
                                     },
                                     onFocusSession = { focusOpen = true },
+                                    onAddBooks = { activeTab = AppTabs.ADD_BOOKS },
                                     lockLineOn = extras.lockScreenLine,
                                     onToggleLockLine = { toggleLockScreenLine() },
                                     onAddQuickTile = { addQuickReadTile() },
@@ -1307,7 +1323,8 @@ fun PageSwipeV14App(
                                             books = books.map { if (it.isDismissed) it.copy(isDismissed = false) else it }
                                             discoveryCycle += 1
                                         },
-                                        onOpenMorning = { morningOpen = true }
+                                        onOpenMorning = { morningOpen = true },
+                                        onOpenPharmacy = { activeTab = AppTabs.PHARMACY }
                                     )
 
                                     1 -> ReadingDnaAndPersonalityTab(
@@ -1385,53 +1402,68 @@ fun PageSwipeV14App(
                                         }
                                     )
 
-                                    3 -> PostCalibrationSearchAndAddTab(
-                                        palette = palette,
-                                        existingBooks = books,
-                                        defaultStyle = selectedStyles.firstOrNull() ?: BookThemeStyle.FICTION_MAGIC,
-                                        onImportCsvOrList = {
-                                            bulkLibraryImportLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "text/html", "*/*"))
-                                        },
-                                        onAddAndRateBook = { newBook, vibe, dnfPct ->
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            val existingIdx = books.indexOfFirst {
-                                                it.title.equals(newBook.title, ignoreCase = true)
-                                            }
-                                            books = if (existingIdx >= 0) {
-                                                books.mapIndexed { idx, b ->
-                                                    if (idx == existingIdx) {
-                                                        b.copy(
-                                                            vibe = vibe,
-                                                            dnfPercent = dnfPct,
-                                                            isDismissed = false,
-                                                            finishedAt = readDateFor(vibe, b.finishedAt, System.currentTimeMillis())
-                                                        )
-                                                    } else {
-                                                        b
+                                    3 -> Column(modifier = Modifier.fillMaxSize()) {
+                                        // v3.0: Add Books has no tab now; it opens from the Bookshelf "+" and the menu.
+                                        AddBooksTopBar(palette = palette, onDone = { activeTab = AppTabs.BOOKSHELF })
+                                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                            PostCalibrationSearchAndAddTab(
+                                                palette = palette,
+                                                existingBooks = books,
+                                                defaultStyle = selectedStyles.firstOrNull() ?: BookThemeStyle.FICTION_MAGIC,
+                                                onImportCsvOrList = {
+                                                    bulkLibraryImportLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "text/html", "*/*"))
+                                                },
+                                                onAddAndRateBook = { newBook, vibe, dnfPct ->
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    val existingIdx = books.indexOfFirst {
+                                                        it.title.equals(newBook.title, ignoreCase = true)
                                                     }
+                                                    books = if (existingIdx >= 0) {
+                                                        books.mapIndexed { idx, b ->
+                                                            if (idx == existingIdx) {
+                                                                b.copy(
+                                                                    vibe = vibe,
+                                                                    dnfPercent = dnfPct,
+                                                                    isDismissed = false,
+                                                                    finishedAt = readDateFor(vibe, b.finishedAt, System.currentTimeMillis())
+                                                                )
+                                                            } else {
+                                                                b
+                                                            }
+                                                        }
+                                                    } else {
+                                                        listOf(
+                                                            newBook.copy(
+                                                                vibe = vibe,
+                                                                dnfPercent = dnfPct,
+                                                                isUserAdded = true,
+                                                                finishedAt = readDateFor(vibe, newBook.finishedAt, System.currentTimeMillis())
+                                                            )
+                                                        ) + books
+                                                    }
+                                                    statusToast = "Added ${newBook.title} — Reading DNA updated!"
                                                 }
-                                            } else {
-                                                listOf(
-                                                    newBook.copy(
-                                                        vibe = vibe,
-                                                        dnfPercent = dnfPct,
-                                                        isUserAdded = true,
-                                                        finishedAt = readDateFor(vibe, newBook.finishedAt, System.currentTimeMillis())
-                                                    )
-                                                ) + books
-                                            }
-                                            statusToast = "Added ${newBook.title} — Reading DNA updated!"
+                                            )
                                         }
-                                    )
+                                    }
 
                                     4 -> Column(modifier = Modifier.fillMaxSize()) {
-                                        ShelfKeepsakesStrip(
-                                            palette = palette,
-                                            year = yearStats.year,
-                                            platesEarned = extras.bookplates.size,
-                                            onOpenYear = { yearOpen = true },
-                                            onOpenPlates = { platesOpen = true }
-                                        )
+                                        // v3.0: Add Books left the bottom bar; its "+" sits here beside the keepsakes.
+                                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                                            ShelfKeepsakesStrip(
+                                                palette = palette,
+                                                year = yearStats.year,
+                                                platesEarned = extras.bookplates.size,
+                                                onOpenYear = { yearOpen = true },
+                                                onOpenPlates = { platesOpen = true },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            AddBooksChip(
+                                                palette = palette,
+                                                onClick = { activeTab = AppTabs.ADD_BOOKS },
+                                                modifier = Modifier.padding(end = 14.dp)
+                                            )
+                                        }
                                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                             WantToReadShelfTab(
                                                 palette = palette,
@@ -1494,6 +1526,14 @@ fun PageSwipeV14App(
                                             )
                                         }
                                     }
+
+                                    // v3.0: the Book Pharmacy, the hero feature, has its own tab (PharmacyHome.kt).
+                                    AppTabs.PHARMACY -> PharmacyTabScreen(
+                                        palette = palette,
+                                        onReadingLogged = { words, millis -> learnReadingSpeed(words, millis) },
+                                        onSaveForLater = { title, author -> saveForLater(title, author) },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
                                 }
 
                                 // v2.6 one-time hint: the new rooms and where to find them.
@@ -1719,7 +1759,11 @@ fun PageSwipeV14App(
                     focusOpen = true
                 },
                 onSchedule = { scheduleReadingTime() },
-                onDismiss = { morningOpen = false }
+                onDismiss = { morningOpen = false },
+                onOpenPharmacy = {
+                    morningOpen = false
+                    activeTab = AppTabs.PHARMACY
+                }
             )
         }
 
@@ -1762,8 +1806,14 @@ fun StudioTopBar(
     onSaveBackup: () -> Unit,
     onLoadBackup: () -> Unit,
     roomMenu: ReadingRoomMenu? = null,
-    lamp: (@Composable () -> Unit)? = null
+    lamp: (@Composable () -> Unit)? = null,
+    calmMotion: Boolean = false
 ) {
+    // v3.0 Easter egg: five taps (or a long press) on the wordmark, or the menu signature, open the ex-libris.
+    var signatureOpen by remember { mutableStateOf(false) }
+    if (signatureOpen) {
+        DesignerSignatureMoment(palette = palette, calmMotion = calmMotion, onDismiss = { signatureOpen = false })
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -1772,14 +1822,10 @@ fun StudioTopBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    buildAnnotatedString {
-                        withStyle(SpanStyle(color = palette.primaryText)) { append("Page") }
-                        withStyle(SpanStyle(color = palette.accentGold)) { append("Swipe") }
-                    },
-                    fontFamily = FontFamily.Serif,
+                PageSwipeWordmark(
+                    palette = palette,
                     fontSize = if (isUnfolded) 26.sp else 24.sp,
-                    maxLines = 1
+                    onSecret = { signatureOpen = true }
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
@@ -1823,7 +1869,8 @@ fun StudioTopBar(
                         onSaveBackup = onSaveBackup,
                         onLoadBackup = onLoadBackup,
                         roomMenu = roomMenu,
-                        lamp = lamp
+                        lamp = lamp,
+                        onSignature = { signatureOpen = true }
                     )
                 }
             } else {
@@ -1835,7 +1882,8 @@ fun StudioTopBar(
                     onSaveBackup = onSaveBackup,
                     onLoadBackup = onLoadBackup,
                     roomMenu = roomMenu,
-                    lamp = lamp
+                    lamp = lamp,
+                    onSignature = { signatureOpen = true }
                 )
             }
         }
@@ -1910,7 +1958,9 @@ class ReadingRoomMenu(
     val onAddQuickTile: () -> Unit = {},
     // v2.8.2 discovery mix (Comfort ↔ Adventure)
     val discoveryAdventure: Float = 0.3f,
-    val onDiscoveryMix: ((Float) -> Unit)? = null
+    val onDiscoveryMix: ((Float) -> Unit)? = null,
+    // v3.0: Add Books left the bottom bar; it is also here in the menu.
+    val onAddBooks: (() -> Unit)? = null
 )
 
 @Composable
@@ -1922,20 +1972,24 @@ private fun TopBarActions(
     onSaveBackup: () -> Unit,
     onLoadBackup: () -> Unit,
     roomMenu: ReadingRoomMenu? = null,
-    lamp: (@Composable () -> Unit)? = null
+    lamp: (@Composable () -> Unit)? = null,
+    onSignature: () -> Unit = {}
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    // v3.0: every top-bar item shares one height (TopBarButtonSize) and one vertical centre.
+    Row(modifier = Modifier.height(TopBarButtonSize), verticalAlignment = Alignment.CenterVertically) {
         if (lamp != null) {
             lamp()
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
         }
-        Text("Saved $savedCount", fontSize = 12.sp, color = palette.secondaryText, maxLines = 1)
+        Box(modifier = Modifier.height(TopBarButtonSize), contentAlignment = Alignment.Center) {
+            Text("Saved $savedCount", fontSize = 12.sp, color = palette.secondaryText, maxLines = 1)
+        }
         Spacer(Modifier.width(10.dp))
         Box {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(TopBarButtonSize)
                     .clip(CircleShape)
                     .background(palette.cardSurface)
                     .border(1.dp, palette.accentGold.copy(alpha = 0.75f), CircleShape)
@@ -2115,6 +2169,18 @@ private fun TopBarActions(
                         palette,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
                     )
+                    val addBooks = roomMenu.onAddBooks
+                    if (addBooks != null) {
+                        DropdownMenuItem(
+                            text = { Text("Add books", fontSize = 14.sp, color = palette.primaryText, fontWeight = FontWeight.SemiBold) },
+                            onClick = {
+                                menuOpen = false
+                                addBooks()
+                            },
+                            leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.accentGold) },
+                            trailingIcon = { Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.accentGold) }
+                        )
+                    }
                     DropdownMenuItem(
                         text = {
                             Text(
@@ -2247,6 +2313,14 @@ private fun TopBarActions(
                 )
                 // v2.9.0 Play Store: the privacy policy link Google Play requires inside the app (PrivacyLink.kt).
                 PrivacyPolicyMenuItem(palette = palette, onOpened = { menuOpen = false })
+                // v3.0: the designer's foil-stamped signature with the version (tap: the ex-libris moment).
+                DesignerSignatureMenuLine(
+                    palette = palette,
+                    onOpen = {
+                        menuOpen = false
+                        onSignature()
+                    }
+                )
                 Spacer(Modifier.height(12.dp))
             }
         }
@@ -2358,28 +2432,26 @@ private fun FloatingNavPill(
             onClick = { onSelectTab(0) },
             modifier = Modifier.weight(1f)
         )
-        NavPillItem(
+        // v3.0: the Book Pharmacy is the hero, second in the bar. Add Books moved to the Bookshelf "+" and the menu.
+        PharmacyNavItem(
             palette = palette,
-            label = "Reading DNA",
-            icon = Icons.Outlined.Psychology,
-            selected = activeTab == 1,
-            badgeCount = 0,
-            onClick = { onSelectTab(1) },
+            selected = activeTab == AppTabs.PHARMACY,
+            onClick = { onSelectTab(AppTabs.PHARMACY) },
             modifier = Modifier.weight(1f)
         )
         MatchmakerNavItem(
             palette = palette,
-            selected = activeTab == 2,
-            onClick = { onSelectTab(2) },
+            selected = activeTab == AppTabs.MATCHMAKER,
+            onClick = { onSelectTab(AppTabs.MATCHMAKER) },
             modifier = Modifier.weight(1f)
         )
         NavPillItem(
             palette = palette,
-            label = "Add Books",
-            icon = Icons.Rounded.Add,
-            selected = activeTab == 3,
+            label = "Reading DNA",
+            icon = Icons.Outlined.Psychology,
+            selected = activeTab == AppTabs.READING_DNA,
             badgeCount = 0,
-            onClick = { onSelectTab(3) },
+            onClick = { onSelectTab(AppTabs.READING_DNA) },
             modifier = Modifier.weight(1f)
         )
         // Right swipes land here: the tab reports its centre, then bounces and fills a gold slot on arrival.
@@ -2394,7 +2466,7 @@ private fun FloatingNavPill(
                 palette = palette,
                 label = "Bookshelf",
                 icon = Icons.Outlined.FavoriteBorder,
-                selected = activeTab == 4,
+                selected = activeTab == AppTabs.BOOKSHELF || activeTab == AppTabs.ADD_BOOKS,
                 badgeCount = shelfCount,
                 onClick = { onSelectTab(4) },
                 modifier = Modifier.fillMaxSize()
@@ -2657,7 +2729,7 @@ fun MatchmakerTab(
                         if (onFindMore != null) {
                             "PageSwipe can fetch new books that fit, picked by your Reading DNA. Or try another combination."
                         } else {
-                            "Try another combination, or load more books from Add Books."
+                            "Try another combination, or add more books with the + on your Bookshelf."
                         },
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
@@ -2806,7 +2878,9 @@ fun ForYouRecommendationsTab(
     onOpenMorning: (() -> Unit)? = null,
     // v2.8.2: books dealt to the rows by the latest refresh, and the Comfort ↔ Adventure pill.
     freshRows: List<FreshCard> = emptyList(),
-    mixControl: (@Composable () -> Unit)? = null
+    mixControl: (@Composable () -> Unit)? = null,
+    // v3.0: the Book Pharmacy card of the Today strip.
+    onOpenPharmacy: (() -> Unit)? = null
 ) {
     val top = recommendations.firstOrNull()
     val next = recommendations.getOrNull(1)
@@ -2849,23 +2923,26 @@ fun ForYouRecommendationsTab(
         }
     }
 
+    // v3.0: ONE calm "Today" strip (Continue reading · Morning Edition with the day's quote · Book Pharmacy)
+    // replaces the separate Morning Edition banner, quote line and Continue reading card. On wide screens it
+    // spans the full width above the two columns; on phones it heads the page. (onHideQuote is kept for callers.)
+    val today: @Composable (Modifier) -> Unit = { m ->
+        TodayStrip(
+            palette = palette,
+            continueBook = continueBook,
+            readingPace = readingPace,
+            onContinueReading = onContinueReading,
+            quote = quote,
+            onOpenMorning = onOpenMorning,
+            onOpenQuote = onOpenQuote,
+            onOpenPharmacy = onOpenPharmacy,
+            modifier = m
+        )
+    }
     val header: @Composable ColumnScope.() -> Unit = {
-        // v2.7: a slim way back into today's Morning Edition.
-        if (onOpenMorning != null) {
-            MorningEditionEntryCard(palette = palette, onOpen = onOpenMorning)
-        }
-        if (quote != null || continueBook != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (quote != null) {
-                    QuoteOfTheOpenLine(quote = quote, palette = palette, onExpand = onOpenQuote, onHide = onHideQuote)
-                }
-                if (continueBook != null) {
-                    ContinueReadingCard(book = continueBook, palette = palette, pace = readingPace, onOpen = onContinueReading)
-                }
-            }
-        }
-        if (mixControl != null) mixControl()
+        if (!isUnfolded) today(Modifier)
         // v2.6.1: Blind Date is a masquerade-mask toggle in the Filters row (the big card took too much room).
+        // v3.0: Comfort ↔ Adventure leads that same tidy row.
         DiscoveryFilterPanel(
             palette = palette,
             selectedStyles = selectedStyles,
@@ -2880,7 +2957,8 @@ fun ForYouRecommendationsTab(
             blindDateAll = blindDateAll,
             onToggleBlindDate = onToggleBlindDate,
             heartfeltBoost = heartfeltBoost,
-            onClearHeartfeltBoost = onClearHeartfeltBoost
+            onClearHeartfeltBoost = onClearHeartfeltBoost,
+            leading = mixControl
         )
     }
 
@@ -2912,78 +2990,83 @@ fun ForYouRecommendationsTab(
             }
         }
     ) {
-        if (top == null) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                Column(
-                    modifier = Modifier
-                        .widthIn(max = 760.dp)
-                        .fillMaxWidth()
-                        .fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 18.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    header()
-                    DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
-                        EmptyShelfIllustration(palette = palette, height = 104.dp)
-                        SectionLabel("01 / The deck", palette)
-                        SerifHeading("Swipe down or load new books!", palette, fontSize = 22)
-                        Text(
-                            "No remaining books match this exact style + pacing + mood filter right now.",
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            color = palette.secondaryText
-                        )
-                        GoldButton(
-                            text = "Load New Books Online",
-                            onClick = onPullRefresh,
-                            palette = palette,
-                            icon = Icons.Rounded.Refresh,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlineButton(
-                            text = "Reset Filters & Bring Back Skipped",
-                            onClick = {
-                                onSelectPacing(PacingFilter.ALL)
-                                onSelectMood(MoodContextFilter.ALL)
-                                onClearHeartfeltBoost()
-                                onResetDismissed()
-                            },
-                            palette = palette,
-                            modifier = Modifier.fillMaxWidth(),
-                            fontSize = 12
-                        )
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (isUnfolded) today(Modifier.padding(start = 22.dp, end = 22.dp, top = 12.dp, bottom = 2.dp))
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (top == null) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 760.dp)
+                                .fillMaxWidth()
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            header()
+                            DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
+                                EmptyShelfIllustration(palette = palette, height = 104.dp)
+                                SectionLabel("01 / The deck", palette)
+                                SerifHeading("Swipe down or load new books!", palette, fontSize = 22)
+                                Text(
+                                    "No remaining books match this exact style + pacing + mood filter right now.",
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
+                                    color = palette.secondaryText
+                                )
+                                GoldButton(
+                                    text = "Load New Books Online",
+                                    onClick = onPullRefresh,
+                                    palette = palette,
+                                    icon = Icons.Rounded.Refresh,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlineButton(
+                                    text = "Reset Filters & Bring Back Skipped",
+                                    onClick = {
+                                        onSelectPacing(PacingFilter.ALL)
+                                        onSelectMood(MoodContextFilter.ALL)
+                                        onClearHeartfeltBoost()
+                                        onResetDismissed()
+                                    },
+                                    palette = palette,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    fontSize = 12
+                                )
+                            }
+                        }
                     }
-                }
-            }
-        } else {
-            BookDiscoveryLayout(
-                palette = palette,
-                isUnfolded = isUnfolded,
-                book = top.book,
-                nextBook = next?.book,
-                matchLabel = "${top.matchPercent}% match",
-                reason = top.reason,
-                isNextInSeries = top.isNextInSeries,
-                onWantToRead = { wantTop(top.book) },
-                onNotInterested = { onNotInterested(top.book) },
-                onAlreadyRead = { onAlreadyRead(top.book) },
-                topContent = header,
-                blind = blindState,
-                onUnwrapped = { onUnwrapped(top.book.id) },
-                hideNextTitle = hideNextTitle,
-                pageCurl = pageCurl,
-                calmMotion = calmMotion,
-                extraContent = {
-                    ForYouRowsSection(
-                        rows = rows,
-                        hiddenIds = setOfNotNull(topId, next?.book?.id),
+                } else {
+                    BookDiscoveryLayout(
                         palette = palette,
-                        onOpen = { item -> rowDetail = item },
-                        modifier = Modifier.padding(top = 10.dp)
+                        isUnfolded = isUnfolded,
+                        book = top.book,
+                        nextBook = next?.book,
+                        matchLabel = "${top.matchPercent}% match",
+                        reason = top.reason,
+                        isNextInSeries = top.isNextInSeries,
+                        onWantToRead = { wantTop(top.book) },
+                        onNotInterested = { onNotInterested(top.book) },
+                        onAlreadyRead = { onAlreadyRead(top.book) },
+                        topContent = header,
+                        blind = blindState,
+                        onUnwrapped = { onUnwrapped(top.book.id) },
+                        hideNextTitle = hideNextTitle,
+                        pageCurl = pageCurl,
+                        calmMotion = calmMotion,
+                        extraContent = {
+                            ForYouRowsSection(
+                                rows = rows,
+                                hiddenIds = setOfNotNull(topId, next?.book?.id),
+                                palette = palette,
+                                onOpen = { item -> rowDetail = item },
+                                modifier = Modifier.padding(top = 10.dp)
+                            )
+                        }
                     )
                 }
-            )
+            }
         }
     }
 
@@ -3014,7 +3097,8 @@ private fun DiscoveryFilterPanel(
     blindDateAll: Boolean = false,
     onToggleBlindDate: (() -> Unit)? = null,
     heartfeltBoost: Boolean = false,
-    onClearHeartfeltBoost: () -> Unit = {}
+    onClearHeartfeltBoost: () -> Unit = {},
+    leading: (@Composable () -> Unit)? = null
 ) {
     val activeExtra = (if (pacingFilter != PacingFilter.ALL) 1 else 0) + (if (moodFilter != MoodContextFilter.ALL) 1 else 0)
     val summary = buildString {
@@ -3025,7 +3109,8 @@ private fun DiscoveryFilterPanel(
         if (activeExtra > 0) append(" +$activeExtra")
     }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        WrapRow(modifier = Modifier.fillMaxWidth(), horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
+        TidyControlsRow(modifier = Modifier.fillMaxWidth(), horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
+            if (leading != null) leading()
             PillChip(
                 label = summary,
                 palette = palette,

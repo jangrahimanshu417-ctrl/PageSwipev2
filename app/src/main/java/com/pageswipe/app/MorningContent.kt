@@ -102,6 +102,8 @@ object MorningContent {
                 values.put(key, entry)
             }
             out.put("prefs", values)
+            // v3.0.0: Book Pharmacy stories written on the phone (filesDir/pharmacy_fresh.json).
+            PharmacyEngine.exportFreshInto(context, out)
         } catch (_: Exception) {
         }
         return out
@@ -131,6 +133,7 @@ object MorningContent {
                 }
             }
             editor.apply()
+            PharmacyEngine.importFreshFrom(context, json)
         } catch (_: Exception) {
         }
     }

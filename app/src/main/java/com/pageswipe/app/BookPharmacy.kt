@@ -27,12 +27,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +49,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -77,6 +83,10 @@ internal class PharmacyStory(
     val paragraphs: List<String>,
     val takeaway: String,
     val tryThis: String,
+    /** v3.0.0: a "pocket dose" (asset "kind":"dose"), 70–160 words. */
+    val isDose: Boolean = false,
+    /** v3.0.0: written on the phone by FreshStories (id "fresh-<feeling>-<timestamp>"). */
+    val isFresh: Boolean = false,
 ) {
     val words: Int = paragraphs.sumOf { morningWordCount(it) } + morningWordCount(takeaway) + morningWordCount(tryThis)
 }
@@ -91,17 +101,12 @@ internal class PharmacyFeeling(
 )
 
 /**
- * Book Pharmacy (v2.8.1): short stories for how you feel right now (assets/pharmacy/pharmacy.json).
- * Each feeling cycles through all of its stories before any repeats, and never shows the same one twice in a row.
- * History lives in the Morning prefs, so the profile backup (MorningContent.exportJson) carries it.
+ * Book Pharmacy: short stories for how you feel right now (assets/pharmacy/pharmacy.json), feelings in file order.
+ * v3.0.0: the rotation (never a repeat until every item of a feeling was read, stories / pocket doses / fresh
+ * stories, the Read list) lives in PharmacyEngine; history stays in the Morning prefs, so the profile backup
+ * (MorningContent.exportJson) carries it.
  */
 internal object PharmacyLibrary {
-    private val ORDER = listOf(
-        "woke",
-        "anxious", "overwhelmed", "sleepless", "lonely", "heartbroken",
-        "grieving", "angry", "unmotivated", "stuck", "restless",
-        "uncertain", "doubting", "burnout", "bigday", "homesick",
-    )
     private const val ASSET = "pharmacy/pharmacy.json"
     private const val KEY_RECENT = "pharm_recent"
     private const val RECENT_LIMIT = 16
@@ -109,15 +114,20 @@ internal object PharmacyLibrary {
     @Volatile
     private var cached: List<PharmacyFeeling>? = null
 
-    /** Reads the bundled JSON; call off the main thread. */
+    private val loadLock = Any()
+
+    /** Reads the bundled JSON once per process (callers racing on first use wait for the one parse); call off the main thread. */
     fun load(context: Context): List<PharmacyFeeling> {
         cached?.let { return it }
+        return synchronized(loadLock) { cached ?: loadUncached(context) }
+    }
+
+    private fun loadUncached(context: Context): List<PharmacyFeeling> {
         val raw = morningReadAsset(context, ASSET) ?: return emptyList()
         val result = ArrayList<PharmacyFeeling>()
         try {
             val root = JSONObject(raw)
             val keys = ArrayList<String>()
-            for (k in ORDER) if (root.has(k)) keys.add(k)
             val iter = root.keys()
             while (iter.hasNext()) {
                 val k = iter.next()
@@ -130,24 +140,8 @@ internal object PharmacyLibrary {
                 if (sArr != null) {
                     for (i in 0 until sArr.length()) {
                         val s = sArr.optJSONObject(i) ?: continue
-                        val pArr = s.optJSONArray("paragraphs") ?: continue
-                        val paragraphs = ArrayList<String>()
-                        for (j in 0 until pArr.length()) {
-                            val p = pArr.optString(j).trim()
-                            if (p.isNotEmpty()) paragraphs.add(p)
-                        }
-                        if (paragraphs.isEmpty()) continue
-                        val id = s.optString("id").ifBlank { k + "-" + i }
-                        stories.add(
-                            PharmacyStory(
-                                id = id,
-                                title = s.optString("title"),
-                                source = s.optString("source"),
-                                paragraphs = paragraphs,
-                                takeaway = s.optString("take"),
-                                tryThis = s.optString("try"),
-                            )
-                        )
+                        val story = parseStory(s, k, i) ?: continue
+                        stories.add(story)
                     }
                 }
                 val later = ArrayList<PharmacyBook>()
@@ -169,49 +163,38 @@ internal object PharmacyLibrary {
         return result
     }
 
-    private fun seenKey(feeling: PharmacyFeeling) = "pharm_story_seen_" + feeling.key
-    private fun lastKey(feeling: PharmacyFeeling) = "pharm_story_last_" + feeling.key
+    /** One story object {id,title,source,paragraphs[],take,try, optional kind}; null without any paragraph. */
+    fun parseStory(s: JSONObject, feelingKey: String, index: Int): PharmacyStory? {
+        val pArr = s.optJSONArray("paragraphs") ?: return null
+        val paragraphs = ArrayList<String>()
+        for (j in 0 until pArr.length()) {
+            val p = pArr.optString(j).trim()
+            if (p.isNotEmpty()) paragraphs.add(p)
+        }
+        if (paragraphs.isEmpty()) return null
+        val id = s.optString("id").ifBlank { feelingKey + "-" + index }
+        return PharmacyStory(
+            id = id,
+            title = s.optString("title"),
+            source = s.optString("source"),
+            paragraphs = paragraphs,
+            takeaway = s.optString("take"),
+            tryThis = s.optString("try"),
+            isDose = s.optString("kind") == "dose",
+        )
+    }
+
     private fun laterKey(feeling: PharmacyFeeling) = "pharm_later_" + feeling.key
 
     /**
-     * The next story for a feeling: one not shown in the current cycle, never the last one shown and never [avoidId]
-     * (the story on screen). Records it as shown.
+     * The next library story for a feeling (Morning Edition card): unread first, never [avoidId] (the story on
+     * screen), then the least recently read. Records it in the Read list.
      */
     fun nextStory(context: Context, feeling: PharmacyFeeling, avoidId: String? = null): PharmacyStory {
-        val stories = feeling.stories
-        val prefs = morningPrefs(context)
-        val last = prefs.getString(lastKey(feeling), null)
-        val seen = HashSet<String>(prefs.getStringSet(seenKey(feeling), null) ?: emptySet())
-        var pool = stories.filter { it.id !in seen && it.id != last && it.id != avoidId }
-        if (pool.isEmpty()) {
-            seen.clear()
-            pool = stories.filter { it.id != last && it.id != avoidId }
-        }
-        if (pool.isEmpty()) pool = stories
-        val choice = pool[kotlin.random.Random.nextInt(pool.size)]
-        markShown(context, feeling, choice, seen)
+        val plan = PharmacyEngine.plan(context, feeling, freshAvailable = false, doseOnly = false, avoidId = avoidId)
+        val choice = plan.story ?: feeling.stories[kotlin.random.Random.nextInt(feeling.stories.size)]
+        PharmacyEngine.record(context, feeling.key, choice, countTap = true)
         return choice
-    }
-
-    private fun markShown(context: Context, feeling: PharmacyFeeling, story: PharmacyStory, seenSoFar: HashSet<String>?) {
-        val prefs = morningPrefs(context)
-        val seen = seenSoFar ?: HashSet<String>(prefs.getStringSet(seenKey(feeling), null) ?: emptySet())
-        val valid = HashSet<String>()
-        for (s in feeling.stories) valid.add(s.id)
-        seen.retainAll(valid)
-        seen.add(story.id)
-        if (seen.size >= feeling.stories.size) {
-            seen.clear()
-            seen.add(story.id)
-        }
-        prefs.edit()
-            .putStringSet(seenKey(feeling), seen)
-            .putString(lastKey(feeling), story.id)
-            // Pre-2.8.1 passage history (indices into the old passages); no longer meaningful.
-            .remove("pharm_seen_" + feeling.key)
-            .remove("pharm_last_" + feeling.key)
-            .apply()
-        noteRecent(context, story.id)
     }
 
     /** The book-for-later suggestion alternates each time the feeling is opened. */
@@ -226,7 +209,7 @@ internal object PharmacyLibrary {
     private fun recentIds(context: Context): Set<String> =
         (morningPrefs(context).getString(KEY_RECENT, "") ?: "").split(",").filter { it.isNotBlank() }.toSet()
 
-    private fun noteRecent(context: Context, id: String) {
+    fun noteRecent(context: Context, id: String) {
         val prefs = morningPrefs(context)
         val recent = (prefs.getString(KEY_RECENT, "") ?: "").split(",").filter { it.isNotBlank() && it != id }
         val updated = (recent + id).takeLast(RECENT_LIMIT)
@@ -245,7 +228,7 @@ internal object PharmacyLibrary {
         }
         if (pool.isEmpty()) return null
         val pick = pool[kotlin.random.Random.nextInt(pool.size)]
-        markShown(context, pick.first, pick.second, null)
+        PharmacyEngine.record(context, pick.first.key, pick.second, countTap = false)
         return pick
     }
 }
@@ -486,9 +469,11 @@ private const val PHARMACY_MIN_LOGGED_MS = 20_000L
  * Full-screen story reader: serif body at 1.6 line height in a 640dp column, A−/A+, a progress hairline,
  * a "Take this with you / Try this now" card and the closing check-in. "Another story" swaps the text in place
  * (soft fade unless [calmMotion]). Active reading time is logged per story once it reaches 20 seconds.
+ * v3.0.0 (Pharmacy tab): optional painted header ([artKey]), heart ([onToggleFavourite]), "Just a pocket dose"
+ * ([onDose]) and "Share as prescription" ([shareFeelingLabel]).
  */
 @Composable
-private fun PharmacyStoryReader(
+internal fun PharmacyStoryReader(
     palette: ThemePalette,
     calmMotion: Boolean,
     kicker: String,
@@ -501,6 +486,12 @@ private fun PharmacyStoryReader(
     book: PharmacyBook? = null,
     bookSaved: Boolean = false,
     onSaveBook: () -> Unit = {},
+    artKey: String? = null,
+    anotherLabel: String = "Another story",
+    onDose: (() -> Unit)? = null,
+    isFavourite: Boolean = false,
+    onToggleFavourite: (() -> Unit)? = null,
+    shareFeelingLabel: String? = null,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -520,6 +511,9 @@ private fun PharmacyStoryReader(
     val switching = remember { booleanArrayOf(false) }
     var celebrating by remember { mutableStateOf(false) }
     var readerHidden by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
+    // v3.0.0: the painted StoryOpening plays once per story (only when the reader has art, i.e. the Pharmacy tab).
+    var openedId by remember { mutableStateOf<String?>(null) }
     val contentAlpha = remember { Animatable(if (calmMotion) 1f else 0f) }
     val rise = with(LocalDensity.current) { 12.dp.toPx() }
     val latestLogged by rememberUpdatedState(onReadingLogged)
@@ -598,13 +592,13 @@ private fun PharmacyStoryReader(
         celebrating = true
     }
 
-    fun another() {
+    fun another(action: () -> Unit = onAnother) {
         if (switching[0] || closed[0] || celebrating) return
         switching[0] = true
         scope.launch {
             if (!calmMotion) contentAlpha.animateTo(0f, tween(durationMillis = 220))
             logTimed()
-            onAnother()
+            action()
             switching[0] = false
             // Safety net: if no new story arrived, bring the text back.
             delay(900L)
@@ -663,6 +657,25 @@ private fun PharmacyStoryReader(
                                 maxLines = 1,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (onToggleFavourite != null) {
+                                Box(
+                                    Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            onToggleFavourite()
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Favorite,
+                                        contentDescription = if (isFavourite) "Remove from favourites" else "Add to favourites",
+                                        tint = if (isFavourite) palette.accentGold else palette.secondaryText.copy(alpha = 0.38f)
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                            }
                             PharmacySizeButton(palette, "A−", 13) { setSize(textSize - 1.5f) }
                             Spacer(Modifier.width(6.dp))
                             PharmacySizeButton(palette, "A+", 17) { setSize(textSize + 1.5f) }
@@ -701,7 +714,24 @@ private fun PharmacyStoryReader(
                                         }
                                         .padding(horizontal = 26.dp, vertical = 28.dp)
                                 ) {
-                                    PharmacyStoryBody(palette, story, textSize)
+                                    if (artKey != null) {
+                                        // v3.0.0: pharmart's painted header (PharmacyArt.kt), fading into the page.
+                                        PharmacyArtHeader(
+                                            key = artKey,
+                                            modifier = Modifier.clip(RoundedCornerShape(22.dp)),
+                                            height = 230.dp,
+                                            calmMotion = calmMotion,
+                                            fadeTo = palette.pageSurface
+                                        )
+                                        Spacer(Modifier.height(18.dp))
+                                    }
+                                    PharmacyStoryBody(
+                                        palette,
+                                        story,
+                                        textSize,
+                                        calmMotion = calmMotion,
+                                        onShare = if (shareFeelingLabel != null) ({ sharing = true }) else null
+                                    )
                                     Spacer(Modifier.height(30.dp))
                                     Text(
                                         text = "Feeling a little lighter?",
@@ -720,8 +750,27 @@ private fun PharmacyStoryReader(
                                     ) {
                                         MorningButton(palette, "Yes, thanks", filled = true) { celebrate() }
                                         if (canAnother) {
-                                            MorningButton(palette, "Another story", filled = false) { another() }
+                                            MorningButton(palette, anotherLabel, filled = false) { another() }
                                         }
+                                    }
+                                    if (onDose != null) {
+                                        Spacer(Modifier.height(12.dp))
+                                        Text(
+                                            text = "Just a pocket dose  ·  1 min",
+                                            color = palette.accentGold,
+                                            fontFamily = FontFamily.Serif,
+                                            fontStyle = FontStyle.Italic,
+                                            fontSize = 14.sp,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable(role = Role.Button) {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                                    another(onDose)
+                                                }
+                                                .padding(vertical = 10.dp)
+                                        )
                                     }
                                     if (book != null) {
                                         Spacer(Modifier.height(34.dp))
@@ -746,6 +795,28 @@ private fun PharmacyStoryReader(
                     }
                 }
             }
+            val openingKey = artKey
+            if (openingKey != null && openedId != story.id && !readerHidden && !celebrating) {
+                val openingFor = story.id
+                key(openingFor) {
+                    StoryOpening(
+                        key = openingKey,
+                        title = story.title,
+                        onFinished = { openedId = openingFor },
+                        calmMotion = calmMotion,
+                        subtitle = story.source.ifBlank { null }
+                    )
+                }
+            }
+            if (sharing && shareFeelingLabel != null) {
+                PrescriptionShareDialog(
+                    palette = palette,
+                    feelingKey = moodKey,
+                    feelingLabel = shareFeelingLabel,
+                    story = story,
+                    onDismiss = { sharing = false }
+                )
+            }
             if (celebrating) {
                 PharmacyCelebration(
                     moodKey = moodKey,
@@ -760,7 +831,13 @@ private fun PharmacyStoryReader(
 
 /** Title, source, the story itself and the "Take this with you / Try this now" card. */
 @Composable
-private fun PharmacyStoryBody(palette: ThemePalette, story: PharmacyStory, textSize: Float) {
+private fun PharmacyStoryBody(
+    palette: ThemePalette,
+    story: PharmacyStory,
+    textSize: Float,
+    calmMotion: Boolean = LocalRoomEffects.current.calmMotion,
+    onShare: (() -> Unit)? = null,
+) {
     Text(
         text = story.title,
         color = palette.primaryText,
@@ -771,9 +848,11 @@ private fun PharmacyStoryBody(palette: ThemePalette, story: PharmacyStory, textS
     )
     Spacer(Modifier.height(8.dp))
     val minutes = morningMinutes(story.words)
+    val sourceLine = (if (story.isDose) "Pocket dose  ·  " else "") +
+        (if (story.source.isNotBlank()) story.source + "  ·  " + minutes + " min" else "$minutes min")
     Text(
-        text = if (story.source.isNotBlank()) story.source + "  ·  " + minutes + " min" else "$minutes min",
-        color = palette.secondaryText,
+        text = sourceLine,
+        color = if (story.isFresh) palette.accentGold else palette.secondaryText,
         fontFamily = FontFamily.Serif,
         fontStyle = FontStyle.Italic,
         fontSize = (textSize - 3f).coerceAtLeast(13f).sp
@@ -792,9 +871,55 @@ private fun PharmacyStoryBody(palette: ThemePalette, story: PharmacyStory, textS
             )
         }
     }
-    if (story.takeaway.isNotBlank() || story.tryThis.isNotBlank()) {
+    if (story.takeaway.isNotBlank()) {
+        // v3.0.0: pharmart's prescription slip (PharmacyArt.kt); it starts once it scrolls into view.
+        var revealPlay by remember(story.id) { mutableStateOf(false) }
+        Spacer(Modifier.height(10.dp))
+        TakeawayReveal(
+            take = story.takeaway,
+            tryThis = story.tryThis,
+            modifier = Modifier.onGloballyPositioned { coords ->
+                if (!revealPlay) {
+                    val rootHeight = coords.findRootCoordinates().size.height
+                    if (rootHeight > 0 && coords.positionInRoot().y < rootHeight * 0.86f) revealPlay = true
+                }
+            },
+            play = revealPlay,
+            calmMotion = calmMotion,
+            textSize = textSize.sp
+        )
+        if (onShare != null) {
+            Spacer(Modifier.height(16.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                PharmacyRxButton(palette, onShare)
+            }
+        }
+    } else if (story.tryThis.isNotBlank()) {
         Spacer(Modifier.height(10.dp))
         PharmacyKeepCard(palette, story, textSize)
+    }
+}
+
+/** "Share as prescription" (PrescriptionCard.kt). */
+@Composable
+private fun PharmacyRxButton(palette: ThemePalette, onShare: () -> Unit) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .border(1.dp, palette.accentGold.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+            .clickable(role = Role.Button, onClick = onShare)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Rounded.Share, contentDescription = null, tint = palette.accentGold, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "Share as prescription",
+            color = palette.accentGold,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp
+        )
     }
 }
 

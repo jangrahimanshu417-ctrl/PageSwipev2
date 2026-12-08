@@ -262,7 +262,7 @@ fun GlassLampButton(palette: ThemePalette, calmMotion: Boolean, modifier: Modifi
 }
 
 /** Below the lamp, centred on it and kept inside the window (above it if there is no room below). */
-private class LampPopoverPosition(private val gapPx: Int, private val marginPx: Int) : PopupPositionProvider {
+internal class LampPopoverPosition(private val gapPx: Int, private val marginPx: Int) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
         windowSize: IntSize,
@@ -382,7 +382,7 @@ private fun LampPopover(palette: ThemePalette, calmMotion: Boolean) {
 }
 
 @Composable
-private fun GlassStop(label: String, selected: Boolean, palette: ThemePalette, onPick: () -> Unit) {
+internal fun GlassStop(label: String, selected: Boolean, palette: ThemePalette, onPick: () -> Unit) {
     Text(
         label,
         fontSize = 11.sp,
@@ -408,7 +408,7 @@ private class DialGeo(w: Float, h: Float, dp: Float) {
  * frosts over exactly as the room does. Drag or tap anywhere on it; TalkBack can set it directly.
  */
 @Composable
-private fun GlassDial(palette: ThemePalette, modifier: Modifier = Modifier) {
+internal fun GlassDial(palette: ThemePalette, modifier: Modifier = Modifier) {
     val view = LocalRoomView.current
     val androidView = LocalView.current
     val g = view.glass
@@ -621,7 +621,7 @@ private fun DrawScope.drawDeskLamp(p: ThemePalette, g: Float, lit: Boolean) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun RoomFeelSlider(
+internal fun RoomFeelSlider(
     label: String,
     valueName: String,
     value: Float,

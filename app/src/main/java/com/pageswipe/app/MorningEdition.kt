@@ -174,7 +174,9 @@ fun MorningEditionDialog(
     onSaveForLater: (String, String) -> Unit,
     onStartFocus: () -> Unit,
     onSchedule: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    // v3.0: the Book Pharmacy has its own tab; when given, the Edition shows a compact entry that goes there.
+    onOpenPharmacy: (() -> Unit)? = null
 ) {
     val dateLabel = remember { MorningEditionDay.dateLabel() }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -229,12 +231,16 @@ fun MorningEditionDialog(
                         )
                     }
                     MorningSection("Book pharmacy", palette) {
-                        BookPharmacyCard(
-                            palette = palette,
-                            onReadingLogged = onReadingLogged,
-                            onSaveForLater = onSaveForLater,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (onOpenPharmacy != null) {
+                            PharmacyMorningEntry(palette = palette, onOpen = onOpenPharmacy, modifier = Modifier.fillMaxWidth())
+                        } else {
+                            BookPharmacyCard(
+                                palette = palette,
+                                onReadingLogged = onReadingLogged,
+                                onSaveForLater = onSaveForLater,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
 
                     MorningSection("Make time", palette) {
@@ -419,6 +425,92 @@ private fun MorningSection(title: String, palette: ThemePalette, content: @Compo
             )
         }
         content()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v3.0: the compact Book Pharmacy entry (the Pharmacy is its own tab now)
+// ---------------------------------------------------------------------------
+
+/** Three feelings that often fit the time of day, shown as small pills (labels from the Pharmacy's 24 feelings). */
+internal class PharmacyMoment(val title: String, val feelings: List<String>)
+
+internal object PharmacyMoments {
+    fun at(hour: Int): PharmacyMoment = when (hour) {
+        in 5..10 -> PharmacyMoment("this morning", listOf("Just woke up", "Before a big day", "Grateful"))
+        in 11..16 -> PharmacyMoment("this afternoon", listOf("Overwhelmed", "Stuck at work", "Unmotivated"))
+        in 17..21 -> PharmacyMoment("this evening", listOf("Burnt out", "Lonely", "Hopeful"))
+        else -> PharmacyMoment("tonight", listOf("Can't sleep", "Anxious", "Restless"))
+    }
+
+    fun now(): PharmacyMoment = at(LocalDateTime.now().hour)
+}
+
+@Composable
+fun PharmacyMorningEntry(palette: ThemePalette, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    val moment = remember { PharmacyMoments.now() }
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(lerp(palette.cardSurface, palette.accentGold, if (palette.isDarkTheme) 0.07f else 0.04f))
+            .border(1.dp, palette.hairline(0.4f), shape)
+            .clickable(role = Role.Button, onClickLabel = "Open the Book Pharmacy", onClick = onOpen)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.2f else 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.foundation.Canvas(modifier = Modifier.size(24.dp)) {
+                    drawApothecaryBottle(palette.accentGold, palette.negativeCrimson.copy(alpha = 0.85f), false)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Book Pharmacy — how are you feeling?",
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 16.sp,
+                    lineHeight = 20.sp,
+                    color = palette.primaryText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "A new story every time. Often helpful ${moment.title}:",
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    color = palette.secondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.accentGold, modifier = Modifier.size(20.dp))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            moment.feelings.forEach { label ->
+                val pill = RoundedCornerShape(50)
+                Text(
+                    label,
+                    fontSize = 11.sp,
+                    color = palette.primaryText.copy(alpha = 0.9f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(pill)
+                        .border(1.dp, palette.accentGold.copy(alpha = 0.45f), pill)
+                        .clickable(role = Role.Button, onClickLabel = "Open the Book Pharmacy for $label", onClick = onOpen)
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                )
+            }
+        }
     }
 }
 
