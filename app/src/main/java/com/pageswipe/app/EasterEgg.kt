@@ -117,7 +117,7 @@ internal fun appVersionName(context: Context): String = runCatching {
 // The wordmark (the secret door)
 // ---------------------------------------------------------------------------
 
-/** "PageSwipe" in the top bar. Five quick taps, or a long press, call [onSecret]. */
+/** "Leafwhirl" in the top bar. Five quick taps, or a long press, call [onSecret]. */
 @Composable
 fun PageSwipeWordmark(
     palette: ThemePalette,
@@ -131,8 +131,8 @@ fun PageSwipeWordmark(
     val lastTap = remember { mutableLongStateOf(0L) }
     Text(
         buildAnnotatedString {
-            withStyle(SpanStyle(color = palette.primaryText)) { append("Page") }
-            withStyle(SpanStyle(color = palette.accentGold)) { append("Swipe") }
+            withStyle(SpanStyle(color = palette.primaryText)) { append("Leaf") }
+            withStyle(SpanStyle(color = palette.accentGold)) { append("whirl") }
         },
         fontFamily = FontFamily.Serif,
         fontSize = fontSize,
@@ -174,14 +174,14 @@ fun DesignerSignatureMenuLine(palette: ThemePalette, onOpen: () -> Unit, modifie
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClickLabel = "About PageSwipe", onClick = onOpen)
+            .clickable(role = Role.Button, onClickLabel = "About Leafwhirl", onClick = onOpen)
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         FoilFleuron(color = palette.accentGold, width = 120.dp)
         Spacer(Modifier.height(6.dp))
         Text(
-            if (version.isNotBlank()) "PAGESWIPE · VERSION $version" else "PAGESWIPE",
+            if (version.isNotBlank()) "LEAFWHIRL · VERSION $version" else "LEAFWHIRL",
             fontSize = 9.sp,
             letterSpacing = 2.sp,
             color = palette.secondaryText,
@@ -364,7 +364,7 @@ fun DesignerSignatureMoment(palette: ThemePalette, calmMotion: Boolean, onDismis
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "PageSwipe",
+                            "Leafwhirl",
                             fontFamily = FontFamily.Serif,
                             fontSize = 32.sp,
                             lineHeight = 38.sp,

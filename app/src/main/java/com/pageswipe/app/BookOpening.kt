@@ -367,7 +367,7 @@ private fun OpeningEndpaper(book: BookVolume, modifier: Modifier = Modifier) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Text("PAGESWIPE", fontFamily = FontFamily.Serif, fontSize = 9.sp, letterSpacing = 2.sp, fontWeight = FontWeight.SemiBold, color = OpeningInkSoft)
+            Text("LEAFWHIRL", fontFamily = FontFamily.Serif, fontSize = 9.sp, letterSpacing = 2.sp, fontWeight = FontWeight.SemiBold, color = OpeningInkSoft)
             Text(
                 "from the reading room",
                 fontFamily = FontFamily.Serif,

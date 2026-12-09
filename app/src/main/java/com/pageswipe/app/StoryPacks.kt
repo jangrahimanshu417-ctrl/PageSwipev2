@@ -35,7 +35,7 @@ internal object StoryPacks {
     private const val MAX_INDEX_BYTES = 256 * 1024
     private const val MAX_PACK_BYTES = 8 * 1024 * 1024
     private const val MAX_PACKS = 200
-    private const val USER_AGENT = "PageSwipe/3.0 (Android; story packs)"
+    private const val USER_AGENT = "Leafwhirl/3.0 (Android; story packs)"
 
     private val packIdPattern = Regex("^[A-Za-z0-9._-]{1,64}$")
     private val feelingKeyPattern = Regex("^[a-z][a-z0-9_]{0,31}$")

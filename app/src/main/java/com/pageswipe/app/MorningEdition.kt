@@ -104,7 +104,7 @@ object MorningEditionDay {
 
 /** v2.7 Reading Appointment: a 20-minute slot in the phone's own calendar app (no calendar permission). */
 object ReadingAppointment {
-    const val TITLE = "Reading time · PageSwipe"
+    const val TITLE = "Reading time · Leafwhirl"
 
     /** The next round half hour, at least five minutes away. */
     fun nextStart(now: LocalDateTime = LocalDateTime.now()): LocalDateTime {
@@ -129,7 +129,7 @@ object ReadingAppointment {
                 append(bookTitle)
                 append(".")
             } else {
-                append("Twenty quiet minutes with today's Morning Edition in PageSwipe.")
+                append("Twenty quiet minutes with today's Morning Edition in Leafwhirl.")
             }
             if (!headline.isNullOrBlank()) {
                 append("\n")
@@ -312,7 +312,7 @@ private fun MorningMasthead(palette: ThemePalette, dateLabel: String, onClose: (
     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "PAGESWIPE",
+                "LEAFWHIRL",
                 fontSize = 9.sp,
                 letterSpacing = 2.5.sp,
                 color = palette.accentGold,

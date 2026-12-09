@@ -408,7 +408,7 @@ fun QuoteCardDialog(quote: BookQuote, palette: ThemePalette, onDismiss: () -> Un
                     )
                 }
                 Text(
-                    "A new quote greets you each time you open PageSwipe — none repeats until you've seen them all.",
+                    "A new quote greets you each time you open Leafwhirl — none repeats until you've seen them all.",
                     fontSize = 10.sp,
                     lineHeight = 14.sp,
                     color = palette.secondaryText.copy(alpha = 0.85f),

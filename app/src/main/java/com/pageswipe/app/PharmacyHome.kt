@@ -557,6 +557,20 @@ fun PharmacyTabScreen(
                         onOpen = { openFromList(it) },
                         onToggleFavourite = { toggleFavourite(it.feelingKey, it.story.id) }
                     )
+                    Spacer(Modifier.height(22.dp))
+                    Text(
+                        text = "Stories for comfort, not medical advice. If you are finding things hard, " +
+                            "please talk to someone you trust or a qualified professional.",
+                        color = palette.secondaryText.copy(alpha = 0.8f),
+                        fontFamily = FontFamily.Serif,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp)
+                    )
                 }
                 Spacer(Modifier.height(32.dp))
             }

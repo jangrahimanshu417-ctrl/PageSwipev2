@@ -24,7 +24,7 @@ import kotlin.random.Random
 object ReadingSkyShare {
     fun share(context: Context, sky: ReadingSky, night: Boolean): Boolean {
         val bmp = runCatching { render(sky, night) }.getOrNull() ?: return false
-        return ShareImage.sharePng(context, bmp, "PageSwipe-Reading-Sky.png", "Share my reading sky")
+        return ShareImage.sharePng(context, bmp, "Leafwhirl-Reading-Sky.png", "Share my reading sky")
     }
 
     fun render(sky: ReadingSky, night: Boolean): Bitmap {
@@ -220,7 +220,7 @@ object ReadingSkyShare {
         }
 
         val footer = ShareImage.paint(look.brass.toArgb(), 24f, serif = true, italic = true).apply { letterSpacing = 0.08f }
-        ShareImage.drawCentered(canvas, "PageSwipe", wf / 2f, hf - 64f, footer)
+        ShareImage.drawCentered(canvas, "Leafwhirl", wf / 2f, hf - 64f, footer)
         return bmp
     }
 }

@@ -300,7 +300,7 @@ object LockScreenLine {
         val datePaint = ShareImage.paint(palette.secondaryText.toArgb(), 26f * s, serif = true, italic = true)
         val footerY = hf * 0.86f
         ShareImage.drawCentered(canvas, MorningEditionDay.dateLabel(), wf / 2f, footerY - 46f * s, datePaint)
-        ShareImage.drawCentered(canvas, "THE MORNING EDITION · PAGESWIPE", wf / 2f, footerY, footer)
+        ShareImage.drawCentered(canvas, "THE MORNING EDITION · LEAFWHIRL", wf / 2f, footerY, footer)
         return bmp
     }
 

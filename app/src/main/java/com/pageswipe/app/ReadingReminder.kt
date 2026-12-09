@@ -708,7 +708,7 @@ fun ReadingReminderDialog(
 
                 if (blocked) {
                     Text(
-                        "Notifications are off for PageSwipe, so these can't appear yet. You can allow them in Android Settings → Apps → PageSwipe → Notifications.",
+                        "Notifications are off for Leafwhirl, so these can't appear yet. You can allow them in Android Settings → Apps → Leafwhirl → Notifications.",
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                         color = palette.accentGold

@@ -433,7 +433,7 @@ object SynopsisEnricher {
         val reply = try {
             val c = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "PageSwipeAndroid/2.9.1 (BookDiscovery; synopsis lookup)")
+                setRequestProperty("User-Agent", "LeafwhirlAndroid/2.9.1 (BookDiscovery; synopsis lookup)")
                 setRequestProperty("Accept", "application/json")
                 connectTimeout = TIMEOUT_MS
                 readTimeout = TIMEOUT_MS

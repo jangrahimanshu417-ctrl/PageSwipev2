@@ -143,7 +143,7 @@ internal class SerialText(val id: Int, val paragraphs: List<String>, val starts:
 
 /** Download, cleaning, splitting and caching. Everything here runs on Dispatchers.IO. */
 internal object SerialStore {
-    private const val USER_AGENT = "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36 PageSwipe/2.7"
+    private const val USER_AGENT = "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36 Leafwhirl/2.7"
     private const val TARGET_WORDS = 1250
     private const val PARTS_VERSION = 1
 

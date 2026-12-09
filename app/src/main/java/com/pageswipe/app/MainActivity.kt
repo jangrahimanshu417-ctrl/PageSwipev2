@@ -288,7 +288,7 @@ private fun shareExLibrisCardBitmap(
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
 
-        canvas.drawText("PAGESWIPE • READING DNA", 120f, 175f, goldText)
+        canvas.drawText("LEAFWHIRL • READING DNA", 120f, 175f, goldText)
         canvas.drawText(personality.archetypeTitle, 120f, 265f, titleText)
         canvas.drawText("Blend: ${personality.secondaryBlend}", 120f, 325f, bodyText)
         canvas.drawLine(120f, 370f, width - 120f, 370f, borderPaint)
@@ -309,10 +309,10 @@ private fun shareExLibrisCardBitmap(
 
         canvas.drawLine(120f, 975f, width - 120f, 975f, borderPaint)
         canvas.drawText("Calibrated from ${dna.sampleSize} reading signals", 120f, 1050f, bodyText)
-        canvas.drawText("PageSwipe Clothbound Studio", 120f, 1210f, goldText)
+        canvas.drawText("Leafwhirl Clothbound Studio", 120f, 1210f, goldText)
 
         val shareDir = File(context.cacheDir, "shared_ex_libris").apply { mkdirs() }
-        val file = File(shareDir, "PageSwipe-Reading-DNA-Card.png")
+        val file = File(shareDir, "Leafwhirl-Reading-DNA-Card.png")
         FileOutputStream(file).use { out ->
             bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
@@ -322,7 +322,7 @@ private fun shareExLibrisCardBitmap(
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Share PageSwipe Reading DNA Card"))
+        context.startActivity(Intent.createChooser(intent, "Share Leafwhirl Reading DNA Card"))
     }
 }
 
@@ -954,7 +954,7 @@ fun PageSwipeV14App(
                 val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     ?: error("Empty file")
                 val restored = CompleteProfileVault.deserializeFromJson(raw)
-                    ?: error("Unrecognized PageSwipe backup format")
+                    ?: error("Unrecognized Leafwhirl backup format")
                 phase = restored.phase
                 visualTheme = restored.visualTheme
                 selectedStyles = restored.selectedStyles
@@ -1153,7 +1153,7 @@ fun PageSwipeV14App(
                                 onClearStatus = { statusToast = "" },
                                 onSelectTheme = { chosen -> visualTheme = chosen },
                                 onSaveBackup = {
-                                    exportBackupLauncher.launch("PageSwipe-ReadingProfile-Backup.json")
+                                    exportBackupLauncher.launch("Leafwhirl-ReadingProfile-Backup.json")
                                 },
                                 onLoadBackup = {
                                     importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
@@ -1218,7 +1218,7 @@ fun PageSwipeV14App(
                                         statusToast = if (extras.morningEditionOnOpen) {
                                             "The Morning Edition will greet you on your first visit each day."
                                         } else {
-                                            "PageSwipe will open straight to your library. The Morning Edition stays in this menu."
+                                            "Leafwhirl will open straight to your library. The Morning Edition stays in this menu."
                                         }
                                     },
                                     onFocusSession = { focusOpen = true },
@@ -1349,7 +1349,7 @@ fun PageSwipeV14App(
                                             shareExLibrisCardBitmap(context, palette, personality, liveDna)
                                         },
                                         onSaveBackup = {
-                                            exportBackupLauncher.launch("PageSwipe-ReadingProfile-Backup.json")
+                                            exportBackupLauncher.launch("Leafwhirl-ReadingProfile-Backup.json")
                                         },
                                         onGoToRecommendations = { activeTab = 0 },
                                         v25Content = {
@@ -2211,7 +2211,7 @@ private fun TopBarActions(
                         leadingIcon = { Icon(Icons.Outlined.AutoStories, contentDescription = null, tint = palette.accentGold) }
                     )
                     DropdownMenuItem(
-                        text = { Text("PageSwipe bookplates", fontSize = 14.sp, color = palette.primaryText) },
+                        text = { Text("Leafwhirl bookplates", fontSize = 14.sp, color = palette.primaryText) },
                         onClick = {
                             menuOpen = false
                             roomMenu.onBookplates()
@@ -2727,7 +2727,7 @@ fun MatchmakerTab(
                     )
                     Text(
                         if (onFindMore != null) {
-                            "PageSwipe can fetch new books that fit, picked by your Reading DNA. Or try another combination."
+                            "Leafwhirl can fetch new books that fit, picked by your Reading DNA. Or try another combination."
                         } else {
                             "Try another combination, or add more books with the + on your Bookshelf."
                         },

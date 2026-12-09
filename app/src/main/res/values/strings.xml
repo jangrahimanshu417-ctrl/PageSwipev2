@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">PageSwipe</string>
+    <string name="app_name">Leafwhirl</string>
     <string name="widget_tonight_name">Tonight\'s pick</string>
-    <string name="widget_tonight_description">Your top PageSwipe recommendation for tonight, with the reason it was picked.</string>
+    <string name="widget_tonight_description">Your top Leafwhirl recommendation for tonight, with the reason it was picked.</string>
     <string name="widget_tonight_label">TONIGHT\'S PICK</string>
     <string name="widget_tonight_placeholder_title">Your next book is waiting</string>
-    <string name="widget_tonight_placeholder_why">Open PageSwipe and tonight\'s pick will appear here.</string>
-    <string name="widget_tonight_open">Open PageSwipe →</string>
+    <string name="widget_tonight_placeholder_why">Open Leafwhirl and tonight\'s pick will appear here.</string>
+    <string name="widget_tonight_open">Open Leafwhirl →</string>
     <string name="tile_quick_read_label">3 min read</string>
 </resources>

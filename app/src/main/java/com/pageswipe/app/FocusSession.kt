@@ -417,8 +417,8 @@ private fun FocusSetup(
             Text(
                 when {
                     dndGranted -> "Only priority calls and alarms come through. Your usual setting returns when the session ends."
-                    dndAsked -> "PageSwipe needs Do Not Disturb access for this. Turn it on to open Android's settings, or read without it."
-                    else -> "PageSwipe will ask Android for Do Not Disturb access once."
+                    dndAsked -> "Leafwhirl needs Do Not Disturb access for this. Turn it on to open Android's settings, or read without it."
+                    else -> "Leafwhirl will ask Android for Do Not Disturb access once."
                 },
                 fontSize = 11.sp,
                 lineHeight = 15.sp,
@@ -443,8 +443,8 @@ private fun FocusSetup(
         DossierCard(palette = palette, highlighted = true, modifier = Modifier.fillMaxWidth()) {
             Text("Allow Do Not Disturb?", fontFamily = FontFamily.Serif, fontSize = 18.sp, color = palette.primaryText)
             Text(
-                "Android will open its Do Not Disturb access list. Switch PageSwipe on there, then come back and begin. " +
-                    "PageSwipe only uses it during a focus session and always restores your setting afterwards.",
+                "Android will open its Do Not Disturb access list. Switch Leafwhirl on there, then come back and begin. " +
+                    "Leafwhirl only uses it during a focus session and always restores your setting afterwards.",
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
                 color = palette.secondaryText
@@ -668,9 +668,9 @@ private fun FocusDone(
     )
     Text(
         if (!bookTitle.isNullOrBlank()) {
-            "Noting pages moves your bookmark and teaches PageSwipe your reading speed."
+            "Noting pages moves your bookmark and teaches Leafwhirl your reading speed."
         } else {
-            "Noting pages teaches PageSwipe your reading speed."
+            "Noting pages teaches Leafwhirl your reading speed."
         },
         fontSize = 11.sp,
         lineHeight = 15.sp,

@@ -386,7 +386,7 @@ object CoverPrefetch {
             connectTimeout = 7000
             readTimeout = 7000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "PageSwipeAndroid/2.9 (covers)")
+            setRequestProperty("User-Agent", "LeafwhirlAndroid/2.9 (covers)")
             setRequestProperty("Accept", "application/json")
         }
         try {

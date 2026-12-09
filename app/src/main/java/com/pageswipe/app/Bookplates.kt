@@ -392,7 +392,7 @@ private fun DrawScope.drawPlateCrest(def: BookplateDef, ink: Color): Boolean {
     return drawPlateMotif(def, ink, c, radius * 0.6f)
 }
 
-/** The "PAGESWIPE" ribbon banner across the top of a plate. */
+/** The "LEAFWHIRL" ribbon banner across the top of a plate. */
 private fun DrawScope.drawBanner(ink: Color, fill: Color) {
     val w = size.width
     val h = size.height
@@ -482,7 +482,7 @@ fun BookplateArt(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "PAGESWIPE",
+                    "LEAFWHIRL",
                     fontFamily = FontFamily.Serif,
                     fontSize = (8.5f * k).sp,
                     letterSpacing = (2.2f * k).sp,
@@ -595,7 +595,7 @@ fun BookplatesEntryCard(palette: ThemePalette, earned: Int, onOpen: () -> Unit, 
         }
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            SectionLabel("PageSwipe bookplates", palette)
+            SectionLabel("Leafwhirl bookplates", palette)
             Text(
                 "$earned earned · milestones, streaks, rooms and every week you read",
                 fontFamily = FontFamily.Serif,
@@ -658,7 +658,7 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        SectionLabel("PageSwipe", palette)
+                        SectionLabel("Leafwhirl", palette)
                         SerifHeading("Your bookplates", palette, fontSize = 24)
                         Text(
                             "$total earned",
@@ -718,7 +718,7 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
                             }
                         }
                         Text(
-                            "Bookplates are worked out from your own shelf, Reading Desk, Morning Edition reading and rooms. A week counts from Monday to Sunday once you read at least a page. Each plate is dated the day PageSwipe first saw it.",
+                            "Bookplates are worked out from your own shelf, Reading Desk, Morning Edition reading and rooms. A week counts from Monday to Sunday once you read at least a page. Each plate is dated the day Leafwhirl first saw it.",
                             fontSize = 10.sp,
                             lineHeight = 14.sp,
                             color = palette.secondaryText

@@ -1748,7 +1748,7 @@ object PublicBookSearchService {
         return try {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "PageSwipeAndroid/1.4 (BookDiscovery)")
+                setRequestProperty("User-Agent", "LeafwhirlAndroid/1.4 (BookDiscovery)")
                 setRequestProperty("Accept", "application/json")
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs

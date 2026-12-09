@@ -75,7 +75,7 @@ object TonightWidget {
             views.setTextViewText(R.id.widget_title, "Your next book is waiting")
             views.setTextViewText(R.id.widget_author, "")
             views.setViewVisibility(R.id.widget_author, View.GONE)
-            views.setTextViewText(R.id.widget_why, "Open PageSwipe and tonight's pick will appear here.")
+            views.setTextViewText(R.id.widget_why, "Open Leafwhirl and tonight's pick will appear here.")
             views.setViewVisibility(R.id.widget_why, View.VISIBLE)
         } else {
             views.setTextViewText(R.id.widget_title, title)

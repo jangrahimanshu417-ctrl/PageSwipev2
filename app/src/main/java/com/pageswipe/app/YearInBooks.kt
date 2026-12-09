@@ -527,7 +527,7 @@ private fun ColumnScope.YearPageContent(
     when (page) {
         YearPage.COVER -> {
             Flourish(gold)
-            Kicker("PageSwipe presents", gold)
+            Kicker("Leafwhirl presents", gold)
             Text(
                 "Your ${s.year}\nin Books",
                 fontFamily = FontFamily.Serif,
@@ -579,7 +579,7 @@ private fun ColumnScope.YearPageContent(
                 Flourish(gold)
                 Kicker("Minutes timed at the desk", gold)
                 BigNumber(s.minutesTimed, visible, gold)
-                Body("Counted only from sittings PageSwipe could time (two page updates in one sitting).", ink)
+                Body("Counted only from sittings Leafwhirl could time (two page updates in one sitting).", ink)
             }
             if (s.readingDays > 0) {
                 Body("You read on ${s.readingDays} ${if (s.readingDays == 1) "day" else "different days"} this year.", ink)
@@ -704,7 +704,7 @@ private fun ColumnScope.YearPageContent(
 object YearInBooksShare {
     fun share(context: Context, palette: ThemePalette, stats: YearInBooksStats): Boolean {
         val bmp = runCatching { render(palette, stats) }.getOrNull() ?: return false
-        return ShareImage.sharePng(context, bmp, "PageSwipe-${stats.year}-in-Books.png", "Share my year in books")
+        return ShareImage.sharePng(context, bmp, "Leafwhirl-${stats.year}-in-Books.png", "Share my year in books")
     }
 
     fun render(palette: ThemePalette, s: YearInBooksStats): Bitmap {
@@ -730,7 +730,7 @@ object YearInBooksShare {
         canvas.drawRoundRect(60f, 60f, width - 60f, height - 60f, 22f, 22f, frame)
 
         val kicker = ShareImage.paint(gold, 28f, bold = true).apply { letterSpacing = 0.22f }
-        ShareImage.drawCentered(canvas, "PAGESWIPE · YEAR IN BOOKS", width / 2f, 150f, kicker)
+        ShareImage.drawCentered(canvas, "LEAFWHIRL · YEAR IN BOOKS", width / 2f, 150f, kicker)
         val title = ShareImage.paint(cream, 84f, serif = true)
         ShareImage.drawCentered(canvas, "My ${s.year} in Books", width / 2f, 255f, title)
 
@@ -778,7 +778,7 @@ object YearInBooksShare {
         }
 
         val footer = ShareImage.paint(gold, 28f, serif = true, italic = true)
-        ShareImage.drawCentered(canvas, "PageSwipe — your personal reading room", width / 2f, height - 100f, footer)
+        ShareImage.drawCentered(canvas, "Leafwhirl — your personal reading room", width / 2f, height - 100f, footer)
         return bmp
     }
 }

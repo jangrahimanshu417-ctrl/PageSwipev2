@@ -146,7 +146,7 @@ internal object PrescriptionCard {
         // Footer first, so the takeaway knows how much room it has.
         val footerPaint = ShareImage.paint(GOLD_DEEP, if (square) 24f else 30f, serif = true, italic = true)
         val footerBase = slip.bottom - (if (square) 40f else 56f)
-        ShareImage.drawCentered(c, "Book Pharmacy · PageSwipe", cx, footerBase, footerPaint)
+        ShareImage.drawCentered(c, "Book Pharmacy · Leafwhirl", cx, footerBase, footerPaint)
         val footerRule = footerBase - (if (square) 42f else 56f)
         rule.strokeWidth = 1.2f
         c.drawLine(cx - 70f, footerRule, cx + 70f, footerRule, rule)
@@ -284,7 +284,7 @@ internal fun PrescriptionShareDialog(
             val ok = bmp != null && ShareImage.sharePng(
                 context,
                 bmp,
-                if (square) "PageSwipe-Rx-Square.png" else "PageSwipe-Rx-Status.png",
+                if (square) "Leafwhirl-Rx-Square.png" else "Leafwhirl-Rx-Status.png",
                 "Share your prescription"
             )
             busy = false

@@ -1180,7 +1180,7 @@ object BookSupply {
         return try {
             val c = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "PageSwipeAndroid/2.8 (BookDiscovery)")
+                setRequestProperty("User-Agent", "LeafwhirlAndroid/2.8 (BookDiscovery)")
                 setRequestProperty("Accept", "application/json")
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs

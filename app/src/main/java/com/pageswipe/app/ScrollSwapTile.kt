@@ -25,7 +25,7 @@ class ScrollSwapTileService : TileService() {
             tile.state = Tile.STATE_INACTIVE
             tile.label = ScrollSwapTile.LABEL
             tile.icon = Icon.createWithResource(this, R.drawable.ic_stat_book)
-            if (Build.VERSION.SDK_INT >= 29) tile.subtitle = "PageSwipe"
+            if (Build.VERSION.SDK_INT >= 29) tile.subtitle = "Leafwhirl"
             tile.updateTile()
         }
     }
@@ -102,5 +102,5 @@ object ScrollSwapTile {
     }
 
     fun manualHint(): String =
-        "Swipe down twice, tap the pencil to edit your quick settings, and drag PageSwipe's '3 min read' into place."
+        "Swipe down twice, tap the pencil to edit your quick settings, and drag Leafwhirl's '3 min read' into place."
 }

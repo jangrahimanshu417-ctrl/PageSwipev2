@@ -368,7 +368,7 @@ object TasteQr {
 
 private fun shareTasteCode(context: Context, code: String) {
     runCatching {
-        val body = "My PageSwipe taste code: $code\n\nOpen PageSwipe → menu → Taste match, paste it (or scan my QR) and see how our reading tastes compare."
+        val body = "My Leafwhirl taste code: $code\n\nOpen Leafwhirl → menu → Taste match, paste it (or scan my QR) and see how our reading tastes compare."
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, body)
@@ -379,7 +379,7 @@ private fun shareTasteCode(context: Context, code: String) {
 
 private fun copyToClipboard(context: Context, code: String): Boolean = runCatching {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("PageSwipe taste code", code))
+    cm.setPrimaryClip(ClipData.newPlainText("Leafwhirl taste code", code))
     true
 }.getOrDefault(false)
 
@@ -410,7 +410,7 @@ fun TasteMatchDialog(
     fun compare(raw: String) {
         val code = TasteCode.extract(raw)
         if (code == null || TasteCode.decode(code) == null) {
-            message = "That doesn't look like a PageSwipe taste code. It starts with PS1- and has 22 more characters."
+            message = "That doesn't look like a Leafwhirl taste code. It starts with PS1- and has 22 more characters."
             return
         }
         if (code == myCode) {

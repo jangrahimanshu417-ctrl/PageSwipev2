@@ -120,7 +120,7 @@ internal object DictionaryStore {
     private const val GZ_URL = "https://raw.githubusercontent.com/wordset/wordset-dictionary/master/allwords_wordset.json.gz"
     private const val LETTER_BASE = "https://raw.githubusercontent.com/wordset/wordset-dictionary/master/data/"
     private const val ONLINE_BASE = "https://api.dictionaryapi.dev/api/v2/entries/en/"
-    private const val USER_AGENT = "PageSwipe/2.9 (Android; offline dictionary)"
+    private const val USER_AGENT = "Leafwhirl/2.9 (Android; offline dictionary)"
     private const val SRC_WORDSET = "w"
     private const val SRC_ONLINE = "o"
     private const val PREFS = "pageswipe_dictionary"

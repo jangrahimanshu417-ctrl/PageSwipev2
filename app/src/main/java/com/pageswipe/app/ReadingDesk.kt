@@ -246,7 +246,7 @@ object ReadingDeskLogic {
         if (pace.learned) {
             "Your pace: about ${pace.pagesPerHour.toInt()} pages an hour, learned from your timed sittings."
         } else {
-            "Estimated at 40 pages an hour until PageSwipe learns your pace (update your page at the start and end of a sitting)."
+            "Estimated at 40 pages an hour until Leafwhirl learns your pace (update your page at the start and end of a sitting)."
         }
 }
 
@@ -1259,7 +1259,7 @@ private fun HighlightEditorDialog(
                 modifier = Modifier.width(160.dp)
             )
             Text(
-                "Only you write these — PageSwipe never fills in or invents lines.",
+                "Only you write these — Leafwhirl never fills in or invents lines.",
                 fontSize = 10.sp,
                 color = palette.secondaryText
             )
