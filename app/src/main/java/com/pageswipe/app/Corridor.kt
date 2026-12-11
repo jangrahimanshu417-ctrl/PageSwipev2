@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,11 +91,16 @@ import kotlin.math.sin
 // it swings open on its hinge and you glide through into the room.
 // ---------------------------------------------------------------------------
 
-/** The new Castle Library first, then the rooms, then the simpler themes. AMOLED Night Sky is retired (v2.8.1). */
+/**
+ * v3.1: the four new rooms first, then the rooms, then the simpler themes. AMOLED Night Sky (v2.8.1), the
+ * Castle Library and the Grand Library (v3.1) are retired. Ansh's Study is not listed until it is found.
+ */
 val CORRIDOR_ORDER: List<AppVisualTheme> = listOf(
-    AppVisualTheme.CASTLE_LIBRARY,
+    AppVisualTheme.MOUNTAIN_CABIN,
+    AppVisualTheme.SEASIDE_PORCH,
+    AppVisualTheme.KYOTO_TEA_ROOM,
+    AppVisualTheme.NIGHT_TRAIN,
     AppVisualTheme.VINTAGE_STUDY,
-    AppVisualTheme.GRAND_LIBRARY,
     AppVisualTheme.ENCHANTED_ARCHIVE,
     AppVisualTheme.MONSOON_HAVELI,
     AppVisualTheme.PARIS_BOOKSHOP,
@@ -105,8 +111,17 @@ val CORRIDOR_ORDER: List<AppVisualTheme> = listOf(
     AppVisualTheme.MIDNIGHT
 )
 
+/** The corridor's doors; once the secret room has been found, Ansh's Study is the last door. */
+fun corridorOrder(unlocked: Boolean): List<AppVisualTheme> =
+    if (unlocked) CORRIDOR_ORDER + AppVisualTheme.ANSH_STUDY else CORRIDOR_ORDER
+
 /** Rooms that get a "NEW" tag on their door. */
-private val NEW_ROOMS: Set<AppVisualTheme> = setOf(AppVisualTheme.CASTLE_LIBRARY)
+private val NEW_ROOMS: Set<AppVisualTheme> = setOf(
+    AppVisualTheme.MOUNTAIN_CABIN,
+    AppVisualTheme.SEASIDE_PORCH,
+    AppVisualTheme.KYOTO_TEA_ROOM,
+    AppVisualTheme.NIGHT_TRAIN
+)
 
 private enum class ArchKind { ROUND, POINTED, STEPPED, SQUARE }
 
@@ -123,7 +138,9 @@ private class DoorStyle(
     val ivy: Boolean = false,
     val stars: Boolean = false,
     val candles: Boolean = true,
-    val castle: Boolean = false
+    val castle: Boolean = false,
+    val snow: Boolean = false,
+    val shoji: Boolean = false
 )
 
 private fun doorStyleFor(theme: AppVisualTheme): DoorStyle = when (theme) {
@@ -139,6 +156,11 @@ private fun doorStyleFor(theme: AppVisualTheme): DoorStyle = when (theme) {
     AppVisualTheme.MIDNIGHT -> DoorStyle(Color(0xFF1E3258), Color(0xFF0E1829), Color(0xFFE2B869), Color(0xFF0A111F), ArchKind.ROUND, stars = true, candles = false)
     AppVisualTheme.AMOLED_STARS -> DoorStyle(Color(0xFF111316), Color(0xFF000000), Color(0xFFAFCBFF), Color(0xFF050505), ArchKind.SQUARE, stars = true, candles = false)
     AppVisualTheme.CASTLE_LIBRARY -> DoorStyle(Color(0xFF4A2E1E), Color(0xFF22140C), Color(0xFF8C8680), Color(0xFF3A3436), ArchKind.POINTED, studs = true, castle = true)
+    AppVisualTheme.MOUNTAIN_CABIN -> DoorStyle(Color(0xFF8A5A34), Color(0xFF4E301A), Color(0xFFD98C4A), Color(0xFF5A3A22), ArchKind.SQUARE, studs = true, snow = true)
+    AppVisualTheme.SEASIDE_PORCH -> DoorStyle(Color(0xFF3E78A8), Color(0xFF1F4E73), Color(0xFFF2EEE4), Color(0xFFF1EEE6), ArchKind.ROUND, candles = false)
+    AppVisualTheme.KYOTO_TEA_ROOM -> DoorStyle(Color(0xFFEDE4CC), Color(0xFF6A5232), Color(0xFF3A2E22), Color(0xFF2E2A22), ArchKind.SQUARE, candles = false, shoji = true)
+    AppVisualTheme.NIGHT_TRAIN -> DoorStyle(Color(0xFF5A3420), Color(0xFF2E1A0E), Color(0xFFD9B466), Color(0xFF1A2238), ArchKind.SQUARE, pinstripe = true, candles = false)
+    AppVisualTheme.ANSH_STUDY -> DoorStyle(Color(0xFF2A3458), Color(0xFF141A30), Color(0xFFE0B35A), Color(0xFF2A1C14), ArchKind.ROUND)
 }
 
 private fun archPath(w: Float, h: Float, kind: ArchKind): Path {
@@ -243,10 +265,22 @@ fun CorridorDialog(
     onChoose: (AppVisualTheme) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val startPage = CORRIDOR_ORDER.indexOf(current.retiredMapped()).coerceAtLeast(0)
-    val pagerState = rememberPagerState(initialPage = startPage, pageCount = { CORRIDOR_ORDER.size })
+    val context = LocalContext.current
+    // v3.1 Secret Room: until Ansh's Study is found, one hidden page waits past the last door.
+    // Read once per visit, so finding it never reshuffles the pages under the reader's finger.
+    val unlocked = remember { RoomEggs.secretRoomFound(context) || current == AppVisualTheme.ANSH_STUDY }
+    val order = remember(unlocked) { corridorOrder(unlocked) }
+    val secretPage = if (unlocked) -1 else order.size
+    val startPage = order.indexOf(current.retiredMapped()).coerceAtLeast(0)
+    val pagerState = rememberPagerState(initialPage = startPage, pageCount = { if (unlocked) order.size else order.size + 1 })
     val scope = rememberCoroutineScope()
     val view = LocalView.current
+    LaunchedEffect(pagerState, secretPage) {
+        if (secretPage < 0) return@LaunchedEffect
+        snapshotFlow { pagerState.settledPage }.collect { settled ->
+            if (settled == secretPage) view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        }
+    }
     var chosen by remember { mutableStateOf<AppVisualTheme?>(null) }
     val swing = remember { Animatable(0f) }
     val glide = remember { Animatable(0f) }
@@ -342,7 +376,8 @@ fun CorridorDialog(
                     pageSpacing = 12.dp,
                     userScrollEnabled = chosen == null
                 ) { page ->
-                    val theme = CORRIDOR_ORDER[page]
+                    val secret = page == secretPage
+                    val theme = if (secret) AppVisualTheme.ANSH_STUDY else order[page]
                     val isChosen = chosen == theme
                     Column(
                         modifier = Modifier
@@ -350,11 +385,19 @@ fun CorridorDialog(
                             .graphicsLayer {
                                 val offset = abs((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
                                 val near = 1f - offset.coerceIn(0f, 1f)
-                                val base = 0.86f + 0.14f * near
                                 val zoom = if (isChosen) 1f + 2.6f * glide.value else 1f
-                                scaleX = base * zoom
-                                scaleY = base * zoom
-                                alpha = 0.55f + 0.45f * near
+                                if (secret) {
+                                    // The hidden door stays in the dark until the reader swipes right up to it.
+                                    val base = 0.74f + 0.12f * near
+                                    scaleX = base * zoom
+                                    scaleY = base * zoom
+                                    alpha = near * near * near
+                                } else {
+                                    val base = 0.86f + 0.14f * near
+                                    scaleX = base * zoom
+                                    scaleY = base * zoom
+                                    alpha = 0.55f + 0.45f * near
+                                }
                                 transformOrigin = TransformOrigin(0.5f, 0.45f)
                             },
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -362,7 +405,7 @@ fun CorridorDialog(
                     ) {
                         val here = theme == current
                         Box(modifier = Modifier.height(30.dp), contentAlignment = Alignment.Center) {
-                            if (!here && theme in NEW_ROOMS) {
+                            if (!here && !secret && theme in NEW_ROOMS) {
                                 Text(
                                     "NEW ROOM",
                                     fontSize = 10.sp,
@@ -402,6 +445,7 @@ fun CorridorDialog(
                                         scope.launch { pagerState.animateScrollToPage(page) }
                                     } else {
                                         view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                                        if (secret) RoomEggs.markSecretRoomFound(context)
                                         chosen = theme
                                     }
                                 }
@@ -413,8 +457,12 @@ fun CorridorDialog(
                                 .aspectRatio(0.56f)
                         )
                         Spacer(Modifier.height(14.dp))
-                        DoorPlaque(theme = theme, ink = ink, gold = gold)
-                        if (theme.isRoomTheme) {
+                        if (secret) {
+                            SecretNameplate(theme = theme, ink = ink)
+                        } else {
+                            DoorPlaque(theme = theme, ink = ink, gold = gold)
+                        }
+                        if (theme.isRoomTheme && !secret) {
                             // v2.8.2: the reading glass, one value for every room (kept in step with the lamp).
                             Spacer(Modifier.height(6.dp))
                             CorridorGlassControl(theme = theme, night = night, ink = ink, gold = gold)
@@ -426,7 +474,7 @@ fun CorridorDialog(
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                     horizontalArrangement = Arrangement.Center
                 ) {
-                    CORRIDOR_ORDER.indices.forEach { i ->
+                    order.indices.forEach { i ->
                         val on = i == pagerState.currentPage
                         Box(
                             modifier = Modifier
@@ -439,6 +487,43 @@ fun CorridorDialog(
                 }
             }
         }
+    }
+}
+
+/** v3.1: the small brass nameplate on the hidden door at the end of the corridor. */
+@Composable
+private fun SecretNameplate(theme: AppVisualTheme, ink: Color) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.widthIn(max = 260.dp).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(3.dp))
+                .background(Brush.verticalGradient(listOf(Color(0xFFE9CF8A), Color(0xFFB88E46), Color(0xFF8A6630))))
+                .border(1.dp, Color(0xFF5E431C), RoundedCornerShape(3.dp))
+                .padding(horizontal = 10.dp, vertical = 3.dp)
+        ) {
+            Text(
+                theme.label,
+                fontFamily = FontFamily.Serif,
+                fontStyle = FontStyle.Italic,
+                fontSize = 13.sp,
+                letterSpacing = 0.6.sp,
+                color = Color(0xFF2A1A08),
+                maxLines = 1
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "A door at the very end of the corridor. Someone left the lamp on.",
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            color = ink.copy(alpha = 0.7f),
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
     }
 }
 
@@ -599,6 +684,19 @@ private fun DrawScope.drawSurround(style: DoorStyle) {
     }
     // Threshold.
     drawRect(lerp(style.surround, Color.Black, 0.45f), topLeft = Offset(0f, h - 4f * density), size = Size(w, 4f * density))
+    if (style.snow) {
+        // Log-cabin walls with snow drifted against the step and along the lintel.
+        val log = Color.Black.copy(alpha = 0.22f)
+        for (r in 0 until 10) {
+            val y = h * (0.08f + 0.09f * r)
+            drawLine(log, Offset(0f, y), Offset(w * 0.09f, y), strokeWidth = 1.2f * density)
+            drawLine(log, Offset(w * 0.91f, y), Offset(w, y), strokeWidth = 1.2f * density)
+        }
+        val snow = Color(0xFFF4F7FA)
+        drawOval(snow, topLeft = Offset(-w * 0.06f, h - 12f * density), size = Size(w * 0.34f, 18f * density))
+        drawOval(snow, topLeft = Offset(w * 0.72f, h - 10f * density), size = Size(w * 0.36f, 16f * density))
+        drawRect(snow.copy(alpha = 0.9f), topLeft = Offset(w * 0.06f, 0f), size = Size(w * 0.88f, 3.5f * density))
+    }
 }
 
 /** Two wall candles beside the castle door, their light breathing on the stone, and a glow under the door. */
@@ -648,7 +746,7 @@ private fun DrawScope.drawLeaf(style: DoorStyle) {
     val pw = w * 0.72f
     val top1 = h * 0.52f
     val ph = h * 0.19f
-    for (k in 0 until 2) {
+    for (k in 0 until (if (style.shoji) 0 else 2)) {
         val y = top1 + k * (ph + h * 0.04f)
         drawRect(lerp(style.wood, Color.Black, 0.12f), topLeft = Offset(px, y), size = Size(pw, ph))
         drawRect(style.woodDark, topLeft = Offset(px, y), size = Size(pw, ph), style = stroke)
@@ -676,6 +774,20 @@ private fun DrawScope.drawLeaf(style: DoorStyle) {
                 drawCircle(Color(0xFF6E6A66), radius = 1.3f * density, center = Offset(w * (0.08f + c * 0.15f), y))
             }
         }
+    }
+    if (style.shoji) {
+        // Paper screen: a fine dark-wood lattice over washi, a deeper rail near the foot.
+        val lattice = style.woodDark.copy(alpha = 0.85f)
+        val lw = 1.3f * density
+        for (c in 1 until 4) {
+            val x = w * c / 4f
+            drawLine(lattice, Offset(x, h * 0.50f), Offset(x, h * 0.86f), strokeWidth = lw)
+        }
+        for (r in 0 until 5) {
+            val y = h * (0.50f + r * 0.09f)
+            drawLine(lattice, Offset(0f, y), Offset(w, y), strokeWidth = lw)
+        }
+        drawRect(style.woodDark, topLeft = Offset(0f, h * 0.88f), size = Size(w, h * 0.12f))
     }
     if (style.studs && !style.castle) {
         for (r in 0 until 4) {
@@ -730,6 +842,39 @@ private fun DrawScope.drawGlassPreview(style: DoorStyle, theme: AppVisualTheme, 
         for (i in 0 until 7) {
             val k = if (calm) 0.6f else abs(sin(t * 0.9f + i * 1.3f))
             drawSparkle(w * ((i * 0.37f + 0.1f) % 1f), h * ((i * 0.23f + 0.12f) % 0.6f), 2.6f * density * (0.4f + 0.6f * k), Color(0xFFFFF1C8).copy(alpha = 0.8f * k))
+        }
+    }
+    if (theme == AppVisualTheme.MOUNTAIN_CABIN && !calm) {
+        // Snow drifting past the glass.
+        for (i in 0 until 10) {
+            val fall = (i * 0.11f + t * 0.12f) % 1f
+            val x = w * ((i * 0.31f + 0.05f) % 1f) + sin(t * 0.8f + i) * 3f * density
+            drawCircle(Color.White.copy(alpha = 0.75f), radius = (1.1f + (i % 3) * 0.4f) * density, center = Offset(x, fall * h))
+        }
+    }
+    if (theme == AppVisualTheme.SEASIDE_PORCH && !calm) {
+        // Sun glitter on the sea.
+        for (i in 0 until 9) {
+            val k = abs(sin(t * 1.3f + i * 1.7f))
+            val x = w * ((i * 0.29f + 0.08f) % 1f)
+            val y = h * (0.62f + 0.06f * (i % 3))
+            drawLine(Color.White.copy(alpha = 0.55f * k), Offset(x - 3f * density, y), Offset(x + 3f * density, y), strokeWidth = 0.9f * density)
+        }
+    }
+    if (theme == AppVisualTheme.KYOTO_TEA_ROOM && !calm) {
+        for (i in 0 until 7) {
+            val fall = (i * 0.17f + t * 0.45f) % 1f
+            val x = w * ((i * 0.37f + 0.06f) % 1f)
+            drawLine(Color.White.copy(alpha = 0.28f), Offset(x, fall * h), Offset(x, fall * h + 8f * density), strokeWidth = 0.7f * density)
+        }
+    }
+    if (theme == AppVisualTheme.NIGHT_TRAIN && !calm) {
+        // Lights of a passing town sliding by.
+        for (i in 0 until 4) {
+            val u = (t * 0.35f + i * 0.27f) % 1f
+            val x = w * (1.2f - 1.4f * u)
+            val y = h * (0.35f + 0.12f * (i % 3))
+            drawLine(Color(0xFFFFD58A).copy(alpha = 0.6f), Offset(x, y), Offset(x + w * 0.25f, y), strokeWidth = 1.4f * density)
         }
     }
     if (theme == AppVisualTheme.MONSOON_HAVELI && !calm) {

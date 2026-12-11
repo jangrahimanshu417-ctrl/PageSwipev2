@@ -171,17 +171,21 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_QUICK_READ = "pageswipe.quickread"
         /** v2.7: the daily reminder opens the Morning Edition. */
         const val EXTRA_OPEN_MORNING = "pageswipe.morning"
+        /** v3.1: the "Today's dose" widget opens the Pharmacy tab. */
+        const val EXTRA_OPEN_PHARMACY = "pageswipe.pharmacy"
     }
 
     // Bumped by launches that carry an extra (onCreate and onNewIntent); the UI opens the matching screen.
     private val quickReadSignal = mutableIntStateOf(0)
     private val morningSignal = mutableIntStateOf(0)
+    private val pharmacySignal = mutableIntStateOf(0)
 
     private fun handleLaunchExtras(launch: Intent?) {
         if (launch == null) return
         if ((launch.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         if (launch.getBooleanExtra(EXTRA_QUICK_READ, false)) quickReadSignal.intValue += 1
         if (launch.getBooleanExtra(EXTRA_OPEN_MORNING, false)) morningSignal.intValue += 1
+        if (launch.getBooleanExtra(EXTRA_OPEN_PHARMACY, false)) pharmacySignal.intValue += 1
     }
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
@@ -206,6 +210,11 @@ class MainActivity : ComponentActivity() {
         }
         // v2.7 Morning Edition: the first real open of each local day (a tile tap goes straight to its passage).
         val firstOpenToday = freshOpen && quickReadSignal.intValue == 0 && MorningEditionDay.consumeFirstOpenToday(this)
+        // v3.1: the leaf-swirl opening plays on a cold start only (not on rotation, restore or a warm return);
+        // the "3 min read" tile goes straight to its passage.
+        val showOpening = freshOpen && quickReadSignal.intValue == 0 && LeafwhirlOpening.claimColdStart()
+        // v3.1: a new day's "Today's dose" for any home-screen widget (background thread, only when stale).
+        TodaysDoseWidget.refreshIfStale(applicationContext)
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             val config = LocalConfiguration.current
@@ -225,7 +234,9 @@ class MainActivity : ComponentActivity() {
                 quoteOfTheOpen = quoteOfTheOpen,
                 firstOpenToday = firstOpenToday,
                 morningSignal = morningSignal.intValue,
-                quickReadSignal = quickReadSignal.intValue
+                quickReadSignal = quickReadSignal.intValue,
+                pharmacySignal = pharmacySignal.intValue,
+                showOpening = showOpening
             )
         }
     }
@@ -332,7 +343,9 @@ fun PageSwipeV14App(
     quoteOfTheOpen: BookQuote? = null,
     firstOpenToday: Boolean = false,
     morningSignal: Int = 0,
-    quickReadSignal: Int = 0
+    quickReadSignal: Int = 0,
+    pharmacySignal: Int = 0,
+    showOpening: Boolean = false
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -350,7 +363,14 @@ fun PageSwipeV14App(
     }
     var tasteOverrides by remember { mutableStateOf(initialBundle.tasteOverrides) }
     // Taste Engine v2: learned once per change of the shelf (likes, skips, DNFs) or of the reader's unmutes.
-    val tasteProfile = remember(books, tasteOverrides) { TasteEngine.buildProfile(books, tasteOverrides) }
+    // v3.1: built once synchronously at launch, then rebuilt off the main thread (Dispatchers.Default).
+    var tasteProfile by remember { mutableStateOf(TasteEngine.buildProfile(initialBundle.books, initialBundle.tasteOverrides)) }
+    LaunchedEffect(books, tasteOverrides) {
+        val shelf = books
+        val chosen = tasteOverrides
+        if (shelf === initialBundle.books && chosen === initialBundle.tasteOverrides) return@LaunchedEffect
+        tasteProfile = withContext(Dispatchers.Default) { TasteEngine.buildProfile(shelf, chosen) }
+    }
 
     var activeTab by remember { mutableIntStateOf(0) }
     var discoveryCycle by remember { mutableIntStateOf(0) }
@@ -403,6 +423,16 @@ fun PageSwipeV14App(
             quickReadOpen = true
         }
     }
+    // v3.1: "Today's dose" widget → the Pharmacy tab.
+    LaunchedEffect(pharmacySignal) {
+        if (pharmacySignal > 0) {
+            morningOpen = false
+            quickReadOpen = false
+            activeTab = AppTabs.PHARMACY
+        }
+    }
+    // v3.1: the cold-start leaf-swirl opening, drawn over the app while it loads underneath.
+    var openingActive by remember { mutableStateOf(showOpening) }
     // The app was left open overnight and brought back: that is the day's first open too.
     val appLifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(appLifecycleOwner) {
@@ -1060,16 +1090,57 @@ fun PageSwipeV14App(
 
                 when (phase) {
                     AppPhase.MAIN_STUDIO -> {
-                        val recommendations = remember(books, selectedStyles, pacingFilter, moodFilter, baselineDna, discoveryCycle, tasteProfile) {
-                            ReadingDnaEngine.rankRecommendations(
-                                allBooks = books,
-                                preferredStyles = selectedStyles,
-                                pacingFilter = pacingFilter,
-                                moodFilter = moodFilter,
-                                baselineDna = baselineDna,
-                                discoverySeed = discoveryCycle,
-                                tasteProfile = tasteProfile
+                        // v3.1: the deck is ranked once synchronously, then re-ranked off the main thread; until a new
+                        // ranking lands, books already swiped or rated are filtered out of the previous one.
+                        var rankedRecommendations by remember {
+                            mutableStateOf(
+                                ReadingDnaEngine.rankRecommendations(
+                                    allBooks = books,
+                                    preferredStyles = selectedStyles,
+                                    pacingFilter = pacingFilter,
+                                    moodFilter = moodFilter,
+                                    baselineDna = baselineDna,
+                                    discoverySeed = discoveryCycle,
+                                    tasteProfile = tasteProfile
+                                )
                             )
+                        }
+                        val rankSkipFirst = remember { booleanArrayOf(true) }
+                        LaunchedEffect(books, selectedStyles, pacingFilter, moodFilter, baselineDna, discoveryCycle, tasteProfile) {
+                            if (rankSkipFirst[0]) {
+                                rankSkipFirst[0] = false
+                                return@LaunchedEffect
+                            }
+                            val shelf = books
+                            val styles = selectedStyles
+                            val pace = pacingFilter
+                            val mood = moodFilter
+                            val baseline = baselineDna
+                            val seed = discoveryCycle
+                            val profile = tasteProfile
+                            rankedRecommendations = withContext(Dispatchers.Default) {
+                                ReadingDnaEngine.rankRecommendations(
+                                    allBooks = shelf,
+                                    preferredStyles = styles,
+                                    pacingFilter = pace,
+                                    moodFilter = mood,
+                                    baselineDna = baseline,
+                                    discoverySeed = seed,
+                                    tasteProfile = profile
+                                )
+                            }
+                        }
+                        val recommendations = remember(rankedRecommendations, books) {
+                            val current = HashMap<String, BookVolume>(books.size * 2)
+                            for (b in books) current[b.id] = b
+                            rankedRecommendations.mapNotNull { r ->
+                                val latest = current[r.book.id] ?: return@mapNotNull null
+                                when {
+                                    latest.vibe != ShelfVibe.UNRATED || latest.isDismissed -> null
+                                    latest === r.book -> r
+                                    else -> r.copy(book = latest)
+                                }
+                            }
                         }
                         // Heartbroken check-in: tender, human stories are lifted for this session only.
                         // v2.8.2: freshly dealt books lead the deck until they are swiped or rated.
@@ -1300,19 +1371,21 @@ fun PageSwipeV14App(
                                         mixControl = mixControl,
                                         onWantToRead = { book ->
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            // v3.1: the shown match % is kept for the DNA accuracy card.
+                                            val now = System.currentTimeMillis()
+                                            val shown = deckRecommendations.firstOrNull { it.book.id == book.id }?.matchPercent ?: -1
                                             books = books.map {
-                                                if (it.id == book.id) it.copy(vibe = ShelfVibe.WANT_TO_READ, savedAt = System.currentTimeMillis()) else it
+                                                if (it.id == book.id) DnaEvents.saved(it, now, shown) else it
                                             }
                                         },
                                         onNotInterested = { book ->
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             val now = System.currentTimeMillis()
+                                            // v3.1: a quick swipe on the cover weighs little; a pass after reading the details weighs more.
+                                            val depth = SwipeDwell.depthFor(book.id, now)
+                                            val shown = deckRecommendations.firstOrNull { it.book.id == book.id }?.matchPercent ?: -1
                                             books = books.map {
-                                                if (it.id == book.id) {
-                                                    it.copy(isDismissed = true, skipCount = it.skipCount + 1, dismissedAt = now)
-                                                } else {
-                                                    it
-                                                }
+                                                if (it.id == book.id) DnaEvents.skipped(it, now, depth, shown) else it
                                             }
                                         },
                                         onAlreadyRead = { book ->
@@ -1335,8 +1408,18 @@ fun PageSwipeV14App(
                                         },
                                         liveDna = liveDna,
                                         personality = personality,
-                                        ratedBooks = books.filter { it.vibe != ShelfVibe.UNRATED },
+                                        ratedBooks = remember(books) { books.filter { it.vibe != ShelfVibe.UNRATED } },
                                         tasteProfile = tasteProfile,
+                                        dnaAccuracy = remember(books) { DnaAccuracy.of(books) },
+                                        onToggleFavourite = { fav ->
+                                            val pin = !fav.isAllTimeFavourite
+                                            books = books.map { if (it.id == fav.id) it.copy(isAllTimeFavourite = pin) else it }
+                                            statusToast = if (pin) {
+                                                "${fav.title} is pinned as an all-time favourite. It leads your shelf and never fades from your Reading DNA."
+                                            } else {
+                                                "${fav.title} is no longer pinned. It stays on your shelf."
+                                            }
+                                        },
                                         onUnmute = { mute ->
                                             tasteOverrides = tasteOverrides.withUnmute(mute.kind, mute.key, mute.evidence)
                                             statusToast = "${mute.label} is back to normal in your deck."
@@ -1382,19 +1465,17 @@ fun PageSwipeV14App(
                                         tasteProfile = tasteProfile,
                                         onWantToRead = { book ->
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            val now = System.currentTimeMillis()
                                             books = books.map {
-                                                if (it.id == book.id) it.copy(vibe = ShelfVibe.WANT_TO_READ, savedAt = System.currentTimeMillis()) else it
+                                                if (it.id == book.id) DnaEvents.saved(it, now, -1) else it
                                             }
                                         },
                                         onNotInterested = { book ->
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             val now = System.currentTimeMillis()
+                                            val depth = SwipeDwell.depthFor(book.id, now)
                                             books = books.map {
-                                                if (it.id == book.id) {
-                                                    it.copy(isDismissed = true, skipCount = it.skipCount + 1, dismissedAt = now)
-                                                } else {
-                                                    it
-                                                }
+                                                if (it.id == book.id) DnaEvents.skipped(it, now, depth, -1) else it
                                             }
                                         },
                                         onAlreadyRead = { book ->
@@ -1425,7 +1506,8 @@ fun PageSwipeV14App(
                                                                     vibe = vibe,
                                                                     dnfPercent = dnfPct,
                                                                     isDismissed = false,
-                                                                    finishedAt = readDateFor(vibe, b.finishedAt, System.currentTimeMillis())
+                                                                    finishedAt = readDateFor(vibe, b.finishedAt, System.currentTimeMillis()),
+                                                                    ratedAt = System.currentTimeMillis()
                                                                 )
                                                             } else {
                                                                 b
@@ -1437,7 +1519,8 @@ fun PageSwipeV14App(
                                                                 vibe = vibe,
                                                                 dnfPercent = dnfPct,
                                                                 isUserAdded = true,
-                                                                finishedAt = readDateFor(vibe, newBook.finishedAt, System.currentTimeMillis())
+                                                                finishedAt = readDateFor(vibe, newBook.finishedAt, System.currentTimeMillis()),
+                                                                ratedAt = System.currentTimeMillis()
                                                             )
                                                         ) + books
                                                     }
@@ -1575,6 +1658,15 @@ fun PageSwipeV14App(
                                         onNotNow = { moodCheckInVisible = false }
                                     )
                                 }
+
+                                // v3.1 Easter eggs on the shelf edge: the Bunniwell bunny and the midnight owl (RoomEggs.kt).
+                                RoomShelfEggs(
+                                    palette = palette,
+                                    calmMotion = calmMotion,
+                                    visible = activeTab == AppTabs.FOR_YOU && !roomCovered && !openingActive,
+                                    onReadingLogged = { words, millis -> learnReadingSpeed(words, millis) },
+                                    modifier = Modifier.align(Alignment.BottomStart)
+                                )
                             }
 
                             StudioBottomBar(
@@ -1614,6 +1706,11 @@ fun PageSwipeV14App(
             }
             // The lamp's wash of light, spreading over the whole screen while the room changes.
             LightWashOverlay(state = lightWash)
+        }
+
+        // v3.1: the leaf-swirl opening (LeafwhirlOpening.kt) over everything in this window, cold start only.
+        if (openingActive) {
+            LeafwhirlOpeningOverlay(calmMotion = calmMotion, onFinished = { openingActive = false })
         }
 
         if (yearOpen) {
@@ -1659,7 +1756,7 @@ fun PageSwipeV14App(
         val revealBatch = extras.plateLedger.revealQueue.firstOrNull()
         if (revealBatch != null && plateRevealsReady > 0 && !corridorOpen && !yearOpen && !platesOpen && !tasteMatchOpen && !reminderOpen &&
             alreadyReadDialogBook == null && finishedWantBookPrompt == null && !quoteCardOpen &&
-            !morningOpen && !focusOpen && !quickReadOpen
+            !morningOpen && !focusOpen && !quickReadOpen && !openingActive
         ) {
             BookplateEnvelopeReveal(
                 palette = palette,
@@ -1694,7 +1791,8 @@ fun PageSwipeV14App(
                                 vibe = chosenVibe,
                                 dnfPercent = dnfPct,
                                 isDismissed = false,
-                                finishedAt = readDateFor(chosenVibe, it.finishedAt, now)
+                                finishedAt = readDateFor(chosenVibe, it.finishedAt, now),
+                                ratedAt = now
                             )
                         } else {
                             it
@@ -1724,7 +1822,8 @@ fun PageSwipeV14App(
                                 completed = done,
                                 currentPage = if (done && it.pages > 0) it.pages else it.currentPage,
                                 readingStartedAt = 0L,
-                                finishedAt = if (done) System.currentTimeMillis() else it.finishedAt
+                                finishedAt = if (done) System.currentTimeMillis() else it.finishedAt,
+                                ratedAt = System.currentTimeMillis()
                             )
                         } else {
                             it
@@ -1746,7 +1845,7 @@ fun PageSwipeV14App(
         }
 
         // v2.7 Morning Edition: the day's front page, over the room.
-        if (morningOpen) {
+        if (morningOpen && !openingActive) {
             MorningEditionDialog(
                 palette = palette,
                 calmMotion = calmMotion,
@@ -2053,7 +2152,7 @@ private fun TopBarActions(
                         RoomFeelMenuSliders(palette)
                     }
                 }
-                if (changeRoom == null) selectableVisualThemes.forEach { theme ->
+                if (changeRoom == null) selectableVisualThemesFor(rememberSecretRoomFound()).forEach { theme ->
                     val isCurrent = theme == visualTheme
                     DropdownMenuItem(
                         text = {
@@ -3043,7 +3142,7 @@ fun ForYouRecommendationsTab(
                         isUnfolded = isUnfolded,
                         book = top.book,
                         nextBook = next?.book,
-                        matchLabel = "${top.matchPercent}% match",
+                        matchLabel = TasteEngine.matchLabel(top.matchPercent, tasteProfile),
                         reason = top.reason,
                         isNextInSeries = top.isNextInSeries,
                         onWantToRead = { wantTop(top.book) },
@@ -3061,7 +3160,8 @@ fun ForYouRecommendationsTab(
                                 hiddenIds = setOfNotNull(topId, next?.book?.id),
                                 palette = palette,
                                 onOpen = { item -> rowDetail = item },
-                                modifier = Modifier.padding(top = 10.dp)
+                                modifier = Modifier.padding(top = 10.dp),
+                                learningNote = TasteEngine.confidenceNote(tasteProfile)
                             )
                         }
                     )
@@ -3077,7 +3177,8 @@ fun ForYouRecommendationsTab(
             onDismiss = { rowDetail = null },
             onWantToRead = onWantToRead,
             onNotInterested = onNotInterested,
-            onAlreadyRead = onAlreadyRead
+            onAlreadyRead = onAlreadyRead,
+            learningNote = TasteEngine.confidenceNote(tasteProfile)
         )
     }
 }
@@ -3192,12 +3293,16 @@ fun BookDiscoveryLayout(
 ) {
     // A wrapped blind date keeps its secrets in the dossier too (the match reason can name the author).
     val isWrapped = blind?.wrapped == true
-    val shownReason = if (isWrapped) BlindDate.wrappedReason(matchLabel) else reason
+    val shownReason = if (isWrapped) BlindDate.wrappedReason(matchLabel.substringBefore(" · ").let { if (it.endsWith("match")) it else "$it match" }) else reason
+    // v3.1 Reading DNA: how long this card is on top, so a left swipe can be weighed without extra taps.
+    LaunchedEffect(book.id) { SwipeDwell.shown(book.id) }
     if (isUnfolded) {
         val leftScroll = rememberScrollState()
         val rightScroll = rememberScrollState()
         LaunchedEffect(book.id) {
             rightScroll.scrollTo(0)
+            // v3.1: scrolling into the details beside the card counts as reading them.
+            SwipeDwell.watchDetails(book.id) { rightScroll.value }
         }
         Row(modifier = Modifier.fillMaxSize()) {
             Column(
@@ -3289,6 +3394,8 @@ fun BookDiscoveryLayout(
         }
     } else {
         val scroll = rememberScrollState()
+        // v3.1: scrolling into the story and ratings below the card counts as reading its details.
+        LaunchedEffect(book.id) { SwipeDwell.watchDetails(book.id) { scroll.value } }
         Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
@@ -4261,10 +4368,14 @@ fun ReadingDnaAndPersonalityTab(
     tasteProfile: TasteProfile? = null,
     onUnmute: (TasteMute) -> Unit = {},
     onRemute: (TasteMute) -> Unit = {},
-    v25Content: (@Composable () -> Unit)? = null
+    v25Content: (@Composable () -> Unit)? = null,
+    // v3.1: "Of N books rated 85%+, you saved or loved M" and pinning all-time favourites on the shelf (no limit).
+    dnaAccuracy: DnaAccuracy? = null,
+    onToggleFavourite: ((BookVolume) -> Unit)? = null
 ) {
     val shelfBooks = remember(ratedBooks) {
-        ratedBooks.filter { it.vibe == ShelfVibe.LOVED || it.vibe == ShelfVibe.GOOD }
+        ratedBooks.filter { it.vibe == ShelfVibe.LOVED || it.vibe == ShelfVibe.GOOD || TasteEngine.isFavourite(it) }
+            .sortedByDescending { TasteEngine.isFavourite(it) }
     }
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -4331,10 +4442,22 @@ fun ReadingDnaAndPersonalityTab(
                 }
             }
 
-            // v2.8.1: the favourites as a real clothbound shelf (ReadingDnaShelf.kt).
+            // v3.1: how often the strongest matches were kept (shown once 3+ books rated 85%+ were acted on).
+            if (dnaAccuracy != null && dnaAccuracy.ready) {
+                item(key = "dna_accuracy") {
+                    DnaAccuracyCard(palette = palette, accuracy = dnaAccuracy, modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            // v2.8.1: the favourites as a real clothbound shelf (ReadingDnaShelf.kt). v3.1: no cap, hold to pin.
             if (shelfBooks.isNotEmpty()) {
-                item {
-                    ClothboundShelf(palette = palette, books = shelfBooks, modifier = Modifier.fillMaxWidth())
+                item(key = "clothbound_shelf") {
+                    ClothboundShelf(
+                        palette = palette,
+                        books = shelfBooks,
+                        modifier = Modifier.fillMaxWidth(),
+                        onToggleFavourite = onToggleFavourite
+                    )
                 }
             }
 

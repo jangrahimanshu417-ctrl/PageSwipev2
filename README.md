@@ -1,5 +1,9 @@
 # Leafwhirl - Android app (formerly PageSwipe)
 
+**Leafwhirl: Your Reading DNA. Books that know you.**
+
+Leafwhirl is a book-discovery app first: every swipe, rating and finished book teaches your Reading DNA, and the app uses it to find books that fit you. The **Book Pharmacy** (short stories for how you feel) is its standout extra, not the whole app.
+
 Native Kotlin, Jetpack Compose and Material 3 book discovery for Android phones, tablets and foldables. Requires Android 8.0 or newer. No Android Studio, API key or app account is needed to try the GitHub-built APK.
 
 V2 keeps the smooth, feature-rich base of the 14.0-Studio build and applies the V2 design: a deck that opens immediately, a 3D cover flip, stars-only AMOLED theme, and the Matchmaker tab.
@@ -46,6 +50,13 @@ If the workflow is missing, check step 9 of the upload guide. If your branch is 
 6. After installing, disable the temporary unknown-apps permission if you no longer need it.
 
 This APK is debug-signed for personal testing, not a Play Store release. GitHub debug keys may change across runs. If updating fails, **export a local JSON backup before uninstalling**, reinstall, then restore. Never upload signing keys, passwords or tokens.
+
+## New in v3.1
+
+- **Leaf-swirl opening:** on a cold start, a ring of small gold and green leaves swirls in around the Leafwhirl wordmark on parchment, with "Books that know you" beneath, then fades into the app (about 1.4 seconds; tap to skip). The app loads underneath at the same time, so nothing waits for it. It does not replay on rotation or when you come back to the app. With **Calm motion**, it is a short fade. On Android 12 and later, the system splash uses the same parchment colour, so there is no white flash.
+- **"Today's dose" widget:** long-press your home screen → Widgets → Leafwhirl → **Today's dose**. A parchment slip with a wax seal shows one Book Pharmacy pocket dose a day: the feeling, the title and its one-line takeaway. It changes shortly after midnight (and when you open the app on a new day). Tap it to open the Pharmacy tab.
+- **Predictive back:** on Android 13 and later (with predictive back on; standard on Android 15+), the book sheet on the Bookshelf and the Reading Desk shrink and round slightly as you drag the back gesture, so you can see where you are going. Let go to close, or drag back to cancel. Calm motion uses a simple fade.
+- Also in v3.1: an online dictionary fallback, read aloud, quiet rain and fireplace sounds, and four new painted rooms (Mountain Cabin, Seaside Reading Porch, Kyoto Tea Room and Night Train Cabin).
 
 ## Included V2 features
 

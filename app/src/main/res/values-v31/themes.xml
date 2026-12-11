@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- v3.1: Android 12+ system splash on the same parchment as the Leafwhirl opening (no white flash). -->
+    <style name="Theme.PageSwipe" parent="Base.Theme.PageSwipe">
+        <item name="android:windowSplashScreenBackground">@color/leafwhirl_parchment</item>
+    </style>
+</resources>

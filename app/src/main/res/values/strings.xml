@@ -8,4 +8,10 @@
     <string name="widget_tonight_placeholder_why">Open Leafwhirl and tonight\'s pick will appear here.</string>
     <string name="widget_tonight_open">Open Leafwhirl →</string>
     <string name="tile_quick_read_label">3 min read</string>
+    <string name="widget_dose_name">Today\'s dose</string>
+    <string name="widget_dose_description">One short Book Pharmacy dose a day, with the feeling it is for. Tap to open the Pharmacy.</string>
+    <string name="widget_dose_label">TODAY\'S DOSE</string>
+    <string name="widget_dose_placeholder_title">A small story for today</string>
+    <string name="widget_dose_placeholder_line">A one-minute read for how you feel, new every morning.</string>
+    <string name="widget_dose_placeholder_footer">Leafwhirl  ·  Book Pharmacy</string>
 </resources>

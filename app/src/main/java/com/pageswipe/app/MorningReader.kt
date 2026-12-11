@@ -1,10 +1,13 @@
 package com.pageswipe.app
 
 import android.os.SystemClock
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,20 +32,29 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -54,7 +66,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /** A text ready for the shared Morning reader. */
@@ -121,6 +136,39 @@ internal fun MorningReader(
     val latestLogged by rememberUpdatedState(onReadingLogged)
     val latestScrollSaved by rememberUpdatedState(onScrollSaved)
     val latestWords by rememberUpdatedState(text.words)
+
+    // v3.1.0: "Read it to me" reads the title, then the text; the sentence being read is softly highlighted
+    // and kept in view. Quiet sounds sit beside it.
+    val calmMotion = LocalRoomEffects.current.calmMotion
+    val readState = rememberReadAloudState()
+    val readAloudText = remember(text) { (listOf(text.title) + text.paragraphs).joinToString("\n\n") }
+    var readPlan by remember(text) { mutableStateOf<ReadAlongPlan?>(null) }
+    LaunchedEffect(text) {
+        readPlan = withContext(Dispatchers.Default) { ReadAlongPlan.build(text.title, text.paragraphs) }
+    }
+    val scope = rememberCoroutineScope()
+    val viewport = remember { floatArrayOf(0f, 0f) }
+    val follow: (Float, Float) -> Unit = remember(scroll, calmMotion) {
+        { top: Float, bottom: Float ->
+            val vTop = viewport[0]
+            val vHeight = viewport[1]
+            if (vHeight > 0f && !scroll.isScrollInProgress) {
+                val margin = vHeight * 0.12f
+                if (top < vTop + margin || bottom > vTop + vHeight - margin) {
+                    val target = (scroll.value + (top - vTop - vHeight * 0.28f)).roundToInt().coerceIn(0, scroll.maxValue)
+                    if (target != scroll.value) {
+                        scope.launch {
+                            if (calmMotion) {
+                                scroll.scrollTo(target)
+                            } else {
+                                scroll.animateScrollTo(target, tween(durationMillis = 520, easing = FastOutSlowInEasing))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumed by remember {
@@ -253,6 +301,10 @@ internal fun MorningReader(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .onGloballyPositioned { c ->
+                            viewport[0] = c.positionInRoot().y
+                            viewport[1] = c.size.height.toFloat()
+                        }
                 ) {
                     Column(
                         Modifier
@@ -296,7 +348,8 @@ internal fun MorningReader(
                             MorningOrnament(palette, Modifier.padding(vertical = 22.dp))
                             // v2.9.0: long-press a word for its meaning (WordLookupHost / LookupText in DictionaryCard.kt).
                             WordLookupHost(palette) {
-                                for (paragraph in text.paragraphs) {
+                                val plan = readPlan
+                                for ((index, paragraph) in text.paragraphs.withIndex()) {
                                     if (morningIsHeading(paragraph)) {
                                         Text(
                                             text = paragraph.trim(),
@@ -310,13 +363,14 @@ internal fun MorningReader(
                                                 .padding(top = 18.dp, bottom = 14.dp)
                                         )
                                     } else {
-                                        LookupText(
-                                            text = paragraph,
-                                            color = palette.primaryText,
-                                            fontFamily = FontFamily.Serif,
-                                            fontSize = textSize.sp,
-                                            lineHeight = (textSize * 1.6f).sp,
-                                            modifier = Modifier.padding(bottom = (textSize * 0.75f).dp)
+                                        ReadAlongParagraph(
+                                            paragraph = paragraph,
+                                            firstSentence = plan?.firstIndex?.getOrNull(index) ?: -1,
+                                            spans = plan?.spans?.getOrNull(index),
+                                            state = readState,
+                                            palette = palette,
+                                            textSize = textSize,
+                                            onFollow = follow
                                         )
                                     }
                                 }
@@ -339,6 +393,23 @@ internal fun MorningReader(
                         }
                     }
                 }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ReadAloudControl(text = readAloudText, palette = palette, calmMotion = calmMotion, state = readState)
+                        Spacer(Modifier.width(8.dp))
+                        QuietSoundsControl(palette = palette)
+                    }
+                }
                 val minutesLeft = ((text.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()
                 Text(
                     text = if (fraction >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left",
@@ -351,6 +422,95 @@ internal fun MorningReader(
                         .fillMaxWidth()
                         .padding(vertical = 10.dp)
                 )
+            }
+        }
+    }
+}
+
+/** Where each paragraph's sentences sit in the read-aloud text (the title's sentences come first). */
+private class ReadAlongPlan(val firstIndex: IntArray, val spans: List<List<IntRange>>) {
+    companion object {
+        fun build(title: String, paragraphs: List<String>): ReadAlongPlan {
+            var next = sentenceSpans(title).size
+            val first = IntArray(paragraphs.size)
+            val all = ArrayList<List<IntRange>>(paragraphs.size)
+            for ((i, p) in paragraphs.withIndex()) {
+                val s = sentenceSpans(p)
+                first[i] = next
+                all.add(s)
+                next += s.size
+            }
+            return ReadAlongPlan(first, all)
+        }
+    }
+}
+
+/**
+ * A reading paragraph. While Read it to me is on one of its sentences, that sentence gets a soft gold wash
+ * and is scrolled into view; otherwise it is the usual [LookupText] (long-press a word for its meaning).
+ */
+@Composable
+private fun ReadAlongParagraph(
+    paragraph: String,
+    firstSentence: Int,
+    spans: List<IntRange>?,
+    state: ReadAloudState,
+    palette: ThemePalette,
+    textSize: Float,
+    onFollow: (Float, Float) -> Unit,
+) {
+    val local by remember(state, firstSentence, spans) {
+        derivedStateOf {
+            val c = state.currentSentence
+            if (spans != null && firstSentence >= 0 && c >= firstSentence && c < firstSentence + spans.size) c - firstSentence else -1
+        }
+    }
+    val spacing = Modifier.padding(bottom = (textSize * 0.75f).dp)
+    if (local < 0 || spans == null) {
+        LookupText(
+            text = paragraph,
+            color = palette.primaryText,
+            fontFamily = FontFamily.Serif,
+            fontSize = textSize.sp,
+            lineHeight = (textSize * 1.6f).sp,
+            modifier = spacing
+        )
+    } else {
+        val span = spans[local]
+        val wash = palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.22f else 0.18f)
+        val shown = remember(paragraph, span, wash) {
+            buildAnnotatedString {
+                this.append(paragraph)
+                if (span.first >= 0 && span.last < paragraph.length) {
+                    this.addStyle(SpanStyle(background = wash), span.first, span.last + 1)
+                }
+            }
+        }
+        val layoutHolder = remember { arrayOfNulls<TextLayoutResult>(1) }
+        val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
+        Text(
+            text = shown,
+            color = palette.primaryText,
+            fontFamily = FontFamily.Serif,
+            fontSize = textSize.sp,
+            lineHeight = (textSize * 1.6f).sp,
+            onTextLayout = { result -> layoutHolder[0] = result },
+            modifier = spacing.onGloballyPositioned { coords -> coordsHolder[0] = coords }
+        )
+        LaunchedEffect(local, paragraph) {
+            withFrameNanos { }
+            val coords = coordsHolder[0]
+            val layout = layoutHolder[0]
+            if (coords != null && coords.isAttached) {
+                val y = coords.positionInRoot().y
+                val len = layout?.layoutInput?.text?.length ?: 0
+                val top = if (layout != null && span.first < len) layout.getLineTop(layout.getLineForOffset(span.first)) else 0f
+                val bottom = if (layout != null && span.last < len) {
+                    layout.getLineBottom(layout.getLineForOffset(span.last))
+                } else {
+                    coords.size.height.toFloat()
+                }
+                onFollow(y + top, y + bottom)
             }
         }
     }

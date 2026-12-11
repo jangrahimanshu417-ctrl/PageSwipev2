@@ -176,13 +176,19 @@ fun rememberRoomLightMix(theme: AppVisualTheme, lighting: RoomLighting, calmMoti
 fun roomBackdropRes(theme: AppVisualTheme, night: Boolean): Int? = when (theme) {
     AppVisualTheme.VINTAGE_STUDY -> if (night) R.drawable.room_vintage_study_night else R.drawable.room_vintage_study_day
     AppVisualTheme.BOTANICAL -> if (night) R.drawable.room_botanical_night else R.drawable.room_botanical_day
-    AppVisualTheme.GRAND_LIBRARY -> if (night) R.drawable.room_grand_library_night else R.drawable.room_grand_library_day
+    // v3.1: Grand Library and Castle Library are retired (saved values open the Enchanted Archive; their art is gone).
+    AppVisualTheme.GRAND_LIBRARY,
+    AppVisualTheme.CASTLE_LIBRARY,
     AppVisualTheme.ENCHANTED_ARCHIVE -> if (night) R.drawable.room_enchanted_archive_night else R.drawable.room_enchanted_archive_day
     AppVisualTheme.MONSOON_HAVELI -> if (night) R.drawable.room_monsoon_haveli_night else R.drawable.room_monsoon_haveli_day
     AppVisualTheme.PARIS_BOOKSHOP -> if (night) R.drawable.room_paris_bookshop_night else R.drawable.room_paris_bookshop_day
     AppVisualTheme.SCRIPTORIUM -> if (night) R.drawable.room_scriptorium_night else R.drawable.room_scriptorium_day
     AppVisualTheme.ART_DECO_SALON -> if (night) R.drawable.room_art_deco_salon_night else R.drawable.room_art_deco_salon_day
-    AppVisualTheme.CASTLE_LIBRARY -> if (night) R.drawable.room_castle_library_night else R.drawable.room_castle_library_day
+    AppVisualTheme.MOUNTAIN_CABIN -> if (night) R.drawable.room_mountain_cabin_night else R.drawable.room_mountain_cabin_day
+    AppVisualTheme.SEASIDE_PORCH -> if (night) R.drawable.room_seaside_porch_night else R.drawable.room_seaside_porch_day
+    AppVisualTheme.KYOTO_TEA_ROOM -> if (night) R.drawable.room_kyoto_tea_room_night else R.drawable.room_kyoto_tea_room_day
+    AppVisualTheme.NIGHT_TRAIN -> if (night) R.drawable.room_night_train_night else R.drawable.room_night_train_day
+    AppVisualTheme.ANSH_STUDY -> if (night) R.drawable.room_ansh_study_night else R.drawable.room_ansh_study_day
     AppVisualTheme.CLEAN_MODERN,
     AppVisualTheme.MIDNIGHT,
     AppVisualTheme.AMOLED_STARS -> null

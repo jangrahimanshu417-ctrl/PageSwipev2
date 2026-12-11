@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -296,7 +298,9 @@ fun ForYouRowsSection(
     hiddenIds: Set<String>,
     palette: ThemePalette,
     onOpen: (ForYouRowItem) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // v3.1: "Still learning · N ratings" beside the match % while the Reading DNA has few ratings.
+    learningNote: String? = null
 ) {
     val visible = rows.map { row -> row.copy(items = row.items.filter { it.book.id !in hiddenIds }) }
         .filter { it.items.size >= 3 }
@@ -314,6 +318,15 @@ fun ForYouRowsSection(
                 modifier = Modifier.weight(1f)
             )
             SectionLabel("Tap a cover", palette, color = palette.secondaryText)
+        }
+        if (learningNote != null) {
+            Text(
+                "Match % · $learningNote",
+                fontFamily = FontFamily.Serif,
+                fontStyle = FontStyle.Italic,
+                fontSize = 11.sp,
+                color = palette.secondaryText
+            )
         }
         visible.forEach { row ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -410,10 +423,13 @@ fun RowBookDetailDialog(
     onDismiss: () -> Unit,
     onWantToRead: (BookVolume) -> Unit,
     onNotInterested: (BookVolume) -> Unit,
-    onAlreadyRead: (BookVolume) -> Unit
+    onAlreadyRead: (BookVolume) -> Unit,
+    learningNote: String? = null
 ) {
     val book = item.book
     var opening by remember(book.id) { mutableStateOf(false) }
+    // v3.1: opening a book's details makes a later "Not interested" a considered pass (not a glance).
+    LaunchedEffect(book.id) { SwipeDwell.detailsOpened(book.id) }
     val accent = rememberAnimatedCoverAccent(book, palette)
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
@@ -456,7 +472,11 @@ fun RowBookDetailDialog(
                         .padding(start = 20.dp, end = 6.dp, top = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SectionLabel("${item.matchPercent}% match", palette, modifier = Modifier.weight(1f))
+                    SectionLabel(
+                        if (learningNote == null) "${item.matchPercent}% match" else "${item.matchPercent}% · $learningNote",
+                        palette,
+                        modifier = Modifier.weight(1f)
+                    )
                     IconButton(onClick = onDismiss, modifier = Modifier.size(42.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.secondaryText)
                     }

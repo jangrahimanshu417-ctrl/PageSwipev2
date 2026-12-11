@@ -144,7 +144,7 @@ private fun DrawScope.drawSleepingCat(cx: Float, baseY: Float, u: Float, fur: Co
     drawCircle(ink.copy(alpha = 0.8f), radius = 1.2f * u, center = Offset(hx - hr * 0.08f, hy + hr * 0.25f))
 }
 
-private fun DrawScope.drawSleepingOwl(cx: Float, baseY: Float, u: Float, feathers: Color, ink: Color, breath: Float) {
+internal fun DrawScope.drawSleepingOwl(cx: Float, baseY: Float, u: Float, feathers: Color, ink: Color, breath: Float) {
     val bodyW = 30f * u
     val bodyH = 40f * u
     val swell = 1f + breath * 0.035f

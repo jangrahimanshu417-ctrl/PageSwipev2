@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.PageSwipe" parent="android:style/Theme.Material.NoActionBar">
+    <!-- v3.1: the app theme's items live in Base.Theme.PageSwipe so values-v31 can add the splash colour. -->
+    <style name="Base.Theme.PageSwipe" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:colorAccent">#C6A568</item>
+        <item name="android:windowBackground">@color/leafwhirl_parchment</item>
     </style>
+
+    <style name="Theme.PageSwipe" parent="Base.Theme.PageSwipe" />
 </resources>

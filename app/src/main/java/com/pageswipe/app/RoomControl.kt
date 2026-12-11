@@ -96,6 +96,8 @@ fun RoomControlButton(
     val view = LocalRoomView.current
     var open by remember { mutableStateOf(false) }
     var closedAt by remember { mutableLongStateOf(0L) }
+    // v3.1 lamp-chain trick: seven quick pulls spell ANSH in stars (RoomEggs.kt).
+    var constellation by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val position = remember(density) {
         with(density) { LampPopoverPosition(gapPx = 8.dp.roundToPx(), marginPx = 10.dp.roundToPx()) }
@@ -146,12 +148,24 @@ fun RoomControlButton(
                     night = night,
                     lighting = lighting,
                     onSetLighting = onSetLighting,
-                    onPullChain = onPullChain
+                    onPullChain = onPullChain,
+                    onSecretPulls = {
+                        open = false
+                        closedAt = SystemClock.uptimeMillis()
+                        constellation = true
+                    }
                 )
             }
         }
+        if (constellation) {
+            AnshConstellationMoment(calmMotion = calmMotion, onDone = { constellation = false })
+        }
     }
 }
+
+/** Pulls of the lamp chain count as "quick" when each comes within this long of the last. */
+private const val QUICK_PULL_MS = 600L
+private const val SECRET_PULLS = 7
 
 @Composable
 private fun RoomPanel(
@@ -160,10 +174,12 @@ private fun RoomPanel(
     night: Boolean,
     lighting: RoomLighting,
     onSetLighting: (RoomLighting) -> Unit,
-    onPullChain: () -> Unit
+    onPullChain: () -> Unit,
+    onSecretPulls: () -> Unit
 ) {
     val view = LocalRoomView.current
     val androidView = LocalView.current
+    val pulls = remember { longArrayOf(0L, 0L) } // [count, time of the last pull]
     val scope = rememberCoroutineScope()
     val appear = remember { Animatable(if (calmMotion) 1f else 0f) }
     LaunchedEffect(Unit) {
@@ -245,7 +261,18 @@ private fun RoomPanel(
                 PullChainLamp(
                     night = night,
                     calmMotion = calmMotion,
-                    onPull = { _ -> onPullChain() },
+                    onPull = { _ ->
+                        val now = SystemClock.uptimeMillis()
+                        pulls[0] = if (now - pulls[1] <= QUICK_PULL_MS) pulls[0] + 1L else 1L
+                        pulls[1] = now
+                        if (pulls[0] >= SECRET_PULLS) {
+                            // The seventh pull leaves the light as it was and darkens the room for the stars.
+                            pulls[0] = 0L
+                            onSecretPulls()
+                        } else {
+                            onPullChain()
+                        }
+                    },
                     modifier = Modifier.padding(bottom = 2.dp)
                 )
             }

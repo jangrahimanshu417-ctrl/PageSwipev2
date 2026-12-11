@@ -327,6 +327,11 @@ private fun shaftFor(theme: AppVisualTheme): ShaftSpec = when (theme) {
     AppVisualTheme.SCRIPTORIUM -> ShaftSpec(0.42f, 0.12f, 0.60f, 0.12f, 58f, 0.95f, 1.6f, 1, 0.26f, 0.14f)
     AppVisualTheme.ART_DECO_SALON -> ShaftSpec(0.76f, 0.14f, 0.76f, 0.82f, 172f, 0.55f, 1.3f, 4, 0.15f, 0.03f)
     AppVisualTheme.CASTLE_LIBRARY -> ShaftSpec(0.24f, 0.06f, 0.32f, 0.30f, 52f, 0.62f, 1.5f, 2, 0.22f, 0.13f)
+    AppVisualTheme.MOUNTAIN_CABIN -> ShaftSpec(0.30f, 0.12f, 0.72f, 0.12f, 100f, 0.60f, 1.3f, 3, 0.14f, 0.09f)
+    AppVisualTheme.SEASIDE_PORCH -> ShaftSpec(0.70f, 0.05f, 0.96f, 0.05f, 122f, 0.70f, 1.4f, 2, 0.16f, 0.07f)
+    AppVisualTheme.KYOTO_TEA_ROOM -> ShaftSpec(0.52f, 0.14f, 0.96f, 0.14f, 150f, 0.50f, 1.2f, 3, 0.10f, 0.05f)
+    AppVisualTheme.NIGHT_TRAIN -> ShaftSpec(0.14f, 0.18f, 0.86f, 0.18f, 95f, 0.40f, 1.2f, 3, 0.12f, 0.04f)
+    AppVisualTheme.ANSH_STUDY -> ShaftSpec(0.10f, 0.08f, 0.10f, 0.40f, 25f, 0.70f, 1.4f, 2, 0.16f, 0.06f)
     AppVisualTheme.CLEAN_MODERN,
     AppVisualTheme.MIDNIGHT,
     AppVisualTheme.AMOLED_STARS -> ShaftSpec(0.5f, 0f, 0.5f, 0f, 90f, 0f, 1f, 1, 0f, 0f)
@@ -338,6 +343,11 @@ private fun dustCountFor(theme: AppVisualTheme): Int = when (theme) {
     AppVisualTheme.ENCHANTED_ARCHIVE -> 20
     AppVisualTheme.MONSOON_HAVELI -> 16
     AppVisualTheme.BOTANICAL -> 36
+    AppVisualTheme.MOUNTAIN_CABIN -> 20
+    AppVisualTheme.SEASIDE_PORCH -> 24
+    AppVisualTheme.KYOTO_TEA_ROOM -> 14
+    AppVisualTheme.NIGHT_TRAIN -> 12
+    AppVisualTheme.ANSH_STUDY -> 30
     else -> 36
 }
 
@@ -391,6 +401,14 @@ private class LifeCache(val w: Float, val h: Float, val dp: Float, theme: AppVis
     val firefly = unitGlow(Color(0xFFE4FF8A))
     val white = unitGlow(Color.White)
     val gold = unitGlow(Color(0xFFFFE08A))
+    /** v3.1: a soft vertical band of light (unit width, drawn under translate + scale) for the seaside breeze. */
+    val band = Brush.horizontalGradient(
+        0f to Color.Transparent,
+        0.5f to Color(0xFFFFF8E6),
+        1f to Color.Transparent,
+        startX = 0f,
+        endX = 1f
+    )
 
     val flameOuter = Path().apply {
         moveTo(0f, -1f)
@@ -554,6 +572,11 @@ private fun RoomLifeLayer(
                     AppVisualTheme.SCRIPTORIUM -> lifeScriptorium(c, particles, t, n, calm)
                     AppVisualTheme.ART_DECO_SALON -> lifeArtDecoSalon(c, particles, t, n, calm, px, py)
                     AppVisualTheme.CASTLE_LIBRARY -> lifeCastleLibrary(c, particles, t, n, calm, px, py)
+                    AppVisualTheme.MOUNTAIN_CABIN -> lifeMountainCabin(c, particles, t, n, calm)
+                    AppVisualTheme.SEASIDE_PORCH -> lifeSeasidePorch(c, particles, t, n, calm)
+                    AppVisualTheme.KYOTO_TEA_ROOM -> lifeKyotoTeaRoom(c, particles, t, n, calm)
+                    AppVisualTheme.NIGHT_TRAIN -> lifeNightTrain(c, particles, t, n, calm)
+                    AppVisualTheme.ANSH_STUDY -> lifeAnshStudy(c, particles, t, n, calm)
                     AppVisualTheme.CLEAN_MODERN,
                     AppVisualTheme.MIDNIGHT,
                     AppVisualTheme.AMOLED_STARS -> Unit
@@ -1476,5 +1499,201 @@ private fun DrawScope.drawOwlSilhouette(c: LifeCache, x: Float, y: Float, lift: 
         drawPath(c.work, color)
         drawOval(color, topLeft = Offset(-2.6f * d, -2.5f * d), size = Size(5.2f * d, 7.5f * d))
         drawCircle(color, radius = 2.2f * d, center = Offset(0f, -3.2f * d))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v3.1 rooms. Anchors are fractions of the 2:3 painting (window, hearth, sea, garden, lamp); tune them here
+// if a painting places its window or lamp elsewhere. Everything uses the preset particles from P_ROOM on.
+// ---------------------------------------------------------------------------
+
+/** Mountain Cabin: snow drifting past the window, the hearth's glow breathing, a few embers rising. */
+private fun DrawScope.lifeMountainCabin(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
+    val f = c.fit
+    val left = f.x(0.30f)
+    val top = f.y(0.10f)
+    val right = f.x(0.72f)
+    val bottom = f.y(0.42f)
+    val aw = right - left
+    val ah = bottom - top
+    // Snow light at the window: pale by day, moon-blue at night.
+    glow(c.cool, (left + right) / 2f, top + ah * 0.45f, 0.22f * f.dw, 0.08f + 0.12f * n)
+    if (!calm) {
+        val flake = androidx.compose.ui.graphics.lerp(Color.White, Color(0xFFDCE6FF), n)
+        clipRect(left = left, top = top, right = right, bottom = bottom) {
+            for (i in 0 until 34) {
+                val j = P_ROOM + i
+                val sp = p.s[j]
+                val fall = wrap01(p.b[j] + t * 0.035f * sp)
+                val x = left + wrap01(p.a[j] + t * 0.004f + sin(t * 0.4f * sp + p.ph[j]) * 0.03f) * aw
+                val y = top + fall * ah
+                val r = (0.9f + 1.3f * p.a[(j + 7) % P_COUNT]) * c.dp
+                drawCircle(flake.copy(alpha = (0.50f + 0.35f * p.b[j]).coerceIn(0f, 1f)), radius = r, center = Offset(x, y))
+            }
+        }
+    }
+    // The hearth at the lower left.
+    val hx = f.x(0.20f)
+    val hy = f.y(0.70f)
+    val fl = if (calm) 0.88f else flick(t, 3.3f)
+    glow(c.amber, hx, hy - 0.03f * f.dh, 0.24f * f.dw * (0.92f + 0.08f * fl), (0.18f + 0.30f * n) * fl)
+    glow(c.amber, hx, hy, 0.07f * f.dw, (0.30f + 0.30f * n) * fl)
+    if (!calm) {
+        for (i in 0 until 7) {
+            val j = P_ROOM + 40 + i
+            val u = wrap01(p.a[j] + t * 0.16f * p.s[j])
+            val x = hx + (p.b[j] - 0.5f) * 0.06f * f.dw + sin(t * 1.7f + p.ph[j]) * 4f * c.dp * u
+            val y = hy - u * 0.12f * f.dh
+            drawCircle(Color(0xFFFFB45A).copy(alpha = (0.75f * (1f - u)).coerceIn(0f, 1f)), radius = 1.1f * c.dp, center = Offset(x, y))
+        }
+    }
+}
+
+/** Seaside Porch: slow swells and glints on the sea, and now and then a breeze of light across the porch. */
+private fun DrawScope.lifeSeasidePorch(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
+    val f = c.fit
+    val seaTop = f.y(0.30f)
+    val sh = f.y(0.50f) - seaTop
+    val left = f.x(0f)
+    val aw = f.x(1f) - left
+    // The moon's path on the water at night.
+    glow(c.cool, f.x(0.62f), f.y(0.24f), 0.08f * f.dw, 0.32f * n)
+    if (calm) return
+    val glint = androidx.compose.ui.graphics.lerp(Color(0xFFFFF6DC), Color(0xFFDCE6FF), n)
+    for (k in 0 until 4) {
+        val u = wrap01(t * 0.025f + k * 0.25f)
+        val y = seaTop + u * sh
+        val a = 0.10f * sin(u * PI.toFloat()) * (1f - 0.4f * n)
+        drawLine(
+            glint.copy(alpha = a.coerceIn(0f, 1f)),
+            Offset(left, y),
+            Offset(left + aw, y + sin(t * 0.3f + k) * 2f * c.dp),
+            strokeWidth = (1f + 1.5f * u) * c.dp
+        )
+    }
+    for (i in 0 until 30) {
+        val j = P_ROOM + i
+        val tw = sin(t * (1.1f + p.s[j]) + p.ph[j])
+        if (tw > 0.35f) {
+            val k = (tw - 0.35f) / 0.65f
+            val x = left + wrap01(p.a[j] + t * 0.003f * p.s[j]) * aw
+            val y = seaTop + p.b[j] * sh
+            val half = (2f + 4f * p.b[j]) * c.dp
+            drawLine(glint.copy(alpha = (0.55f * k).coerceIn(0f, 1f)), Offset(x - half, y), Offset(x + half, y), strokeWidth = 1f * c.dp)
+        }
+    }
+    val local = t % 23f
+    if (local < 5f) {
+        val u = local / 5f
+        val env = sin(u * PI.toFloat())
+        val bandW = 0.5f * c.w
+        val x = -bandW + u * (c.w + bandW)
+        translate(left = x, top = 0f) {
+            scale(scaleX = bandW, scaleY = 1f, pivot = Offset.Zero) {
+                drawRect(c.band, topLeft = Offset.Zero, size = Size(1f, c.h), alpha = (0.07f * env * (1f - 0.6f * n)).coerceIn(0f, 1f))
+            }
+        }
+    }
+}
+
+/** Kyoto Tea Room: fine rain over the garden beyond the screens, a rare ripple, the stone lantern at night. */
+private fun DrawScope.lifeKyotoTeaRoom(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
+    val f = c.fit
+    val lf = if (calm) 0.9f else flick(t, 5.7f)
+    glow(c.amber, f.x(0.80f), f.y(0.55f), 0.07f * f.dw, 0.42f * n * lf)
+    if (calm) return
+    val left = f.x(0.52f)
+    val top = f.y(0.12f)
+    val right = f.x(0.96f)
+    val bottom = f.y(0.62f)
+    val aw = right - left
+    val ah = bottom - top
+    val rain = androidx.compose.ui.graphics.lerp(Color(0xFFEAF2FF), Color(0xFFBFD0FF), n)
+    clipRect(left = left, top = top, right = right, bottom = bottom) {
+        for (i in 0 until 32) {
+            val j = P_ROOM + i
+            val fall = wrap01(p.b[j] + t * 0.75f * p.s[j])
+            val x = left + p.a[j] * aw
+            val y = top + fall * ah
+            drawLine(rain.copy(alpha = 0.14f + 0.08f * n), Offset(x, y), Offset(x - 0.6f * c.dp, y + 11f * c.dp), strokeWidth = 0.6f * c.dp)
+        }
+    }
+    val period = 9f
+    val cycle = floor(t / period)
+    val u = (t - cycle * period) / 2.4f
+    if (u < 1.25f) {
+        val x = f.x(0.62f + 0.26f * hash1(cycle * 3.1f))
+        val y = f.y(0.60f + 0.04f * hash1(cycle * 5.3f + 1f))
+        for (ring in 0 until 2) {
+            val uu = u - ring * 0.25f
+            if (uu > 0f && uu < 1f) {
+                val r = (2f + 18f * uu) * c.dp
+                drawOval(
+                    Color.White.copy(alpha = (0.32f * (1f - uu)).coerceIn(0f, 1f)),
+                    topLeft = Offset(x - r, y - r * 0.3f),
+                    size = Size(2f * r, 0.6f * r),
+                    style = c.stroke1
+                )
+            }
+        }
+    }
+}
+
+/** Night Train: lights of the night sliding past the window, the reading lamp swaying with the rails. */
+private fun DrawScope.lifeNightTrain(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
+    val f = c.fit
+    val sway = if (calm) 0f else (sin(t * 1.3f) * 0.006f + sin(t * 3.1f) * 0.002f) * f.dw
+    val lx = f.x(0.80f) + sway
+    val ly = f.y(0.50f)
+    val hum = if (calm) 1f else 0.94f + 0.06f * sin(t * 2.3f)
+    glow(c.amber, lx, ly, 0.20f * f.dw, (0.16f + 0.38f * n) * hum)
+    glow(c.amber, lx, ly, 0.04f * f.dw, (0.28f + 0.40f * n) * hum)
+    if (calm) return
+    val left = f.x(0.14f)
+    val top = f.y(0.16f)
+    val right = f.x(0.86f)
+    val bottom = f.y(0.46f)
+    val aw = right - left
+    val ah = bottom - top
+    val warm = Color(0xFFFFD58A)
+    val coolLight = Color(0xFFCFE0FF)
+    clipRect(left = left, top = top, right = right, bottom = bottom) {
+        for (i in 0 until 10) {
+            val j = P_ROOM + i
+            val u = wrap01(p.a[j] + t * (0.10f + 0.16f * p.s[j]))
+            val len = (0.10f + 0.25f * p.b[j]) * aw
+            val x = right + len - u * (aw + 2f * len)
+            val y = top + (0.15f + 0.8f * p.b[(j + 11) % P_COUNT]) * ah
+            val col = if (i % 3 == 0) coolLight else warm
+            val a = (0.18f + 0.36f * n) * (0.6f + 0.4f * p.a[(j + 5) % P_COUNT])
+            drawLine(col.copy(alpha = a.coerceIn(0f, 1f)), Offset(x, y), Offset(x + len, y), strokeWidth = (1.2f + 0.8f * p.s[j]) * c.dp, cap = StrokeCap.Round)
+        }
+        // Now and then a station's platform lights wash past.
+        val local = t % 31f
+        if (local < 1.6f) {
+            val env = sin(local / 1.6f * PI.toFloat())
+            drawRect(Color(0xFFFFE2A8).copy(alpha = ((0.05f + 0.06f * n) * env).coerceIn(0f, 1f)), topLeft = Offset(left, top), size = Size(aw, ah))
+        }
+    }
+}
+
+/** Ansh's Study: the desk lamp's glow, breathing very slightly, and a few dust motes turning in its light. */
+private fun DrawScope.lifeAnshStudy(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
+    val f = c.fit
+    val lx = f.x(0.70f)
+    val ly = f.y(0.46f)
+    val hum = if (calm) 1f else 0.95f + 0.03f * sin(t * 0.9f) + 0.02f * sin(t * 2.7f)
+    glow(c.amber, lx, ly + 0.06f * f.dh, 0.30f * f.dw, (0.12f + 0.30f * n) * hum)
+    glow(c.gold, lx, ly, 0.05f * f.dw, (0.28f + 0.40f * n) * hum)
+    if (calm) return
+    for (i in 0 until 14) {
+        val j = P_ROOM + i
+        val sp = p.s[j]
+        val ang = p.ph[j] + t * 0.05f * sp
+        val rad = (0.04f + 0.14f * p.a[j]) * f.dw
+        val x = lx + cos(ang) * rad + sin(t * 0.3f * sp + p.ph[j]) * 6f * c.dp
+        val y = ly + 0.06f * f.dh + sin(ang * 0.8f) * rad * 0.8f + (wrap01(p.b[j] - t * 0.01f * sp) - 0.5f) * 0.10f * f.dh
+        val tw = 0.5f + 0.5f * abs(sin(t * 0.7f * sp + p.ph[j]))
+        drawCircle(Color(0xFFFFE8B8).copy(alpha = (0.5f * tw).coerceIn(0f, 1f)), radius = (0.8f + 0.8f * p.b[j]) * c.dp, center = Offset(x, y))
     }
 }

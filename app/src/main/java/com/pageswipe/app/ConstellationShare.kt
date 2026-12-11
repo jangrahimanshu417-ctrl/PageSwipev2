@@ -220,7 +220,7 @@ object ReadingSkyShare {
         }
 
         val footer = ShareImage.paint(look.brass.toArgb(), 24f, serif = true, italic = true).apply { letterSpacing = 0.08f }
-        ShareImage.drawCentered(canvas, "Leafwhirl", wf / 2f, hf - 64f, footer)
+        ShareImage.drawCentered(canvas, "Leafwhirl · Books that know you", wf / 2f, hf - 64f, footer)
         return bmp
     }
 }

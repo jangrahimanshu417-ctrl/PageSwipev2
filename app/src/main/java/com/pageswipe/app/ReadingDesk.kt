@@ -313,6 +313,26 @@ private fun deskLookFor(theme: AppVisualTheme): DeskLook = when (theme) {
         top = Color(0xFF4A3024), bottom = Color(0xFF241610), grain = Color(0xFF140A06),
         glow = Color(0xFFFFCF7A), lamp = true, leafShadow = false, stars = false
     )
+    AppVisualTheme.MOUNTAIN_CABIN -> DeskLook(
+        top = Color(0xFF9A6A40), bottom = Color(0xFF6E4626), grain = Color(0xFF4A2A14),
+        glow = Color(0xFFFFB36A), lamp = true, leafShadow = false, stars = false
+    )
+    AppVisualTheme.SEASIDE_PORCH -> DeskLook(
+        top = Color(0xFFF0ECE2), bottom = Color(0xFFD9D3C4), grain = Color(0xFFA8A090),
+        glow = Color(0xFFFFFDF2), lamp = false, leafShadow = false, stars = false
+    )
+    AppVisualTheme.KYOTO_TEA_ROOM -> DeskLook(
+        top = Color(0xFFD9C89A), bottom = Color(0xFFBFAA78), grain = Color(0xFF8A7448),
+        glow = Color(0xFFFFF4D6), lamp = false, leafShadow = true, stars = false
+    )
+    AppVisualTheme.NIGHT_TRAIN -> DeskLook(
+        top = Color(0xFF5A3420), bottom = Color(0xFF2E1A0E), grain = Color(0xFF1A0E06),
+        glow = Color(0xFFFFD58A), lamp = true, leafShadow = false, stars = false
+    )
+    AppVisualTheme.ANSH_STUDY -> DeskLook(
+        top = Color(0xFF4E3220), bottom = Color(0xFF26160C), grain = Color(0xFF140A04),
+        glow = Color(0xFFF7D894), lamp = true, leafShadow = false, stars = false
+    )
 }
 
 private fun DrawScope.drawDeskSurface(look: DeskLook, seed: Int) {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,9 +48,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -70,8 +74,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
@@ -492,6 +498,7 @@ internal fun PharmacyStoryReader(
     isFavourite: Boolean = false,
     onToggleFavourite: (() -> Unit)? = null,
     shareFeelingLabel: String? = null,
+    originRect: Rect? = null,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -513,7 +520,17 @@ internal fun PharmacyStoryReader(
     var readerHidden by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     // v3.0.0: the painted StoryOpening plays once per story (only when the reader has art, i.e. the Pharmacy tab).
-    var openedId by remember { mutableStateOf<String?>(null) }
+    // v3.1.0: opened from a tile on the Pharmacy home, the tile's painting grows into the header instead (once,
+    // for the first story; with calm motion the usual fade-in opening plays).
+    val growFor: String? = remember { if (originRect != null && artKey != null && !calmMotion) story.id else null }
+    var openedId by remember { mutableStateOf<String?>(growFor) }
+    val grow = remember { Animatable(0f) }
+    val growAlpha = remember { Animatable(1f) }
+    val headerAlpha = remember { Animatable(if (growFor != null) 0f else 1f) }
+    val backdropAlpha = remember { Animatable(if (growFor != null) 0f else 1f) }
+    val headerRect = remember { arrayOfNulls<Rect>(1) }
+    var headerKnown by remember { mutableStateOf(false) }
+    var growDone by remember { mutableStateOf(growFor == null) }
     val contentAlpha = remember { Animatable(if (calmMotion) 1f else 0f) }
     val rise = with(LocalDensity.current) { 12.dp.toPx() }
     val latestLogged by rememberUpdatedState(onReadingLogged)
@@ -559,6 +576,16 @@ internal fun PharmacyStoryReader(
     LaunchedEffect(Unit) {
         SoftChime.prepare()
     }
+    LaunchedEffect(growFor) {
+        if (growFor == null) return@LaunchedEffect
+        launch { backdropAlpha.animateTo(1f, tween(durationMillis = 360, easing = FastOutSlowInEasing)) }
+        val known: Boolean? = withTimeoutOrNull(800L) { snapshotFlow { headerKnown }.first { it } }
+        if (known == true) grow.animateTo(1f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
+        headerAlpha.snapTo(1f)
+        if (known == true) growAlpha.animateTo(0f, tween(durationMillis = 220))
+        backdropAlpha.snapTo(1f)
+        growDone = true
+    }
     LaunchedEffect(story.id) {
         scroll.scrollTo(0)
         fraction = 0f
@@ -587,6 +614,8 @@ internal fun PharmacyStoryReader(
     // "Yes, thanks": log the reading now, then play the full-screen celebration; it closes the reader when done.
     fun celebrate() {
         if (closed[0] || celebrating) return
+        // v3.1.0: one more flower in the "Lighter days" garden (PharmacyGarden.kt).
+        LighterDays.record(context, moodKey)
         logTimed()
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         celebrating = true
@@ -615,6 +644,8 @@ internal fun PharmacyStoryReader(
         }
     }
 
+    val readAloudText: String = remember(story.id) { pharmacyReadAloudText(story) }
+
     fun setSize(newSize: Float) {
         val s = newSize.coerceIn(PHARMACY_TEXT_MIN, PHARMACY_TEXT_MAX)
         if (s == textSize) return
@@ -629,6 +660,7 @@ internal fun PharmacyStoryReader(
                 Box(
                     Modifier
                         .fillMaxSize()
+                        .graphicsLayer { alpha = backdropAlpha.value }
                         .background(Brush.verticalGradient(listOf(palette.pageSurface, palette.pageSecondary)))
                 ) {
                     Column(Modifier.fillMaxSize()) {
@@ -680,6 +712,29 @@ internal fun PharmacyStoryReader(
                             Spacer(Modifier.width(6.dp))
                             PharmacySizeButton(palette, "A+", 17) { setSize(textSize + 1.5f) }
                         }
+                        // v3.1.0: "Read it to me" and quiet rain / fireplace (ReadAloud.kt, QuietSounds.kt).
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 12.dp, bottom = 6.dp),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                key(story.id) {
+                                    ReadAloudControl(
+                                        text = readAloudText,
+                                        palette = palette,
+                                        calmMotion = calmMotion,
+                                        modifier = Modifier
+                                    )
+                                }
+                                QuietSoundsControl(palette = palette, modifier = Modifier)
+                            }
+                        }
                         Box(
                             Modifier
                                 .fillMaxWidth()
@@ -710,7 +765,8 @@ internal fun PharmacyStoryReader(
                                         .fillMaxWidth()
                                         .graphicsLayer {
                                             alpha = contentAlpha.value
-                                            translationY = (1f - contentAlpha.value) * rise
+                                            // While the painting grows into the header, the page doesn't rise (the header stays put).
+                                            translationY = if (growDone) (1f - contentAlpha.value) * rise else 0f
                                         }
                                         .padding(horizontal = 26.dp, vertical = 28.dp)
                                 ) {
@@ -718,7 +774,15 @@ internal fun PharmacyStoryReader(
                                         // v3.0.0: pharmart's painted header (PharmacyArt.kt), fading into the page.
                                         PharmacyArtHeader(
                                             key = artKey,
-                                            modifier = Modifier.clip(RoundedCornerShape(22.dp)),
+                                            modifier = Modifier
+                                                .onGloballyPositioned { coords ->
+                                                    if (!growDone) {
+                                                        headerRect[0] = coords.boundsInWindow()
+                                                        if (!headerKnown) headerKnown = true
+                                                    }
+                                                }
+                                                .graphicsLayer { alpha = headerAlpha.value }
+                                                .clip(RoundedCornerShape(22.dp)),
                                             height = 230.dp,
                                             calmMotion = calmMotion,
                                             fadeTo = palette.pageSurface
@@ -794,6 +858,19 @@ internal fun PharmacyStoryReader(
                         )
                     }
                 }
+            }
+            val growKey = artKey
+            val growOrigin = originRect
+            val growTarget = if (headerKnown) headerRect[0] else null
+            if (growFor != null && !growDone && growKey != null && growOrigin != null && growTarget != null) {
+                PaintingGrowOverlay(
+                    artKey = growKey,
+                    origin = growOrigin,
+                    header = growTarget,
+                    progress = { grow.value },
+                    opacity = { growAlpha.value },
+                    fadeTo = palette.pageSurface
+                )
             }
             val openingKey = artKey
             if (openingKey != null && openedId != story.id && !readerHidden && !celebrating) {
@@ -1040,4 +1117,21 @@ private fun PharmacySizeButton(palette: ThemePalette, label: String, size: Int, 
     ) {
         Text(label, color = palette.primaryText, fontFamily = FontFamily.Serif, fontSize = size.sp)
     }
+}
+
+/** v3.1.0: the story as one plain text for "Read it to me": title, paragraphs, then the takeaway and the small thing to try. */
+private fun pharmacyReadAloudText(story: PharmacyStory): String {
+    val sb = StringBuilder()
+    val title = story.title.trim()
+    if (title.isNotEmpty()) {
+        sb.append(title)
+        if (title.last() !in ".!?…") sb.append('.')
+        sb.append("\n\n")
+    }
+    for (p in story.paragraphs) {
+        if (p.isNotBlank()) sb.append(p.trim()).append("\n\n")
+    }
+    if (story.takeaway.isNotBlank()) sb.append("Take this with you. ").append(story.takeaway.trim()).append("\n\n")
+    if (story.tryThis.isNotBlank()) sb.append("Try this now. ").append(story.tryThis.trim())
+    return sb.toString().trim()
 }

@@ -604,6 +604,10 @@ fun TakeawayReveal(
     val tuck = with(density) { 26.dp.toPx() }
     val tagShift = with(density) { 56.dp.toPx() }
     val envH = 64.dp
+    // v3.1.0: the slip's paper keeps an empty "tuck" foot inside the pocket; every line of text stays at least
+    // 8dp above the pocket's mouth at any text size or line count (the slip simply grows taller).
+    val slipOuterBottom = 30.dp
+    val slipFoot = envH - slipOuterBottom + 12.dp
 
     LaunchedEffect(play, take, calmMotion) {
         if (!play) return@LaunchedEffect
@@ -662,7 +666,7 @@ fun TakeawayReveal(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 30.dp)
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = slipOuterBottom)
                     .onSizeChanged { slipH.intValue = it.height }
                     .graphicsLayer {
                         val v = slide.value
@@ -678,7 +682,8 @@ fun TakeawayReveal(
                         .drawBehind {
                             val step = (textSize.value * 1.5f).dp.toPx()
                             var y = 46.dp.toPx() + step
-                            while (y < size.height - 6.dp.toPx()) {
+                            val ruleEnd = size.height - slipFoot.toPx() + 4.dp.toPx()
+                            while (y < ruleEnd) {
                                 drawLine(SLIP_RULE, Offset(14.dp.toPx(), y), Offset(size.width - 14.dp.toPx(), y), strokeWidth = 0.7f, alpha = 0.45f)
                                 y += step
                             }
@@ -686,7 +691,7 @@ fun TakeawayReveal(
                             drawLine(SLIP_MARGIN, Offset(mx, 0f), Offset(mx, size.height), strokeWidth = 0.8f, alpha = 0.55f)
                             drawRect(Color(0xFFE6D8BC), style = Stroke(width = 1f), alpha = 0.9f)
                         }
-                        .padding(start = 40.dp, end = 22.dp, top = 18.dp, bottom = 22.dp)
+                        .padding(start = 40.dp, end = 22.dp, top = 18.dp, bottom = slipFoot)
                 ) {
                     Text(
                         text = takeLabel.uppercase(),
@@ -823,7 +828,7 @@ fun TakeawayReveal(
 
 /** A drawn red wax seal: an uneven rim, a pressed ring, a small rosette and a soft gloss. */
 @Composable
-private fun PharmacyWaxSeal(modifier: Modifier) {
+internal fun PharmacyWaxSeal(modifier: Modifier) {
     Spacer(
         modifier.drawWithCache {
             val w = size.width

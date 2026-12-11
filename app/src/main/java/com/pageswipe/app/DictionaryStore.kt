@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.text.Html
 import android.util.JsonReader
 import android.util.JsonToken
 import kotlinx.coroutines.CoroutineScope
@@ -27,20 +28,28 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.zip.GZIPInputStream
 
 /** One meaning: part of speech, short definition, optional example and synonyms. */
 internal class DictSense(val pos: String, val def: String, val example: String, val synonyms: List<String>)
 
-/** The meanings found for [word]; [online] when they came from the online dictionary (Wiktionary). */
-internal class DictEntry(val word: String, val senses: List<DictSense>, val online: Boolean)
+/**
+ * The meanings found for [word]; [online] when they came from the internet. [source] (v3.1.0) names where:
+ * one of the DictionaryStore.SOURCE_* constants, or "" for the offline Wordset dictionary.
+ */
+internal class DictEntry(val word: String, val senses: List<DictSense>, val online: Boolean, val source: String = "")
 
-/** A lookup outcome: [FOUND] with an entry, [OFFER] to download the dictionary first, or [MISSING] with a message. */
+/**
+ * A lookup outcome: [FOUND] with an entry, [OFFER] to download the dictionary first, [MISSING] with a message
+ * (nothing found anywhere), or [NO_NETWORK] (v3.1.0: the internet couldn't be reached, so nothing is known).
+ */
 internal class DictLookup(val kind: Int, val entry: DictEntry?, val message: String) {
     companion object {
         const val FOUND = 0
         const val OFFER = 1
         const val MISSING = 2
+        const val NO_NETWORK = 3
     }
 }
 
@@ -116,11 +125,22 @@ internal object DictionaryStore {
     const val DOWNLOAD_MB = 8
     const val WORDSET_CREDIT = "Definitions: Wordset Dictionary (CC BY-SA 4.0)"
     const val ONLINE_CREDIT = "Definitions: Wiktionary (CC BY-SA), via dictionaryapi.dev"
+    const val WIKTIONARY_CREDIT = "Definitions: Wiktionary (CC BY-SA)"
+    const val WIKIPEDIA_CREDIT = "Summary: Wikipedia (CC BY-SA)"
+
+    // v3.1.0: where an online meaning came from (stored with cached senses as "x").
+    const val SOURCE_DICTAPI = "dictapi"
+    const val SOURCE_WIKTIONARY = "wiktionary"
+    const val SOURCE_WIKIPEDIA = "wikipedia"
 
     private const val GZ_URL = "https://raw.githubusercontent.com/wordset/wordset-dictionary/master/allwords_wordset.json.gz"
     private const val LETTER_BASE = "https://raw.githubusercontent.com/wordset/wordset-dictionary/master/data/"
     private const val ONLINE_BASE = "https://api.dictionaryapi.dev/api/v2/entries/en/"
-    private const val USER_AGENT = "Leafwhirl/2.9 (Android; offline dictionary)"
+    private const val WIKTIONARY_BASE = "https://en.wiktionary.org/api/rest_v1/page/definition/"
+    private const val WIKIPEDIA_BASE = "https://en.wikipedia.org/api/rest_v1/page/summary/"
+    private const val ONLINE_TIMEOUT_MS = 6_000
+    private const val ONLINE_MEMORY_MAX = 120
+    private const val USER_AGENT = "Leafwhirl/3.1 (Android; word lookup; https://jangrahimanshu417-ctrl.github.io/PageSwipev2/)"
     private const val SRC_WORDSET = "w"
     private const val SRC_ONLINE = "o"
     private const val PREFS = "pageswipe_dictionary"
@@ -194,10 +214,18 @@ internal object DictionaryStore {
     // -----------------------------------------------------------------------------------------------
 
     /**
-     * Blocking lookup (call on Dispatchers.IO): offline table first (exact word, then base forms), then the
-     * download offer when nothing is installed and the reader hasn't chosen "online", then the online dictionary.
+     * Blocking lookup (call on Dispatchers.IO): [lookupOffline] first, then (v3.1.0) the online chain
+     * [lookupOnline]. Kept for callers that want one answer.
      */
-    fun lookup(context: Context, word: String, part: String, forceOnline: Boolean): DictLookup {
+    fun lookup(context: Context, word: String, part: String, forceOnline: Boolean): DictLookup =
+        lookupOffline(context, word, part, forceOnline) ?: lookupOnline(context, word, part, save = true)
+
+    /**
+     * v3.1.0, blocking (Dispatchers.IO): the offline table (exact word, then base forms). Returns FOUND, the
+     * download OFFER when nothing is installed and the reader hasn't chosen "online", MISSING when the press held
+     * no word, or null when the word should be searched online.
+     */
+    fun lookupOffline(context: Context, word: String, part: String, forceOnline: Boolean): DictLookup? {
         val candidates = DictionaryWords.lookupCandidates(word, part)
         if (candidates.isEmpty()) return DictLookup(DictLookup.MISSING, null, "No meaning found.")
         val installed = isInstalled(context)
@@ -207,25 +235,130 @@ internal object DictionaryStore {
         if (!installed && !installing && !forceOnline && !offerDeclined(context)) {
             return DictLookup(DictLookup.OFFER, null, "")
         }
-        var reached = false
-        for (cand in candidates.take(4)) {
-            val result = runCatching { fetchOnline(cand) }
-            if (result.isFailure) break
-            reached = true
-            val senses = result.getOrNull()
-            if (senses != null && senses.length() > 0) {
-                runCatching { putOnline(context, cand, senses) }
-                val list = decode(senses)
-                if (list.isNotEmpty()) return DictLookup(DictLookup.FOUND, DictEntry(cand, list, true), "")
+        return null
+    }
+
+    /**
+     * v3.1.0, blocking (Dispatchers.IO): searches online, in order dictionaryapi.dev, the Wiktionary REST
+     * definitions (English only) and a Wikipedia page summary (names, places, terms). FOUND carries the source;
+     * NO_NETWORK when no source could be reached at all; MISSING when the sources answered but none knew the word.
+     * Answers are kept in memory for the session; with [save] dictionary meanings are also cached in the table.
+     */
+    fun lookupOnline(context: Context, word: String, part: String, save: Boolean): DictLookup {
+        val candidates = DictionaryWords.lookupCandidates(word, part)
+        val shown = DictionaryWords.normalize(word)
+        if (candidates.isEmpty()) return DictLookup(DictLookup.MISSING, null, "No meaning found.")
+        val memoryKey = candidates.first()
+        val remembered = memoryGet(memoryKey)
+        if (remembered != null) return DictLookup(DictLookup.FOUND, remembered, "")
+        val tries = OnlineTries()
+
+        val dict = trySource(tries, candidates.take(3)) { fetchOnline(it) }
+        if (dict != null) {
+            if (save) runCatching { putOnline(context, dict.first, dict.second) }
+            val list = decode(dict.second)
+            if (list.isNotEmpty()) return rememberOnline(memoryKey, DictEntry(dict.first, list, true, SOURCE_DICTAPI))
+        }
+        if (!tries.offline) {
+            val wikt = trySource(tries, candidates.take(2)) { fetchWiktionary(it) }
+            if (wikt != null) {
+                if (save) runCatching { putOnline(context, wikt.first, wikt.second) }
+                val list = decode(wikt.second)
+                if (list.isNotEmpty()) return rememberOnline(memoryKey, DictEntry(wikt.first, list, true, SOURCE_WIKTIONARY))
             }
         }
-        val shown = DictionaryWords.normalize(word)
-        val message = when {
-            reached -> "No meaning found for “$shown”."
-            installed -> "No meaning found offline."
-            else -> "No meaning found offline, and the online dictionary couldn't be reached. Download the dictionary to look words up without a connection."
+        if (!tries.offline) {
+            val title = wikiTitle(word).ifEmpty { candidates.first() }
+            val wiki = trySource(tries, listOf(title)) { fetchWikipedia(it) }
+            if (wiki != null) {
+                val list = decode(wiki.second)
+                if (list.isNotEmpty()) {
+                    return rememberOnline(memoryKey, DictEntry(shown.ifEmpty { title }, list, true, SOURCE_WIKIPEDIA))
+                }
+            }
         }
-        return DictLookup(DictLookup.MISSING, null, message)
+        return if (tries.reached) {
+            DictLookup(DictLookup.MISSING, null, "No meaning found for “$shown”, here or online.")
+        } else {
+            DictLookup(DictLookup.NO_NETWORK, null, "Couldn't reach the internet.")
+        }
+    }
+
+    /** A small label for an entry's source, e.g. "from Wiktionary"; "" for the offline dictionary. */
+    fun sourceLabel(entry: DictEntry): String = when {
+        !entry.online -> ""
+        entry.source == SOURCE_WIKTIONARY -> "from Wiktionary"
+        entry.source == SOURCE_WIKIPEDIA -> "from Wikipedia"
+        else -> "from the Free Dictionary"
+    }
+
+    /** The licence / credit line for an entry. */
+    fun creditFor(entry: DictEntry?): String = when {
+        entry == null || !entry.online -> WORDSET_CREDIT
+        entry.source == SOURCE_WIKTIONARY -> WIKTIONARY_CREDIT
+        entry.source == SOURCE_WIKIPEDIA -> WIKIPEDIA_CREDIT
+        else -> ONLINE_CREDIT
+    }
+
+    /** How the online search is going: any source answered ([reached]); the device looks offline ([offline]). */
+    private class OnlineTries {
+        var reached = false
+        var offline = false
+    }
+
+    private fun isOfflineError(e: Throwable): Boolean =
+        e is java.net.UnknownHostException || e is java.net.ConnectException || e is java.net.NoRouteToHostException
+
+    /**
+     * Tries [words] in order on one source. The first non-empty answer wins. A failing source is left at once
+     * (a timeout or server error doesn't stop the next source; no connection at all stops everything).
+     */
+    private fun trySource(tries: OnlineTries, words: List<String>, fetch: (String) -> JSONArray?): Pair<String, JSONArray>? {
+        for (w in words) {
+            if (tries.offline) return null
+            val result = runCatching { fetch(w) }
+            val error = result.exceptionOrNull()
+            if (error != null) {
+                if (error is org.json.JSONException) {
+                    tries.reached = true
+                    continue
+                }
+                if (isOfflineError(error)) tries.offline = true
+                return null
+            }
+            tries.reached = true
+            val arr = result.getOrNull()
+            if (arr != null && arr.length() > 0) return Pair(w, arr)
+        }
+        return null
+    }
+
+    private val onlineMemory = LinkedHashMap<String, DictEntry>()
+
+    private fun memoryGet(key: String): DictEntry? = synchronized(onlineMemory) { onlineMemory[key] }
+
+    private fun rememberOnline(key: String, entry: DictEntry): DictLookup {
+        synchronized(onlineMemory) {
+            onlineMemory[key] = entry
+            while (onlineMemory.size > ONLINE_MEMORY_MAX) {
+                val first = onlineMemory.keys.iterator().next()
+                onlineMemory.remove(first)
+            }
+        }
+        return DictLookup(DictLookup.FOUND, entry, "")
+    }
+
+    /** The word as printed, for a Wikipedia title (case kept; surrounding punctuation dropped). */
+    private fun wikiTitle(word: String): String {
+        val sb = StringBuilder(word.length)
+        for (c in word.trim()) {
+            when (c) {
+                '’', 'ʼ', '‘' -> sb.append('\'')
+                '‐', '‑' -> sb.append('-')
+                else -> sb.append(c)
+            }
+        }
+        return sb.toString().trim('\'', '-', ' ', '"', '“', '”', '.', ',', ';', ':', '!', '?', '(', ')', '[', ']')
     }
 
     private fun findLocal(context: Context, candidates: List<String>, installed: Boolean): DictEntry? {
@@ -238,8 +371,11 @@ internal object DictionaryStore {
         for (cand in candidates) {
             val hit: DictEntry? = d.rawQuery(sql, arrayOf(cand)).use { c ->
                 if (c.moveToFirst()) {
-                    val senses = runCatching { decode(JSONArray(c.getString(0))) }.getOrDefault(emptyList())
-                    if (senses.isEmpty()) null else DictEntry(cand, senses, c.getString(1) == SRC_ONLINE)
+                    val arr: JSONArray? = runCatching { JSONArray(c.getString(0)) }.getOrNull()
+                    val senses: List<DictSense> = if (arr == null) emptyList() else runCatching { decode(arr) }.getOrDefault(emptyList())
+                    val online = c.getString(1) == SRC_ONLINE
+                    val source = if (!online) "" else sourceOf(arr).ifEmpty { SOURCE_DICTAPI }
+                    if (senses.isEmpty()) null else DictEntry(cand, senses, online, source)
                 } else {
                     null
                 }
@@ -269,13 +405,20 @@ internal object DictionaryStore {
         return out
     }
 
-    private fun senseJson(pos: String, def: String, example: String, synonyms: List<String>): JSONObject {
+    private fun senseJson(pos: String, def: String, example: String, synonyms: List<String>, source: String = ""): JSONObject {
         val o = JSONObject()
         if (pos.isNotBlank()) o.put("p", pos.trim())
         o.put("d", def.trim())
         if (example.isNotBlank()) o.put("e", example.trim())
         if (synonyms.isNotEmpty()) o.put("s", JSONArray(synonyms.take(8)))
+        if (source.isNotEmpty()) o.put("x", source)
         return o
+    }
+
+    private fun sourceOf(arr: JSONArray?): String {
+        if (arr == null || arr.length() == 0) return ""
+        val first = arr.optJSONObject(0) ?: return ""
+        return first.str("x")
     }
 
     private fun decode(arr: JSONArray): List<DictSense> {
@@ -300,22 +443,32 @@ internal object DictionaryStore {
         return conn
     }
 
-    /** dictionaryapi.dev: an array of entries → meanings[].partOfSpeech / definitions[] / synonyms. Null on 404. */
-    private fun fetchOnline(word: String): JSONArray? {
-        val encoded = URLEncoder.encode(word, "UTF-8").replace("+", "%20")
-        val conn = openGet(ONLINE_BASE + encoded, identity = false)
-        conn.connectTimeout = 10_000
-        conn.readTimeout = 15_000
+    /** A page title or word made safe for a URL path (spaces as "_" when [underscores], else "%20"). */
+    private fun pathEncode(word: String, underscores: Boolean): String {
+        val raw = if (underscores) word.trim().replace(' ', '_') else word.trim()
+        return URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+    }
+
+    /** GET with the short online timeouts: the body on 200, null on 404, an IOException otherwise. */
+    private fun getBody(url: String): String? {
+        val conn = openGet(url, identity = false)
+        conn.connectTimeout = ONLINE_TIMEOUT_MS
+        conn.readTimeout = ONLINE_TIMEOUT_MS
         conn.setRequestProperty("Accept", "application/json")
         try {
             val code = conn.responseCode
             if (code == 404) return null
             if (code != 200) throw IOException("HTTP $code")
-            val body = conn.inputStream.use { it.readBytes() }.decodeToString()
-            return parseOnline(body)
+            return conn.inputStream.use { it.readBytes() }.decodeToString()
         } finally {
             conn.disconnect()
         }
+    }
+
+    /** dictionaryapi.dev: an array of entries → meanings[].partOfSpeech / definitions[] / synonyms. Null on 404. */
+    private fun fetchOnline(word: String): JSONArray? {
+        val body = getBody(ONLINE_BASE + pathEncode(word, underscores = false)) ?: return null
+        return parseOnline(body)
     }
 
     private fun parseOnline(body: String): JSONArray {
@@ -337,11 +490,74 @@ internal object DictionaryStore {
                     if (d == 0) {
                         for (s in shared) if (s !in syn) syn.add(s)
                     }
-                    out.put(senseJson(pos, text, def.str("example"), syn))
+                    out.put(senseJson(pos, text, def.str("example"), syn, SOURCE_DICTAPI))
                     if (out.length() >= MAX_SENSES) return out
                 }
             }
         }
+        return out
+    }
+
+    private val htmlTag = Regex("<[^>]*>")
+    private val spaces = Regex("\\s+")
+
+    /** Wiktionary definitions are HTML: drop the tags, decode entities, tidy the spaces. */
+    private fun cleanHtml(html: String): String {
+        if (html.isBlank()) return ""
+        val noTags = htmlTag.replace(html, "")
+        val decoded = Html.fromHtml(noTags, Html.FROM_HTML_MODE_LEGACY).toString()
+        return spaces.replace(decoded, " ").trim()
+    }
+
+    /** Wiktionary REST definitions, English section only: en[].partOfSpeech / definitions[].definition (HTML). */
+    private fun fetchWiktionary(word: String): JSONArray? {
+        val body = getBody(WIKTIONARY_BASE + pathEncode(word, underscores = true)) ?: return null
+        return parseWiktionary(body)
+    }
+
+    private fun parseWiktionary(body: String): JSONArray {
+        val out = JSONArray()
+        val root = JSONObject(body)
+        val english = root.optJSONArray("en") ?: return out
+        for (i in 0 until english.length()) {
+            val usage = english.optJSONObject(i) ?: continue
+            val pos = usage.str("partOfSpeech").lowercase(Locale.ROOT)
+            val defs = usage.optJSONArray("definitions") ?: continue
+            for (d in 0 until defs.length()) {
+                val def = defs.optJSONObject(d) ?: continue
+                val text = cleanHtml(def.str("definition"))
+                if (text.isEmpty()) continue
+                var example = ""
+                val parsed = def.optJSONArray("parsedExamples")
+                if (parsed != null && parsed.length() > 0) {
+                    val first = parsed.optJSONObject(0)
+                    if (first != null) example = cleanHtml(first.str("example"))
+                }
+                if (example.isEmpty()) {
+                    val plain = def.optJSONArray("examples")
+                    if (plain != null && plain.length() > 0 && !plain.isNull(0)) example = cleanHtml(plain.optString(0, ""))
+                }
+                out.put(senseJson(pos, text, if (example.length > 240) "" else example, emptyList(), SOURCE_WIKTIONARY))
+                if (out.length() >= MAX_SENSES) return out
+            }
+        }
+        return out
+    }
+
+    /** Wikipedia page summary (names, places, terms): one "sense" with the short description and the extract. */
+    private fun fetchWikipedia(title: String): JSONArray? {
+        val body = getBody(WIKIPEDIA_BASE + pathEncode(title, underscores = true)) ?: return null
+        val o = JSONObject(body)
+        val type = o.str("type")
+        if (type == "disambiguation" || type == "no-extract" || type == "mainpage") return null
+        var extract = spaces.replace(o.str("extract"), " ").trim()
+        if (extract.isEmpty()) return null
+        if (extract.length > 520) {
+            val cut = extract.lastIndexOf(". ", 520)
+            extract = if (cut > 120) extract.substring(0, cut + 1) else extract.substring(0, 520).trimEnd() + "…"
+        }
+        val out = JSONArray()
+        out.put(senseJson(o.str("description"), extract, "", emptyList(), SOURCE_WIKIPEDIA))
         return out
     }
 

@@ -1,9 +1,18 @@
 package com.pageswipe.app
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -71,6 +81,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.floor
 
 // ---------------------------------------------------------------------------------------------------
 // v2.9.0 "Look up a word": long-press a word in a Morning Edition reader to see its meaning.
@@ -214,19 +226,47 @@ private fun WordMeaningDialog(palette: ThemePalette, request: WordLookupRequest,
     val calm = LocalRoomEffects.current.calmMotion
     val status by DictionaryStore.status.collectAsState()
     var result by remember(request) { mutableStateOf<DictLookup?>(null) }
+    var searching by remember(request) { mutableStateOf(false) }
     var forceOnline by remember(request) { mutableStateOf(false) }
     var attempt by remember(request) { mutableIntStateOf(0) }
     var waitingForInstall by remember(request) { mutableStateOf(false) }
     var expanded by remember(request) { mutableStateOf(false) }
+    // v3.1.0 "More online" under an offline meaning: 0 = not asked; each tap / Try again counts up.
+    var moreAttempt by remember(request) { mutableIntStateOf(0) }
+    var more by remember(request) { mutableStateOf<DictLookup?>(null) }
+    var moreExpanded by remember(request) { mutableStateOf(false) }
 
     LaunchedEffect(request, attempt) {
         result = null
+        searching = false
+        more = null
+        moreAttempt = 0
         val online = forceOnline
-        val found = withContext(Dispatchers.IO) {
-            runCatching { DictionaryStore.lookup(context, request.word, request.part, online) }
-                .getOrElse { DictLookup(DictLookup.MISSING, null, "No meaning found.") }
+        val local: DictLookup? = withContext(Dispatchers.IO) {
+            runCatching { DictionaryStore.lookupOffline(context, request.word, request.part, online) }.getOrNull()
         }
+        if (local != null) {
+            result = local
+            return@LaunchedEffect
+        }
+        // Not in the offline dictionary: search online straight away.
+        searching = true
+        val found: DictLookup = withContext(Dispatchers.IO) {
+            runCatching { DictionaryStore.lookupOnline(context, request.word, request.part, save = true) }
+                .getOrElse { DictLookup(DictLookup.NO_NETWORK, null, "Couldn't reach the internet.") }
+        }
+        searching = false
         result = found
+    }
+    LaunchedEffect(request, moreAttempt) {
+        if (moreAttempt == 0) return@LaunchedEffect
+        val base = result?.entry ?: return@LaunchedEffect
+        more = null
+        val got: DictLookup = withContext(Dispatchers.IO) {
+            runCatching { DictionaryStore.lookupOnline(context, base.word, base.word, save = false) }
+                .getOrElse { DictLookup(DictLookup.NO_NETWORK, null, "Couldn't reach the internet.") }
+        }
+        more = got
     }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { DictionaryStore.refresh(context) }
@@ -295,29 +335,70 @@ private fun WordMeaningDialog(palette: ThemePalette, request: WordLookupRequest,
             ) {
                 MeaningCardBody(
                     palette = palette,
+                    calm = calm,
                     request = request,
                     result = result,
+                    searching = searching,
                     status = status,
                     expanded = expanded,
                     onToggleExpanded = { expanded = !expanded },
                     onDownload = { download() },
-                    onJustOnline = { justOnline() }
+                    onJustOnline = { justOnline() },
+                    onRetry = { attempt += 1 },
+                    more = more,
+                    moreAsked = moreAttempt > 0,
+                    moreExpanded = moreExpanded,
+                    onToggleMoreExpanded = { moreExpanded = !moreExpanded },
+                    onMoreOnline = { moreAttempt += 1 },
+                    onOpenWeb = { url -> dictOpenInBrowser(context, url) }
                 )
             }
         }
     }
 }
 
+/** Opens [url] in the reader's browser; never crashes (no browser just does nothing). */
+private fun dictOpenInBrowser(context: Context, url: String) {
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+}
+
+private fun dictWiktionaryUrl(word: String): String =
+    "https://en.wiktionary.org/wiki/" + Uri.encode(word.trim().replace(' ', '_'))
+
+private fun dictWikipediaUrl(word: String): String =
+    "https://en.wikipedia.org/wiki/" + Uri.encode(word.trim().replace(' ', '_'))
+
+private fun dictWebSearchUrl(word: String): String =
+    "https://www.google.com/search?q=" + Uri.encode("define " + word.trim())
+
+/** The page to open for an entry: Wikipedia for a Wikipedia summary, else the Wiktionary page. */
+private fun dictWebUrlFor(entry: DictEntry): String =
+    if (entry.source == DictionaryStore.SOURCE_WIKIPEDIA) dictWikipediaUrl(entry.word) else dictWiktionaryUrl(entry.word)
+
 @Composable
 private fun MeaningCardBody(
     palette: ThemePalette,
+    calm: Boolean,
     request: WordLookupRequest,
     result: DictLookup?,
+    searching: Boolean,
     status: DictStatus,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     onDownload: () -> Unit,
     onJustOnline: () -> Unit,
+    onRetry: () -> Unit,
+    more: DictLookup?,
+    moreAsked: Boolean,
+    moreExpanded: Boolean,
+    onToggleMoreExpanded: () -> Unit,
+    onMoreOnline: () -> Unit,
+    onOpenWeb: (String) -> Unit,
 ) {
     val asked = DictionaryWords.normalize(request.word)
     val entry = result?.entry
@@ -355,15 +436,52 @@ private fun MeaningCardBody(
     )
     Spacer(Modifier.height(10.dp))
     if (result == null) {
-        Text(
-            text = "Looking it up…",
-            color = palette.secondaryText,
-            fontFamily = FontFamily.Serif,
-            fontStyle = FontStyle.Italic,
-            fontSize = 15.sp
-        )
+        if (searching) {
+            DictSearchingLine(palette, calm)
+        } else {
+            Text(
+                text = "Looking it up…",
+                color = palette.secondaryText,
+                fontFamily = FontFamily.Serif,
+                fontStyle = FontStyle.Italic,
+                fontSize = 15.sp
+            )
+        }
     } else if (result.kind == DictLookup.FOUND && entry != null) {
+        if (entry.online) {
+            Text(
+                text = "Found online · " + DictionaryStore.sourceLabel(entry),
+                color = palette.accentGold,
+                fontFamily = FontFamily.Serif,
+                fontStyle = FontStyle.Italic,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+        }
         MeaningList(palette, entry, expanded, onToggleExpanded)
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!entry.online && !moreAsked) {
+                DictQuietLink(palette, "More online", onMoreOnline)
+            }
+            DictQuietLink(palette, "Open on the web ↗") { onOpenWeb(dictWebUrlFor(entry)) }
+        }
+        if (!entry.online && moreAsked) {
+            DictMoreOnline(
+                palette = palette,
+                calm = calm,
+                word = entry.word,
+                more = more,
+                expanded = moreExpanded,
+                onToggleExpanded = onToggleMoreExpanded,
+                onRetry = onMoreOnline,
+                onOpenWeb = onOpenWeb
+            )
+        }
         if (entry.online && !status.installed && !status.busy) {
             Spacer(Modifier.height(12.dp))
             Text(
@@ -408,6 +526,38 @@ private fun MeaningCardBody(
             }
             MorningButton(palette, "Just this word online", filled = false) { onJustOnline() }
         }
+    } else if (result.kind == DictLookup.NO_NETWORK) {
+        Text(
+            text = "Couldn't reach the internet.",
+            color = palette.primaryText,
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            fontSize = 16.sp,
+            lineHeight = 23.sp
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = if (status.installed) {
+                "This word isn't in the offline dictionary, so it needs a connection."
+            } else {
+                "Download the dictionary to look words up without a connection."
+            },
+            color = palette.secondaryText,
+            fontFamily = FontFamily.Serif,
+            fontSize = 13.sp,
+            lineHeight = 18.sp
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MorningButton(palette, "Try again", filled = true) { onRetry() }
+            if (!status.installed && !status.busy) {
+                MorningButton(palette, "Download the dictionary", filled = false) { onDownload() }
+            }
+        }
     } else {
         Text(
             text = result.message.ifBlank { "No meaning found." },
@@ -417,9 +567,18 @@ private fun MeaningCardBody(
             fontSize = 16.sp,
             lineHeight = 23.sp
         )
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MorningButton(palette, "Search the web", filled = true) { onOpenWeb(dictWebSearchUrl(entry?.word ?: asked)) }
+            MorningButton(palette, "Try again", filled = false) { onRetry() }
+        }
         if (!status.installed && !status.busy) {
-            Spacer(Modifier.height(14.dp))
-            MorningButton(palette, "Download the dictionary", filled = false) { onDownload() }
+            Spacer(Modifier.height(10.dp))
+            DictQuietLink(palette, "Download the dictionary", onDownload)
         }
     }
     if (status.busy) {
@@ -427,14 +586,130 @@ private fun MeaningCardBody(
         DictionaryProgress(palette, status)
     }
     Spacer(Modifier.height(14.dp))
+    val moreEntry = more?.entry
+    val credit = if (moreEntry != null && entry != null && !entry.online) {
+        DictionaryStore.creditFor(entry) + " · " + DictionaryStore.creditFor(moreEntry).removePrefix("Definitions: ")
+    } else {
+        DictionaryStore.creditFor(entry)
+    }
     Text(
-        text = if (entry != null && entry.online) DictionaryStore.ONLINE_CREDIT else DictionaryStore.WORDSET_CREDIT,
+        text = credit,
         color = palette.secondaryText.copy(alpha = 0.8f),
         fontFamily = FontFamily.Serif,
         fontStyle = FontStyle.Italic,
         fontSize = 11.sp,
         lineHeight = 15.sp
     )
+}
+
+/** A quiet gold text action ("More online", "Open on the web"). */
+@Composable
+private fun DictQuietLink(palette: ThemePalette, label: String, onClick: () -> Unit) {
+    Text(
+        text = label,
+        color = palette.accentGold,
+        fontFamily = FontFamily.Serif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 6.dp)
+    )
+}
+
+/** "Searching online…" with three softly breathing gold dots (still dots with calm motion). */
+@Composable
+private fun DictSearchingLine(palette: ThemePalette, calm: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "Searching online",
+            color = palette.secondaryText,
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            fontSize = 15.sp
+        )
+        Spacer(Modifier.width(6.dp))
+        val dot = palette.accentGold
+        if (calm) {
+            Canvas(Modifier.size(width = 26.dp, height = 10.dp)) {
+                for (i in 0 until 3) {
+                    drawCircle(dot, radius = 2.4.dp.toPx(), center = Offset(size.width * (0.15f + 0.35f * i), size.height * 0.62f), alpha = 0.6f)
+                }
+            }
+        } else {
+            val transition = rememberInfiniteTransition(label = "dictSearching")
+            val phase = transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(durationMillis = 1300, easing = LinearEasing), RepeatMode.Restart),
+                label = "dictSearchingPhase"
+            )
+            Canvas(Modifier.size(width = 26.dp, height = 10.dp)) {
+                val v = phase.value
+                for (i in 0 until 3) {
+                    val p = v - i * 0.16f
+                    val q = p - floor(p)
+                    val a = 0.22f + 0.78f * (0.5f - 0.5f * cos(q * 6.2831855f))
+                    drawCircle(dot, radius = 2.4.dp.toPx(), center = Offset(size.width * (0.15f + 0.35f * i), size.height * 0.62f), alpha = a)
+                }
+            }
+        }
+    }
+}
+
+/** The "More online" section under an offline meaning: loading, the online senses, or a gentle failure. */
+@Composable
+private fun DictMoreOnline(
+    palette: ThemePalette,
+    calm: Boolean,
+    word: String,
+    more: DictLookup?,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenWeb: (String) -> Unit,
+) {
+    Spacer(Modifier.height(10.dp))
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(palette.accentGold.copy(alpha = 0.22f))
+    )
+    Spacer(Modifier.height(10.dp))
+    val moreEntry = more?.entry
+    if (more == null) {
+        DictSearchingLine(palette, calm)
+    } else if (more.kind == DictLookup.FOUND && moreEntry != null) {
+        Text(
+            text = ("Online · " + DictionaryStore.sourceLabel(moreEntry)).uppercase(),
+            color = palette.accentGold,
+            fontFamily = FontFamily.Serif,
+            fontSize = 10.sp,
+            letterSpacing = 1.6.sp,
+            modifier = Modifier.padding(bottom = 6.dp)
+        )
+        MeaningList(palette, moreEntry, expanded, onToggleExpanded)
+    } else if (more.kind == DictLookup.NO_NETWORK) {
+        Text(
+            text = "Couldn't reach the internet.",
+            color = palette.secondaryText,
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            fontSize = 14.sp
+        )
+        DictQuietLink(palette, "Try again", onRetry)
+    } else {
+        Text(
+            text = "Nothing more online for this word.",
+            color = palette.secondaryText,
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            fontSize = 14.sp
+        )
+        DictQuietLink(palette, "Search the web ↗") { onOpenWeb(dictWebSearchUrl(word)) }
+    }
 }
 
 /** Up to three numbered meanings, one example, a few synonyms; "More meanings" shows the rest. */

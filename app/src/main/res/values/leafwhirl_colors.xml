@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- v3.1: the opening's parchment; also the window and splash background, so a cold start never flashes. -->
+    <color name="leafwhirl_parchment">#EFE3C8</color>
+</resources>

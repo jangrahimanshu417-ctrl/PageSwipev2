@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sqrt
 import kotlin.random.Random
 
@@ -15,6 +16,15 @@ import kotlin.random.Random
 // hard-blocked. Its books are ranked far lower, only its standout books qualify, at most
 // about one card in twelve comes from it, and books that resemble something the reader
 // loved break through almost unpenalised.
+//
+// v3.1 "airtight" Reading DNA:
+//  * every subject tag of a book is learned from (normalised phrases + their words), the genre is only coarse;
+//  * keywords include adjacent-word phrases (bigrams) with stop-words and document-frequency limits;
+//  * the five traits only count when a book has real (non-placeholder) values;
+//  * ratings fade with a ~9-month half-life; all-time favourites never fade (normalised per genre);
+//  * a left swipe is weighed by how closely the reader looked and never touches pace;
+//  * popularity is a bounded tie-breaker; the match % is honest (logistic of the learned score, 1..99).
+// The scoring core is pure Kotlin (no Context) and covered by the simulated-reader tests.
 // ---------------------------------------------------------------------------
 
 enum class TasteMuteKind { GENRE, AUTHOR, SERIES, THEME }
@@ -66,7 +76,10 @@ data class TasteOverrides(
         unmutedGenres.isEmpty() && unmutedAuthors.isEmpty() && unmutedSeries.isEmpty() && unmutedThemes.isEmpty()
 }
 
-/** The learned, multi-feature taste profile. Built once per change of the book list / overrides. */
+/** v3.1: how sure the Reading DNA is, from the number of explicit ratings (likes, saves, DNFs, too slow). */
+enum class DnaConfidence { LEARNING, STEADY, CONFIDENT }
+
+/** The learned, multi-feature taste profile. Built once per change of the book list / overrides (off the main thread). */
 class TasteProfile(
     val hasSignals: Boolean,
     val likedCount: Int,
@@ -105,11 +118,26 @@ class TasteProfile(
     val likedRefs: List<BookVolume>,
     val lovedSeriesRoots: Set<String>,
     val dislikedSeriesRoots: Set<String>,
-    /** v2.8.1: books rated Loved (first) or Worth it, used for the soft-mute break-through. */
-    val lovedBooks: List<BookVolume> = emptyList()
+    /** v2.8.1: all-time favourites first, then books rated Loved, then Worth it (used for the soft-mute break-through). */
+    val lovedBooks: List<BookVolume> = emptyList(),
+    /** v3.1: learned affinity per normalised subject phrase (e.g. "epic fantasy", "time travel"). */
+    val subjectAffinity: Map<String, Double> = emptyMap(),
+    /** v3.1: explicit ratings behind the profile (likes, saves, DNFs, too slow; skips are not ratings). */
+    val ratingCount: Int = 0,
+    /** v3.1: books pinned as all-time favourites. */
+    val favouriteCount: Int = 0,
+    /**
+     * v3.1: average pace / length / mood affinity. Scores use the difference from it, so a reader who likes
+     * everything they rate doesn't lift every book alike (these features rank by contrast).
+     */
+    val paceBaseline: Double = 0.0,
+    val lengthBaseline: Double = 0.0,
+    val moodBaseline: Double = 0.0
 ) {
     /** e.g. "12 likes, 3 saves, 9 skips and 2 DNFs" (empty when there are no signals). */
     fun signalPhrase(): String = TasteEngine.countPhrase(likedCount, savedCount, skippedCount, dnfCount, tooSlowCount)
+
+    val confidence: DnaConfidence get() = TasteEngine.confidenceOf(ratingCount)
 }
 
 object TasteEngine {
@@ -118,8 +146,11 @@ object TasteEngine {
 
     private enum class SigKind { LOVE, GOOD, SAVE, SKIP, TOO_SLOW, DNF }
 
-    /** [content] = signed weight for genre/author/keywords/traits; [pace] = signed weight for pace. */
-    private class Sig(val kind: SigKind, val content: Double, val pace: Double)
+    /**
+     * [content] = signed weight for genre/author/keywords/subjects/traits; [pace] = signed weight for pace;
+     * [fade] = recency multiplier (1.0 for all-time favourites).
+     */
+    private class Sig(val kind: SigKind, val content: Double, val pace: Double, val fade: Double, val favourite: Boolean)
 
     private class Acc {
         var pos: Double = 0.0
@@ -165,7 +196,101 @@ object TasteEngine {
     private const val PRIOR_AUTHOR = 2.0
     private const val PRIOR_SERIES = 2.0
     private const val PRIOR_TOKEN = 2.5
-    private const val MAX_VOCAB = 400
+    private const val PRIOR_SUBJECT = 2.0
+    private const val MAX_VOCAB = 600
+    private const val MAX_SUBJECT_VOCAB = 300
+
+    // ---- v3.1 recency, favourites, skips, confidence ------------------------------------------
+
+    /** Ratings lose half their weight in about nine months. */
+    const val HALF_LIFE_DAYS = 270.0
+    /** Very old ratings keep a whisper of weight so a returning reader isn't a stranger. */
+    const val FADE_FLOOR = 0.1
+    private const val DAY_MS = 86_400_000.0
+
+    /** Extra weight of an all-time favourite on top of a Loved rating (divided by √(favourites in its genre)). */
+    const val FAVOURITE_BONUS = 2.0
+
+    /** Skip depth: unknown (older data), a quick swipe on the cover, a normal look, a considered pass. */
+    const val SKIP_UNKNOWN = 0
+    const val SKIP_GLANCE = 1
+    const val SKIP_LOOKED = 2
+    const val SKIP_CONSIDERED = 3
+
+    /** Fewer explicit ratings than this: the match % is shown with "Still learning · N ratings". */
+    const val LEARNING_RATINGS = 15
+    const val CONFIDENT_RATINGS = 40
+
+    /** Popularity / reader rating may move a ranking score by at most this much (taste moves it by 20 per unit). */
+    const val POPULARITY_CAP = 3.0
+
+    /** Exponential recency fade for an event at [stamp] (0 / unknown / future = now). */
+    fun fadeOf(stamp: Long, now: Long): Double {
+        if (stamp <= 0L || stamp >= now) return 1.0
+        val days = (now - stamp).toDouble() / DAY_MS
+        return maxOf(FADE_FLOOR, 0.5.pow(days / HALF_LIFE_DAYS))
+    }
+
+    /** When the reader rated / saved [b]: the stored time, else the best older date; 0 = unknown (treated as now). */
+    fun ratingStampOf(b: BookVolume): Long = when {
+        b.ratedAt > 0L -> b.ratedAt
+        b.vibe == ShelfVibe.WANT_TO_READ -> b.savedAt
+        b.vibe == ShelfVibe.LOVED || b.vibe == ShelfVibe.GOOD || b.vibe == ShelfVibe.TOO_SLOW -> b.finishedAt
+        else -> 0L
+    }
+
+    /** Pinned all-time favourites count as loved (a later DNF / too-slow verdict wins over an old pin). */
+    fun isFavourite(b: BookVolume): Boolean =
+        b.isAllTimeFavourite && b.vibe != ShelfVibe.TOO_SLOW && b.vibe != ShelfVibe.DNF
+
+    fun confidenceOf(ratings: Int): DnaConfidence = when {
+        ratings < LEARNING_RATINGS -> DnaConfidence.LEARNING
+        ratings < CONFIDENT_RATINGS -> DnaConfidence.STEADY
+        else -> DnaConfidence.CONFIDENT
+    }
+
+    /** "Still learning · 4 ratings" while the DNA has few ratings, else null. */
+    fun confidenceNote(profile: TasteProfile?): String? {
+        val n = profile?.ratingCount ?: 0
+        if (n >= LEARNING_RATINGS) return null
+        return when (n) {
+            0 -> "Still learning · no ratings yet"
+            1 -> "Still learning · 1 rating"
+            else -> "Still learning · $n ratings"
+        }
+    }
+
+    /** The label beside a match %: "82% match", or "62% · Still learning · 4 ratings". */
+    fun matchLabel(percent: Int, profile: TasteProfile?): String {
+        val note = confidenceNote(profile)
+        return if (note == null) "$percent% match" else "$percent% · $note"
+    }
+
+    /**
+     * Honest match % from the learned taste score: a logistic curve (0 → 50%, +1 → 78%, +2 → 92%, −1 → 22%),
+     * clamped only to 1..99 for display.
+     */
+    fun matchPercent(learned: Double): Int {
+        val p = 100.0 / (1.0 + exp(-1.25 * learned))
+        return (p + 0.5).toInt().coerceIn(1, 99)
+    }
+
+    /** Before any rating only the baseline sliders speak, so the % stays near an even 50 (35..65). */
+    fun coldStartPercent(alignmentDelta: Int): Int = (50.0 + 1.5 * alignmentDelta + 0.5).toInt().coerceIn(35, 65)
+
+    /** Reader rating and rating count (or edition count) as a small, bounded tie-breaker (±[POPULARITY_CAP]). */
+    fun popularityNudge(rating: Double, ratingCount: Int, editions: Int): Double {
+        val raw = if (rating > 0.0) {
+            (rating - 3.8) * 2.0 + ln(1.0 + ratingCount.coerceAtLeast(0).toDouble()) * 0.25 - 1.0
+        } else {
+            ln(1.0 + editions.coerceAtLeast(0).toDouble()) * 0.3 - 0.6
+        }
+        return raw.coerceIn(-POPULARITY_CAP, POPULARITY_CAP)
+    }
+
+    /** Ranking score for a discovery book: taste dominates (20 per learned unit), popularity only breaks ties. */
+    fun supplyRankScore(learned: Double, inTopGenre: Boolean, popularity: Double): Double =
+        60.0 + 20.0 * learned + (if (inTopGenre) 2.0 else 0.0) + popularity.coerceIn(-POPULARITY_CAP, POPULARITY_CAP)
 
     /** Number of left swipes on a book (legacy dismissed books without a counter count as one). */
     fun effectiveSkips(b: BookVolume): Int = when {
@@ -174,25 +299,44 @@ object TasteEngine {
         else -> 0
     }
 
-    /** One skip = mild "not for me"; repeated skips of the same book grow slowly but stay below a hated read. */
-    private fun skipWeight(n: Int): Double = min(1.2, 0.6 * (1.0 + ln(n.coerceAtLeast(1).toDouble())))
-
-    private fun signalOf(b: BookVolume): Sig? = when (b.vibe) {
-        ShelfVibe.LOVED -> Sig(SigKind.LOVE, 3.0, 3.0)
-        ShelfVibe.GOOD -> Sig(SigKind.GOOD, 1.6, 1.6)
-        ShelfVibe.WANT_TO_READ -> Sig(SigKind.SAVE, 1.0, 1.0)
-        // Too Slow is mainly a pace verdict: soft on content, hard on pace.
-        ShelfVibe.TOO_SLOW -> Sig(SigKind.TOO_SLOW, -1.0, -3.5)
-        ShelfVibe.DNF -> {
-            val pct = b.dnfPercent ?: 35
-            val early = pct <= 35
-            val content = if (early) -3.0 else -2.2
-            val pace = if (b.pacingCategory() == PacingFilter.SLOW_BURN) -2.0 else -0.8
-            Sig(SigKind.DNF, content, pace)
+    /**
+     * Negative content weight of [n] left swipes at [depth]: a quick swipe on the cover barely counts, a swipe
+     * after reading the details counts most; repeats grow slowly and stay below a hated read.
+     */
+    fun skipWeightFor(n: Int, depth: Int): Double {
+        val base = when (depth) {
+            SKIP_GLANCE -> 0.15
+            SKIP_LOOKED -> 0.45
+            SKIP_CONSIDERED -> 0.9
+            else -> 0.5
         }
-        ShelfVibe.UNRATED -> {
-            val n = effectiveSkips(b)
-            if (n > 0) Sig(SigKind.SKIP, -skipWeight(n), -skipWeight(n)) else null
+        return min(1.3, base * (1.0 + 0.6 * ln(n.coerceAtLeast(1).toDouble())))
+    }
+
+    private fun signalOf(b: BookVolume, favouritesInGenre: Int, now: Long): Sig? {
+        if (isFavourite(b)) {
+            val bonus = FAVOURITE_BONUS / sqrt(favouritesInGenre.coerceAtLeast(1).toDouble())
+            return Sig(SigKind.LOVE, 3.0 + bonus, 3.0, 1.0, true)
+        }
+        val fade = fadeOf(ratingStampOf(b), now)
+        return when (b.vibe) {
+            ShelfVibe.LOVED -> Sig(SigKind.LOVE, 3.0, 3.0, fade, false)
+            ShelfVibe.GOOD -> Sig(SigKind.GOOD, 1.6, 1.6, fade, false)
+            ShelfVibe.WANT_TO_READ -> Sig(SigKind.SAVE, 1.0, 0.6, fade, false)
+            // Too Slow is mainly a pace verdict: soft on content, hard on pace.
+            ShelfVibe.TOO_SLOW -> Sig(SigKind.TOO_SLOW, -1.0, -3.5, fade, false)
+            ShelfVibe.DNF -> {
+                val pct = b.dnfPercent ?: 35
+                val early = pct <= 35
+                val content = if (early) -3.0 else -2.2
+                val pace = if (b.pacingCategory() == PacingFilter.SLOW_BURN) -2.0 else -0.8
+                Sig(SigKind.DNF, content, pace, fade, false)
+            }
+            ShelfVibe.UNRATED -> {
+                val n = effectiveSkips(b)
+                // A skip says "not this book", never "not this pace".
+                if (n > 0) Sig(SigKind.SKIP, -skipWeightFor(n, b.skipDepth), 0.0, fadeOf(b.dismissedAt, now), false) else null
+            }
         }
     }
 
@@ -220,6 +364,7 @@ object TasteEngine {
 
     fun lengthOf(b: BookVolume): LibraryLength = LibraryLength.of(b.pages)
 
+    /** True when the five traits are the placeholder values every web book starts with (not real data). */
     fun hasDefaultTraits(b: BookVolume): Boolean {
         val o = b.opennessTrait
         val c = b.cognitionTrait
@@ -260,11 +405,28 @@ object TasteEngine {
         "awards", "winning", "winner", "prize", "acclaimed", "million", "copies", "national", "international",
         "published", "publication", "indexed", "open", "library", "premise", "spoiler", "free", "pick", "skip",
         "brilliant", "extraordinary", "remarkable", "powerful", "stunning", "gripping", "masterpiece", "classic",
-        "nbsp", "quot", "including", "include", "includes", "different", "great", "best", "author's"
+        "nbsp", "quot", "including", "include", "includes", "different", "great", "best", "author's",
+        // v3.1: catalogue words that also show up inside subject tags
+        "fiction", "general", "literature", "juvenile", "english", "american", "british", "nonfiction", "subject",
+        "subjects", "file", "filed", "catalogue", "google", "fact", "facts"
     )
 
-    private const val MAX_TOKENS_PER_BOOK = 80
+    /** Subject tags that say nothing about taste (catalogue housekeeping). */
+    private val GENERIC_SUBJECTS: Set<String> = hashSetOf(
+        "fiction", "general", "fiction general", "general fiction", "literature", "novels", "novel", "english",
+        "american", "british", "english fiction", "american fiction", "fiction in english", "english literature",
+        "american literature", "large type books", "large print books", "large type", "protected daisy", "in library",
+        "lending library", "internet archive wishlist", "open library staff picks", "accessible book", "books",
+        "reading", "readers", "juvenile fiction", "juvenile literature", "literary", "nonfiction", "non fiction",
+        "popular works", "textbooks", "history and criticism", "criticism and interpretation", "audiobooks",
+        "ebooks", "bestsellers", "new york times bestseller", "new york times reviewed", "long now manual for civilization",
+        "fiction fiction", "adult", "adults", "young adult", "language arts", "study guides"
+    )
+
+    private const val MAX_TOKENS_PER_BOOK = 120
+    private const val MAX_SUBJECTS_PER_BOOK = 16
     private val tokenCache = HashMap<String, Set<String>>()
+    private val subjectCache = HashMap<String, Set<String>>()
 
     private fun premiseOf(synopsis: String): String =
         synopsis.substringAfter("Premise (Spoiler-Free):", synopsis).substringBefore("Pacing & Vibe:")
@@ -281,33 +443,111 @@ object TasteEngine {
         return stem
     }
 
-    /** Unique content keywords from title + spoiler-free premise (cached per book text). */
+    /**
+     * Adds the content words of [text] to [out] and, when [bigrams] is set, each pair of neighbouring content words
+     * ("small town", "serial killer"). A stop-word, digit or punctuation mark between two words breaks the pair.
+     */
+    private fun addTextTokens(text: String, out: MutableSet<String>, bigrams: Boolean) {
+        var prev: String? = null
+        val sb = StringBuilder()
+        val n = text.length
+        var i = 0
+        while (i <= n) {
+            val ch = if (i < n) text[i] else ' '
+            if (ch.isLetter()) {
+                sb.append(ch.lowercaseChar())
+            } else {
+                if (sb.isNotEmpty()) {
+                    val tok = normalizeToken(sb.toString())
+                    if (tok != null) {
+                        if (out.size < MAX_TOKENS_PER_BOOK) out.add(tok)
+                        val p = prev
+                        if (bigrams && p != null && out.size < MAX_TOKENS_PER_BOOK) out.add("$p $tok")
+                    }
+                    prev = tok
+                    sb.setLength(0)
+                }
+                if (ch != ' ' && ch != '-') prev = null
+            }
+            i += 1
+        }
+    }
+
+    /** Unique content keywords and phrases from title, spoiler-free premise and subject words (cached per book text). */
     fun tokensFor(b: BookVolume): Set<String> {
-        val cacheKey = b.id + "#" + b.title.length + "#" + b.synopsis.length
+        val cacheKey = b.id + "#" + b.title.length + "#" + b.synopsis.length + "#" + b.subjects.size
         synchronized(tokenCache) {
             val hit = tokenCache[cacheKey]
             if (hit != null) return hit
         }
-        val text = b.title + " " + premiseOf(b.synopsis)
         val out = LinkedHashSet<String>()
-        val sb = StringBuilder()
-        for (ch in text) {
-            if (ch.isLetter()) {
-                sb.append(ch.lowercaseChar())
-            } else if (sb.isNotEmpty()) {
-                val tok = normalizeToken(sb.toString())
-                if (tok != null && out.size < MAX_TOKENS_PER_BOOK) out.add(tok)
-                sb.setLength(0)
-            }
-        }
-        if (sb.isNotEmpty()) {
-            val tok = normalizeToken(sb.toString())
-            if (tok != null && out.size < MAX_TOKENS_PER_BOOK) out.add(tok)
-        }
+        addTextTokens(b.title, out, bigrams = true)
+        addTextTokens(premiseOf(b.synopsis), out, bigrams = true)
+        for (s in subjectsFor(b)) addTextTokens(s, out, bigrams = false)
         val result: Set<String> = out
         synchronized(tokenCache) {
             if (tokenCache.size > 4000) tokenCache.clear()
             tokenCache[cacheKey] = result
+        }
+        return result
+    }
+
+    /** One subject part ("Quests (Expeditions)" → "quests"); null for housekeeping tags. */
+    private fun cleanSubject(part: String): String? {
+        val sb = StringBuilder()
+        var depth = 0
+        for (ch in part.lowercase()) {
+            when {
+                ch == '(' || ch == '[' -> {
+                    depth += 1
+                }
+                ch == ')' || ch == ']' -> {
+                    if (depth > 0) depth -= 1
+                }
+                depth > 0 -> {}
+                ch.isLetter() -> {
+                    sb.append(ch)
+                }
+                else -> {
+                    sb.append(' ')
+                }
+            }
+        }
+        val s = sb.toString().split(' ').filter { it.isNotEmpty() }.joinToString(" ")
+        if (s.length < 3 || s.length > 40) return null
+        if (s in GENERIC_SUBJECTS) return null
+        if (s.startsWith("translations") || s.startsWith("reading level") || s.startsWith("accessible")) return null
+        return s
+    }
+
+    /**
+     * Normalised subject phrases from raw catalogue tags: "Fiction, fantasy, epic" → "fantasy", "epic";
+     * "Magic -- Fiction" → "magic"; machine tags ("nyt:…=…") and housekeeping tags are dropped.
+     */
+    fun normalizeSubjects(raw: List<String>): List<String> {
+        val out = LinkedHashSet<String>()
+        for (entry in raw) {
+            if (entry.contains(':') || entry.contains('=')) continue
+            for (part in entry.replace("--", "/").split(',', '/', ';')) {
+                val p = cleanSubject(part) ?: continue
+                if (out.size < MAX_SUBJECTS_PER_BOOK) out.add(p)
+            }
+        }
+        return out.toList()
+    }
+
+    /** The book's normalised subject phrases (cached). */
+    fun subjectsFor(b: BookVolume): Set<String> {
+        if (b.subjects.isEmpty()) return emptySet()
+        val cacheKey = b.id + "#" + b.subjects.size + "#" + b.subjects.hashCode()
+        synchronized(subjectCache) {
+            val hit = subjectCache[cacheKey]
+            if (hit != null) return hit
+        }
+        val result: Set<String> = LinkedHashSet(normalizeSubjects(b.subjects))
+        synchronized(subjectCache) {
+            if (subjectCache.size > 4000) subjectCache.clear()
+            subjectCache[cacheKey] = result
         }
         return result
     }
@@ -324,7 +564,11 @@ object TasteEngine {
 
     // ---- profile ------------------------------------------------------------------------------
 
-    fun buildProfile(books: List<BookVolume>, overrides: TasteOverrides = TasteOverrides()): TasteProfile {
+    fun buildProfile(
+        books: List<BookVolume>,
+        overrides: TasteOverrides = TasteOverrides(),
+        now: Long = System.currentTimeMillis()
+    ): TasteProfile {
         val genreAcc = HashMap<BookThemeStyle, Acc>()
         val paceAcc = HashMap<PacingFilter, Acc>()
         val lengthAcc = HashMap<LibraryLength, Acc>()
@@ -332,26 +576,36 @@ object TasteEngine {
         val authorAcc = HashMap<String, Acc>()
         val seriesAcc = HashMap<String, Acc>()
         val tokenAcc = HashMap<String, Acc>()
+        val subjectAcc = HashMap<String, Acc>()
         val authorDisplay = HashMap<String, String>()
         val seriesDisplay = HashMap<String, String>()
 
         // Document frequency so very common / one-off words never drive the profile.
         val df = HashMap<String, Int>()
+        val sdf = HashMap<String, Int>()
         val popSum = DoubleArray(5)
+        var popN = 0
+        val favouritesByGenre = HashMap<BookThemeStyle, Int>()
         for (b in books) {
             for (t in tokensFor(b)) df[t] = (df[t] ?: 0) + 1
-            val tr = traitsOf(b)
-            for (d in 0 until 5) popSum[d] += tr[d]
+            for (s in subjectsFor(b)) sdf[s] = (sdf[s] ?: 0) + 1
+            if (!hasDefaultTraits(b)) {
+                val tr = traitsOf(b)
+                for (d in 0 until 5) popSum[d] += tr[d]
+                popN += 1
+            }
+            if (isFavourite(b)) favouritesByGenre[b.style] = (favouritesByGenre[b.style] ?: 0) + 1
         }
         val n = books.size
         val maxDf = maxOf(6, (n * 0.2).toInt())
-        val population = DoubleArray(5) { d -> if (n > 0) popSum[d] / n.toDouble() else 70.0 }
+        val population = DoubleArray(5) { d -> if (popN > 0) popSum[d] / popN.toDouble() else 70.0 }
 
         var liked = 0
         var saved = 0
         var skipped = 0
         var dnfs = 0
         var tooSlows = 0
+        var favourites = 0
         var totalEvents = 0
         val likedSum = DoubleArray(5)
         var likedW = 0.0
@@ -367,7 +621,7 @@ object TasteEngine {
         for (b in books) {
             totalEvents += (if (b.vibe != ShelfVibe.UNRATED) 1 else 0) + b.skipCount.coerceAtLeast(0) +
                 (if (b.skipCount <= 0 && b.isDismissed && b.vibe == ShelfVibe.UNRATED) 1 else 0)
-            val s = signalOf(b) ?: continue
+            val s = signalOf(b, favouritesByGenre[b.style] ?: 1, now) ?: continue
             when (s.kind) {
                 SigKind.LOVE, SigKind.GOOD -> liked += 1
                 SigKind.SAVE -> saved += 1
@@ -375,56 +629,66 @@ object TasteEngine {
                 SigKind.DNF -> dnfs += 1
                 SigKind.TOO_SLOW -> tooSlows += 1
             }
+            if (s.favourite) favourites += 1
+            val c = s.content * s.fade
+            val p = s.pace * s.fade
 
-            genreAcc.getOrPut(b.style) { Acc() }.feed(s.kind, s.content)
+            genreAcc.getOrPut(b.style) { Acc() }.feed(s.kind, c)
 
             val cat = b.pacingCategory()
-            paceAcc.getOrPut(cat) { Acc() }.feed(s.kind, s.pace)
-            if (s.kind == SigKind.TOO_SLOW) {
-                // "Too slow" also rules out everything slower than this book.
-                for (p in listOf(PacingFilter.SLOW_BURN, PacingFilter.FAST)) {
-                    if (paceRank(p) < paceRank(cat)) paceAcc.getOrPut(p) { Acc() }.feed(s.kind, s.pace)
+            if (s.kind != SigKind.SKIP) {
+                paceAcc.getOrPut(cat) { Acc() }.feed(s.kind, p)
+                if (s.kind == SigKind.TOO_SLOW) {
+                    // "Too slow" also rules out everything slower than this book.
+                    for (q in listOf(PacingFilter.SLOW_BURN, PacingFilter.FAST)) {
+                        if (paceRank(q) < paceRank(cat)) paceAcc.getOrPut(q) { Acc() }.feed(s.kind, p)
+                    }
                 }
             }
-            lengthAcc.getOrPut(lengthOf(b)) { Acc() }.feed(s.kind, s.content * 0.6)
+            val side = if (s.kind == SigKind.SKIP) 0.3 else 0.6
+            lengthAcc.getOrPut(lengthOf(b)) { Acc() }.feed(s.kind, c * side)
             for (m in MoodContextFilter.entries) {
-                if (m != MoodContextFilter.ALL && b.matchesMood(m)) moodAcc.getOrPut(m) { Acc() }.feed(s.kind, s.content * 0.6)
+                if (m != MoodContextFilter.ALL && b.matchesMood(m)) moodAcc.getOrPut(m) { Acc() }.feed(s.kind, c * side)
             }
             val aKey = authorKey(b.author)
             if (aKey.isNotEmpty()) {
-                authorAcc.getOrPut(aKey) { Acc() }.feed(s.kind, s.content)
+                authorAcc.getOrPut(aKey) { Acc() }.feed(s.kind, c)
                 if (!authorDisplay.containsKey(aKey)) authorDisplay[aKey] = b.author.trim()
             }
             val sKey = seriesKey(b)
             if (sKey.isNotEmpty()) {
-                seriesAcc.getOrPut(sKey) { Acc() }.feed(s.kind, s.content)
+                seriesAcc.getOrPut(sKey) { Acc() }.feed(s.kind, c)
                 if (!seriesDisplay.containsKey(sKey)) seriesDisplay[sKey] = displaySeries(sKey)
                 if (s.kind == SigKind.LOVE || s.kind == SigKind.GOOD) lovedSeriesRoots.add(sKey)
                 if (s.kind == SigKind.TOO_SLOW || s.kind == SigKind.DNF) dislikedSeriesRoots.add(sKey)
             }
             for (t in tokensFor(b)) {
                 val f = df[t] ?: 0
-                if (f in 2..maxDf) tokenAcc.getOrPut(t) { Acc() }.feed(s.kind, s.content)
+                if (f in 2..maxDf) tokenAcc.getOrPut(t) { Acc() }.feed(s.kind, c)
+            }
+            for (sub in subjectsFor(b)) {
+                if ((sdf[sub] ?: 0) >= 2) subjectAcc.getOrPut(sub) { Acc() }.feed(s.kind, c)
             }
 
-            // Trait centroids; default (unknown) web traits carry little information.
-            val traitFactor = if (hasDefaultTraits(b)) 0.3 else 1.0
-            val tr = traitsOf(b)
-            if (s.content > 0.0) {
-                val w = s.content * traitFactor
-                for (d in 0 until 5) likedSum[d] += tr[d] * w
-                likedW += w
-                likedRefsW.add(b to s.content)
-            } else {
-                val w = -s.content * traitFactor
-                for (d in 0 until 5) dislikedSum[d] += tr[d] * w
-                dislikedW += w
+            // Trait centroids: only real (non-placeholder) traits are data.
+            if (!hasDefaultTraits(b)) {
+                val tr = traitsOf(b)
+                if (c > 0.0) {
+                    for (d in 0 until 5) likedSum[d] += tr[d] * c
+                    likedW += c
+                } else if (c < 0.0) {
+                    for (d in 0 until 5) dislikedSum[d] += tr[d] * -c
+                    dislikedW += -c
+                }
             }
+            if (c > 0.0) likedRefsW.add(b to c)
 
             if (s.kind == SigKind.TOO_SLOW || s.kind == SigKind.DNF) {
                 hated.add(b)
                 val earlySlowDnf = s.kind == SigKind.DNF && (b.dnfPercent ?: 35) <= 35 && cat == PacingFilter.SLOW_BURN
-                if (s.kind == SigKind.TOO_SLOW || earlySlowDnf) slowCeiling = maxOf(slowCeiling, b.momentumTrait)
+                if ((s.kind == SigKind.TOO_SLOW || earlySlowDnf) && !hasDefaultTraits(b)) {
+                    slowCeiling = maxOf(slowCeiling, b.momentumTrait)
+                }
             }
             val stamp = maxOf(b.dismissedAt, if (b.vibe == ShelfVibe.WANT_TO_READ) b.savedAt else 0L)
             if (stamp > 0L) recent.add(b to stamp)
@@ -441,7 +705,7 @@ object TasteEngine {
             genreLikes[g] = a.likes
         }
         val paceAffinity = HashMap<PacingFilter, Double>()
-        for ((p, a) in paceAcc) paceAffinity[p] = a.affinity(PRIOR_PACE)
+        for ((pf, a) in paceAcc) paceAffinity[pf] = a.affinity(PRIOR_PACE)
         val lengthAffinity = HashMap<LibraryLength, Double>()
         for ((l, a) in lengthAcc) lengthAffinity[l] = a.affinity(PRIOR_LENGTH)
         val moodAffinity = HashMap<MoodContextFilter, Double>()
@@ -450,6 +714,30 @@ object TasteEngine {
         for ((k, a) in authorAcc) authorAffinity[k] = a.affinity(PRIOR_AUTHOR)
         val seriesAffinity = HashMap<String, Double>()
         for ((k, a) in seriesAcc) seriesAffinity[k] = a.affinity(PRIOR_SERIES)
+
+        var paceSum = 0.0
+        for (pf in listOf(PacingFilter.SLOW_BURN, PacingFilter.FAST, PacingFilter.BREAKNECK)) paceSum += paceAffinity[pf] ?: 0.0
+        val paceBaseline = paceSum / 3.0
+        var lengthSum = 0.0
+        for (l in LibraryLength.entries) lengthSum += lengthAffinity[l] ?: 0.0
+        val lengthBaseline = lengthSum / LibraryLength.entries.size.toDouble()
+        var moodSumAll = 0.0
+        var moodCount = 0
+        for (m in MoodContextFilter.entries) {
+            if (m == MoodContextFilter.ALL) continue
+            moodSumAll += moodAffinity[m] ?: 0.0
+            moodCount += 1
+        }
+        val moodBaseline = if (moodCount > 0) moodSumAll / moodCount.toDouble() else 0.0
+
+        // ---- subject weights (capped vocabulary) ----
+        val subjectCandidates = ArrayList<Pair<String, Double>>()
+        for ((sub, a) in subjectAcc) {
+            val w = a.affinity(PRIOR_SUBJECT)
+            if (abs(w) >= 0.05) subjectCandidates.add(sub to w)
+        }
+        val subjectAffinity = HashMap<String, Double>()
+        subjectCandidates.sortedByDescending { abs(it.second) }.take(MAX_SUBJECT_VOCAB).forEach { subjectAffinity[it.first] = it.second }
 
         // ---- keyword weights (capped vocabulary, explicit theme unmutes respected) ----
         val unmutedThemes = overrides.unmutedThemes
@@ -475,7 +763,7 @@ object TasteEngine {
             unmutedByUser.add(TasteMute(TasteMuteKind.THEME, t, "“$t”", ev, "Theme you set back to normal"))
         }
 
-        // ---- contrastive trait centroids ----
+        // ---- contrastive trait centroids (real traits only) ----
         val likedCentroid: DoubleArray? = if (likedW > 0.0) DoubleArray(5) { likedSum[it] / likedW } else null
         val dislikedCentroid: DoubleArray? = if (dislikedW > 0.0) DoubleArray(5) { dislikedSum[it] / dislikedW } else null
         val likedConfidence = likedW / (likedW + 2.0)
@@ -510,7 +798,8 @@ object TasteEngine {
         val mutedAuthors = HashSet<String>()
         for ((k, a) in authorAcc) {
             // v2.8.1: one "not this" on a single book never quiets a whole author; it takes two different books.
-            val auto = a.dislikes >= 2 && a.likes == 0
+            // v3.1: and quick swipes on covers alone are too weak to do it.
+            val auto = a.dislikes >= 2 && a.likes == 0 && a.neg >= 0.8
             val evidence = a.skips + 2 * a.hated
             val override = overrides.unmutedAuthors[k]
             val label = authorDisplay[k] ?: k
@@ -564,7 +853,9 @@ object TasteEngine {
         val slowVerb = paceAcc[PacingFilter.SLOW_BURN]?.dislikeVerb() ?: "skipped"
 
         val likedRefs = likedRefsW.sortedByDescending { it.second }.map { it.first }
-        val lovedBooks = books.filter { it.vibe == ShelfVibe.LOVED } + books.filter { it.vibe == ShelfVibe.GOOD }
+        val lovedBooks = books.filter { isFavourite(it) } +
+            books.filter { it.vibe == ShelfVibe.LOVED && !isFavourite(it) } +
+            books.filter { it.vibe == ShelfVibe.GOOD && !isFavourite(it) }
         val recentHistory = recent.sortedBy { it.second }.takeLast(6).map { it.first }
 
         return TasteProfile(
@@ -607,7 +898,13 @@ object TasteEngine {
             likedRefs = likedRefs,
             lovedSeriesRoots = lovedSeriesRoots,
             dislikedSeriesRoots = dislikedSeriesRoots,
-            lovedBooks = lovedBooks
+            lovedBooks = lovedBooks,
+            subjectAffinity = subjectAffinity,
+            ratingCount = liked + saved + dnfs + tooSlows,
+            favouriteCount = favourites,
+            paceBaseline = paceBaseline,
+            lengthBaseline = lengthBaseline,
+            moodBaseline = moodBaseline
         )
     }
 
@@ -860,10 +1157,17 @@ object TasteEngine {
         val trait: Double,
         val nearDuplicate: BookVolume?,
         val paceMismatch: Boolean,
-        val positiveTokens: List<String>
+        val positiveTokens: List<String>,
+        /** v3.1: subject-tag affinity (−1..1) and the book's best-liked subject phrases. */
+        val subject: Double = 0.0,
+        val positiveSubjects: List<String> = emptyList()
     )
 
+    private val NO_SCORE = TasteScore(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, null, false, emptyList())
+
+    /** Closeness to the liked / away from the disliked trait centroids; 0 for books with placeholder traits. */
     fun traitScore(book: BookVolume, profile: TasteProfile): Double {
+        if (hasDefaultTraits(book)) return 0.0
         val c = traitsOf(book)
         var s = 0.0
         val liked = profile.likedCentroid
@@ -885,8 +1189,7 @@ object TasteEngine {
             }
             if (wsum > 0.0) s -= profile.dislikedConfidence * (close / wsum)
         }
-        // Default web traits are a guess, so the trait signal is dampened for them.
-        return if (hasDefaultTraits(book)) s * 0.4 else s
+        return s
     }
 
     fun keywordScore(book: BookVolume, profile: TasteProfile): Double {
@@ -899,22 +1202,38 @@ object TasteEngine {
             matched += 1
         }
         if (matched == 0) return 0.0
-        return (sum / sqrt(matched + 3.0)).coerceIn(-1.0, 1.0)
+        // The mean weight (with a little shrinkage): many weak matches never add up to a certain one.
+        return (sum / (matched + 2.0)).coerceIn(-1.0, 1.0)
     }
 
+    fun subjectScore(book: BookVolume, profile: TasteProfile): Double {
+        if (profile.subjectAffinity.isEmpty()) return 0.0
+        var sum = 0.0
+        var matched = 0
+        for (s in subjectsFor(book)) {
+            val w = profile.subjectAffinity[s] ?: continue
+            sum += w
+            matched += 1
+        }
+        if (matched == 0) return 0.0
+        return (sum / (matched + 1.0)).coerceIn(-1.0, 1.0)
+    }
+
+    /**
+     * The learned taste score of one book (about −3..+3; 0 = no opinion). Pure: no Context, no clock.
+     * Popularity is NOT part of it (see [supplyRankScore]); [matchPercent] turns it into the shown %.
+     */
     fun score(
         book: BookVolume,
         profile: TasteProfile,
         genreExplicit: Boolean = false,
         paceExplicit: Boolean = false
     ): TasteScore {
-        if (!profile.hasSignals) {
-            return TasteScore(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, null, false, emptyList())
-        }
+        if (!profile.hasSignals) return NO_SCORE
         val genre = if (genreExplicit && book.style in profile.mutedGenres) 0.0 else (profile.genreAffinity[book.style] ?: 0.0)
         val cat = book.pacingCategory()
-        val pace = if (paceExplicit) 0.0 else (profile.paceAffinity[cat] ?: 0.0)
-        val length = profile.lengthAffinity[lengthOf(book)] ?: 0.0
+        val pace = if (paceExplicit) 0.0 else (profile.paceAffinity[cat] ?: 0.0) - profile.paceBaseline
+        val length = (profile.lengthAffinity[lengthOf(book)] ?: 0.0) - profile.lengthBaseline
         var moodSum = 0.0
         var moodN = 0
         for (m in MoodContextFilter.entries) {
@@ -923,22 +1242,23 @@ object TasteEngine {
             moodSum += a
             moodN += 1
         }
-        val mood = if (moodN > 0) moodSum / moodN.toDouble() else 0.0
+        val mood = if (moodN > 0) moodSum / moodN.toDouble() - profile.moodBaseline else 0.0
         val aKey = authorKey(book.author)
         val author = if (aKey.isNotEmpty()) (profile.authorAffinity[aKey] ?: 0.0) else 0.0
         val sKey = seriesKey(book)
         val series = if (sKey.isNotEmpty()) (profile.seriesAffinity[sKey] ?: 0.0) else 0.0
         val keyword = keywordScore(book, profile)
+        val subject = subjectScore(book, profile)
         val trait = traitScore(book, profile)
 
         val ownSkips = effectiveSkips(book)
-        val selfSkipPenalty = if (ownSkips > 0) min(0.6, 0.3 * ownSkips.toDouble()) else 0.0
-        val paceMismatch = !paceExplicit && profile.slowCeiling >= 0 &&
+        val selfSkipPenalty = if (ownSkips > 0) min(0.6, 0.5 * skipWeightFor(ownSkips, book.skipDepth)) else 0.0
+        val paceMismatch = !paceExplicit && !hasDefaultTraits(book) && profile.slowCeiling >= 0 &&
             book.momentumTrait <= profile.slowCeiling && cat != PacingFilter.BREAKNECK
         val nearDup = nearDuplicateOf(book, profile)
 
-        val learned = 0.9 * genre + 0.7 * pace + 0.3 * length + 0.3 * mood + 0.8 * author + 0.6 * series +
-            0.6 * keyword + 0.9 * trait -
+        val learned = 0.8 * genre + 0.6 * pace + 0.25 * length + 0.25 * mood + 0.8 * author + 0.5 * series +
+            0.6 * keyword + 0.8 * subject + 0.7 * trait -
             selfSkipPenalty -
             (if (paceMismatch) 0.35 else 0.0) -
             (if (nearDup != null) 1.2 else 0.0)
@@ -950,7 +1270,14 @@ object TasteEngine {
         } else {
             emptyList()
         }
-        return TasteScore(learned, genre, pace, author, keyword, trait, nearDup, paceMismatch, positives)
+        val positiveSubjects = if (subject > 0.0) {
+            subjectsFor(book).filter { (profile.subjectAffinity[it] ?: 0.0) >= 0.2 }
+                .sortedByDescending { profile.subjectAffinity[it] ?: 0.0 }
+                .take(2)
+        } else {
+            emptyList()
+        }
+        return TasteScore(learned, genre, pace, author, keyword, trait, nearDup, paceMismatch, positives, subject, positiveSubjects)
     }
 
     // ---- reasons ------------------------------------------------------------------------------
@@ -987,6 +1314,13 @@ object TasteEngine {
         if (lead == null && s.pace * 0.7 >= 0.12 && cat != PacingFilter.ALL) {
             val ref = profile.likedRefs.firstOrNull { it.pacingCategory() == cat && it.id != book.id }
             if (ref != null) lead = "${pacePhrase(cat)} like ${ref.title}"
+        }
+        if (lead == null && s.subject * 0.8 >= 0.12 && s.positiveSubjects.isNotEmpty()) {
+            val subs = s.positiveSubjects
+            val ref = profile.likedRefs.firstOrNull { r -> r.id != book.id && subs.any { it in subjectsFor(r) } }
+            val shared = if (ref != null) subs.filter { it in subjectsFor(ref) } else subs
+            val quoted = shared.take(2).joinToString(" & ") { "“$it”" }
+            lead = if (ref != null) "Filed under $quoted, like ${ref.title}" else "Filed under $quoted, subjects you respond to"
         }
         if (lead == null && s.keyword * 0.6 >= 0.08 && s.positiveTokens.isNotEmpty()) {
             val toks = s.positiveTokens

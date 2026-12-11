@@ -198,7 +198,8 @@ private fun DrawScope.drawRoomHeader(hd: RoomHeader) {
                 drawLine(gold.copy(alpha = 0.6f), Offset(cx - half, y), Offset(cx + half, y), strokeWidth = 0.9f * d)
             }
         }
-        AppVisualTheme.GRAND_LIBRARY -> {
+        AppVisualTheme.GRAND_LIBRARY,
+        AppVisualTheme.NIGHT_TRAIN -> {
             // A brass rail with rivets.
             drawRect(
                 Brush.verticalGradient(listOf(p.goldButtonStart.copy(alpha = 0.55f), p.goldButtonEnd.copy(alpha = 0.40f)), startY = 2f * d, endY = 5f * d),
@@ -232,6 +233,49 @@ private fun DrawScope.drawRoomHeader(hd: RoomHeader) {
                 val a = 0.18f + 0.22f * ((i * 7) % 5) / 4f
                 drawCircle(p.accentHighlight.copy(alpha = a), radius = (0.6f + 0.15f * (i % 3)) * d, center = Offset(x, y))
             }
+        }
+        AppVisualTheme.MOUNTAIN_CABIN -> {
+            // A soft line of snow along the eaves, with an ember-coloured stitch beneath.
+            val snow = Color.White.copy(alpha = if (p.isDarkTheme) 0.20f else 0.55f)
+            var x = 10f * d
+            var k = 0
+            while (x < w - 10f * d) {
+                val r = (3.2f + (k % 3) * 0.9f) * d
+                drawCircle(snow, radius = r, center = Offset(x, 1.5f * d))
+                x += 7f * d
+                k++
+            }
+            drawLine(gold.copy(alpha = 0.40f), Offset(16f * d, 7.5f * d), Offset(w - 16f * d, 7.5f * d), strokeWidth = 0.9f * d, cap = StrokeCap.Round, pathEffect = hd.dash)
+        }
+        AppVisualTheme.SEASIDE_PORCH -> {
+            // A scalloped white valance edged in sea blue.
+            val scallop = 12f * d
+            val white = Color.White.copy(alpha = if (p.isDarkTheme) 0.16f else 0.70f)
+            drawRect(white, topLeft = Offset(0f, 0f), size = Size(w, 3f * d))
+            var x = 0f
+            while (x < w) {
+                drawArc(white, startAngle = 0f, sweepAngle = 180f, useCenter = true, topLeft = Offset(x, 3f * d - scallop / 2f), size = Size(scallop, scallop))
+                drawArc(gold.copy(alpha = 0.40f), startAngle = 0f, sweepAngle = 180f, useCenter = false, topLeft = Offset(x, 3f * d - scallop / 2f), size = Size(scallop, scallop), style = hd.hair)
+                x += scallop
+            }
+        }
+        AppVisualTheme.KYOTO_TEA_ROOM -> {
+            // Two fine sumi lines and a small moss-green seal at the centre.
+            val inkLine = p.primaryText.copy(alpha = 0.30f)
+            drawLine(inkLine, Offset(20f * d, 4f * d), Offset(w - 20f * d, 4f * d), strokeWidth = 0.7f * d)
+            drawLine(inkLine, Offset(20f * d, 6.5f * d), Offset(w - 20f * d, 6.5f * d), strokeWidth = 0.5f * d)
+            drawRect(gold.copy(alpha = 0.55f), topLeft = Offset(w / 2f - 3f * d, 2.2f * d), size = Size(6f * d, 6f * d))
+        }
+        AppVisualTheme.ANSH_STUDY -> {
+            // A gold ink rule with a pen-nib diamond at its centre.
+            drawLine(gold.copy(alpha = 0.50f), Offset(18f * d, 5f * d), Offset(w / 2f - 8f * d, 5f * d), strokeWidth = 0.8f * d)
+            drawLine(gold.copy(alpha = 0.50f), Offset(w / 2f + 8f * d, 5f * d), Offset(w - 18f * d, 5f * d), strokeWidth = 0.8f * d)
+            val cx = w / 2f
+            val r = 3.4f * d
+            drawLine(gold.copy(alpha = 0.7f), Offset(cx - r, 5f * d), Offset(cx, 5f * d - r), strokeWidth = 0.9f * d)
+            drawLine(gold.copy(alpha = 0.7f), Offset(cx, 5f * d - r), Offset(cx + r, 5f * d), strokeWidth = 0.9f * d)
+            drawLine(gold.copy(alpha = 0.7f), Offset(cx + r, 5f * d), Offset(cx, 5f * d + r), strokeWidth = 0.9f * d)
+            drawLine(gold.copy(alpha = 0.7f), Offset(cx, 5f * d + r), Offset(cx - r, 5f * d), strokeWidth = 0.9f * d)
         }
         AppVisualTheme.CLEAN_MODERN,
         AppVisualTheme.MIDNIGHT,
@@ -522,6 +566,43 @@ private fun DrawScope.drawNearLayer(theme: AppVisualTheme, c: NearCache, t: Floa
             drawOval(chair, topLeft = Offset(w - 58f * d, h - 84f * d), size = Size(110f * d, 130f * d))
             softDisc(c.warm, w * 0.98f, h * 0.90f, 70f * d, (0.10f + 0.16f * n) * fire)
             drawRect(c.leftEdge, topLeft = Offset(-30f * d, -30f * d), size = Size(64f * d, h + 60f * d), alpha = 0.35f)
+        }
+        AppVisualTheme.MOUNTAIN_CABIN -> {
+            // Firelight out of focus at the lower left, and the fold of a wool blanket at the lower right.
+            val fire = if (calm) 0.85f else 0.80f + 0.10f * sin(t * 2.7f) + 0.07f * sin(t * 6.3f + 1f)
+            softDisc(c.warm, w * 0.02f, h * 0.94f, 84f * d * fire, (0.14f + 0.20f * n) * fire)
+            val wool = lerp(Color(0xFF8E3A26), Color(0xFF2E120A), n).copy(alpha = 0.42f)
+            drawOval(wool.copy(alpha = 0.18f), topLeft = Offset(w - 84f * d, h - 58f * d), size = Size(150f * d, 96f * d))
+            drawOval(wool, topLeft = Offset(w - 72f * d, h - 46f * d), size = Size(130f * d, 80f * d))
+            drawLine(Color(0xFFF2E6D0).copy(alpha = 0.22f), Offset(w - 66f * d, h - 30f * d), Offset(w, h - 40f * d), strokeWidth = 3f * d)
+        }
+        AppVisualTheme.SEASIDE_PORCH -> {
+            // Sun glints off the water, out of focus at the top corners, breathing with the breeze.
+            val pulse = if (calm) 0.8f else 0.7f + 0.3f * sin(t * 0.45f)
+            softDisc(c.soft, w * 0.05f, h * 0.06f, 46f * d, (0.12f - 0.08f * n) * pulse)
+            softDisc(c.soft, w * 0.96f, h * 0.12f, 34f * d, (0.10f - 0.06f * n) * pulse)
+            softDisc(c.warm, w * 0.94f, h * 0.10f, 26f * d, 0.10f * n * pulse)
+        }
+        AppVisualTheme.KYOTO_TEA_ROOM -> {
+            // A maple sprig close to the lens at the top right, moving now and then in the garden air.
+            val moss = lerp(Color(0xFF3E5A2A), Color(0xFF0E160C), n).copy(alpha = 0.46f + 0.12f * n)
+            val s1 = if (calm) 0f else sin(t * 0.29f) * 3f
+            blurLeaf(c, w + 10f * d, h * 0.05f, 58f * d, -140f + s1, moss)
+            blurLeaf(c, w + 4f * d, h * 0.12f, 42f * d, -112f + s1 * 1.2f, moss)
+            blurLeaf(c, -6f * d, h * 0.99f, 50f * d, 48f - s1, moss)
+        }
+        AppVisualTheme.NIGHT_TRAIN -> {
+            // Walnut panel edges close by, and the reading lamp out of focus at the top right.
+            drawRect(c.leftEdge, topLeft = Offset(-30f * d, -30f * d), size = Size(64f * d, h + 60f * d), alpha = 0.5f)
+            drawRect(c.rightEdge, topLeft = Offset(w - 34f * d, -30f * d), size = Size(64f * d, h + 60f * d), alpha = 0.5f)
+            val sway = if (calm) 0f else sin(t * 0.9f) * 3f * d
+            softDisc(c.warm, w * 0.93f + sway, h * 0.08f, 40f * d, 0.10f + 0.20f * n)
+        }
+        AppVisualTheme.ANSH_STUDY -> {
+            // The desk lamp out of focus at the top right, and a soft dark edge at the left.
+            val hum = if (calm) 0.9f else 0.88f + 0.06f * sin(t * 0.7f)
+            softDisc(c.warm, w * 0.95f, h * 0.07f, 52f * d * hum, (0.12f + 0.22f * n) * hum)
+            drawRect(c.leftEdge, topLeft = Offset(-30f * d, -30f * d), size = Size(64f * d, h + 60f * d), alpha = 0.4f)
         }
         AppVisualTheme.CLEAN_MODERN,
         AppVisualTheme.MIDNIGHT,

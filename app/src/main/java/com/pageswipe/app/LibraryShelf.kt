@@ -427,6 +427,61 @@ private fun shelfMaterialsFor(theme: AppVisualTheme): ShelfMaterials = when (the
         bookendLight = Color(0xFF8E8780), bookendDark = Color(0xFF3A3532),
         ribbon = Color(0xFF7A1F2B), shadowStrength = 0.62f
     )
+    AppVisualTheme.MOUNTAIN_CABIN -> ShelfMaterials(
+        backTop = Color(0xFFF1E4D2), backBottom = Color(0xFFE2CDB0),
+        boardTopLight = Color(0xFFC69466), boardTopDark = Color(0xFFA87648),
+        boardFrontTop = Color(0xFF9A6A40), boardFrontBottom = Color(0xFF6E4626),
+        edgeHighlight = Color(0x99FFE8C8), grain = Color(0xFF4A2A14), grainAlpha = 0.30f, gloss = 0.04f,
+        plaqueLight = Color(0xFFF6DDB0), plaqueMid = Color(0xFFD9985A), plaqueDark = Color(0xFF9A5A2A),
+        plaqueText = Color(0xFF2A1C12), plaqueEngrave = Color(0xB3FFF4E2),
+        lampGlow = Color(0x33FFB36A), edgeGlow = Color.Transparent, vine = Color.Transparent,
+        bookendLight = Color(0xFFE59A52), bookendDark = Color(0xFF6E4626),
+        ribbon = Color(0xFFA83A2A), shadowStrength = 0.32f
+    )
+    AppVisualTheme.SEASIDE_PORCH -> ShelfMaterials(
+        backTop = Color(0xFFF7F6F1), backBottom = Color(0xFFE9ECEA),
+        boardTopLight = Color(0xFFF4F1EA), boardTopDark = Color(0xFFDCD8CE),
+        boardFrontTop = Color(0xFFE6E2D8), boardFrontBottom = Color(0xFFC8C2B4),
+        edgeHighlight = Color(0xCCFFFFFF), grain = Color(0xFF8A8478), grainAlpha = 0.10f, gloss = 0.10f,
+        plaqueLight = Color(0xFFF6E8C4), plaqueMid = Color(0xFFE2C48A), plaqueDark = Color(0xFFA88A4E),
+        plaqueText = Color(0xFF13283D), plaqueEngrave = Color(0xB3FFFFFF),
+        lampGlow = Color(0x1FFFF6DC), edgeGlow = Color.Transparent, vine = Color.Transparent,
+        bookendLight = Color(0xFF5E93BE), bookendDark = Color(0xFF1F4E73),
+        ribbon = Color(0xFF1F5F8B), shadowStrength = 0.20f
+    )
+    AppVisualTheme.KYOTO_TEA_ROOM -> ShelfMaterials(
+        backTop = Color(0xFFF4EEDC), backBottom = Color(0xFFE6DBBE),
+        boardTopLight = Color(0xFF8A6E48), boardTopDark = Color(0xFF6E5434),
+        boardFrontTop = Color(0xFF5E4628), boardFrontBottom = Color(0xFF3A2A18),
+        edgeHighlight = Color(0x80FFF4DA), grain = Color(0xFF2A1E10), grainAlpha = 0.18f, gloss = 0.03f,
+        plaqueLight = Color(0xFFF2E8CE), plaqueMid = Color(0xFFD6C49A), plaqueDark = Color(0xFF9E8A5E),
+        plaqueText = Color(0xFF1E1C18), plaqueEngrave = Color(0xB3FFFDF4),
+        lampGlow = Color(0x1FFFF0C8), edgeGlow = Color.Transparent, vine = Color.Transparent,
+        bookendLight = Color(0xFF8AA06E), bookendDark = Color(0xFF3E5230),
+        ribbon = Color(0xFF9A2E2A), shadowStrength = 0.26f
+    )
+    AppVisualTheme.NIGHT_TRAIN -> ShelfMaterials(
+        backTop = Color(0xFF3A2214), backBottom = Color(0xFF26160C),
+        boardTopLight = Color(0xFF7A4A2A), boardTopDark = Color(0xFF5E3820),
+        boardFrontTop = Color(0xFF52301A), boardFrontBottom = Color(0xFF2E1A0E),
+        edgeHighlight = Color(0xB3E6C477), grain = Color(0xFF1A0E06), grainAlpha = 0.32f, gloss = 0.10f,
+        plaqueLight = Color(0xFFF6E0A2), plaqueMid = Color(0xFFD9B466), plaqueDark = Color(0xFF8E6A28),
+        plaqueText = Color(0xFF1E140A), plaqueEngrave = Color(0x99FFF3D6),
+        lampGlow = Color(0x38FFD58A), edgeGlow = Color.Transparent, vine = Color.Transparent,
+        bookendLight = Color(0xFFE6C477), bookendDark = Color(0xFF8E6A28),
+        ribbon = Color(0xFF1E2E5A), shadowStrength = 0.58f
+    )
+    AppVisualTheme.ANSH_STUDY -> ShelfMaterials(
+        backTop = Color(0xFF1E2440), backBottom = Color(0xFF131830),
+        boardTopLight = Color(0xFF7A4E30), boardTopDark = Color(0xFF5E3A22),
+        boardFrontTop = Color(0xFF54321C), boardFrontBottom = Color(0xFF301C0E),
+        edgeHighlight = Color(0x99EBC170), grain = Color(0xFF1A0E06), grainAlpha = 0.30f, gloss = 0.07f,
+        plaqueLight = Color(0xFFF7DE9E), plaqueMid = Color(0xFFDDB05A), plaqueDark = Color(0xFF946A28),
+        plaqueText = Color(0xFF1A1206), plaqueEngrave = Color(0x99FFF1CC),
+        lampGlow = Color(0x40F7D894), edgeGlow = Color.Transparent, vine = Color.Transparent,
+        bookendLight = Color(0xFFEBC170), bookendDark = Color(0xFF8A4A28),
+        ribbon = Color(0xFF24346B), shadowStrength = 0.6f
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -479,6 +534,11 @@ private fun spineLookFor(book: BookVolume, theme: AppVisualTheme): SpineLook {
         AppVisualTheme.SCRIPTORIUM -> lerp(cloth, Color(0xFF6E4A22), 0.16f)
         AppVisualTheme.ART_DECO_SALON -> lerp(cloth, Color(0xFF0D0D0D), 0.18f)
         AppVisualTheme.CASTLE_LIBRARY -> lerp(cloth, Color(0xFF5A1A24), 0.14f)
+        AppVisualTheme.MOUNTAIN_CABIN -> lerp(cloth, Color(0xFF7A3A1A), 0.12f)
+        AppVisualTheme.SEASIDE_PORCH -> lerp(cloth, Color(0xFF1F5F8B), 0.10f)
+        AppVisualTheme.KYOTO_TEA_ROOM -> lerp(cloth, Color(0xFF4F6B3A), 0.10f)
+        AppVisualTheme.NIGHT_TRAIN -> lerp(cloth, Color(0xFF3A2214), 0.14f)
+        AppVisualTheme.ANSH_STUDY -> lerp(cloth, Color(0xFF1A2448), 0.14f)
     }
     val lightCloth = cloth.luminance() > 0.42f
     val foil = when {
@@ -1142,8 +1202,11 @@ fun WantToReadShelfTab(
 
     BackHandler(enabled = curate.focusedShelfKey != null) { curate.focusedShelfKey = null }
     BackHandler(enabled = panelOpen) { panelOpen = false }
-    BackHandler(enabled = detailId != null) { closeBook() }
-    BackHandler(enabled = deskOpen) { onSetDeskOpen(false) }
+    // v3.1 predictive back (PredictiveBack.kt): the book sheet and the desk follow the back gesture.
+    val detailBack = rememberPredictiveBackPreviewState()
+    val deskBack = rememberPredictiveBackPreviewState()
+    PredictiveBackPreviewHandler(state = detailBack, enabled = detailId != null) { closeBook() }
+    PredictiveBackPreviewHandler(state = deskBack, enabled = deskOpen) { onSetDeskOpen(false) }
 
     if (wantBooks.isEmpty()) {
         LibraryEmptyState(
@@ -1354,7 +1417,9 @@ fun WantToReadShelfTab(
                                 liveDna = liveDna,
                                 asSheet = false,
                                 actions = detailActions,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .predictiveBackPreview(detailBack)
                             )
                         }
                     }
@@ -1400,6 +1465,7 @@ fun WantToReadShelfTab(
                                 .widthIn(max = 640.dp)
                                 .fillMaxWidth()
                                 .fillMaxHeight(0.88f)
+                                .predictiveBackPreview(detailBack, androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f))
                         )
                     }
                 }
@@ -1426,7 +1492,8 @@ fun WantToReadShelfTab(
                 onFinished = { b -> onMarkFinishedAndRate(b) },
                 onStopReading = onStopReading,
                 onSaveHighlight = onSaveHighlight,
-                onDeleteHighlight = onDeleteHighlight
+                onDeleteHighlight = onDeleteHighlight,
+                modifier = Modifier.predictiveBackPreview(deskBack, androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f))
             )
         }
     }

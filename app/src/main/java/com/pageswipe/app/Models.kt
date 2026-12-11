@@ -12,7 +12,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.sign
 
@@ -55,15 +54,37 @@ enum class AppVisualTheme(val label: String, val description: String) {
     PARIS_BOOKSHOP("Paris Bookshop", "Stacked books, chalkboards and a green-and-gold shopfront at dusk"),
     SCRIPTORIUM("Scriptorium", "Parchment, red-ink rubrics and quiet candlelight"),
     ART_DECO_SALON("Art Deco Salon", "Black lacquer, gold sunbursts and geometric frames"),
-    CASTLE_LIBRARY("Castle Library", "Floating candles, owls and moving staircases in an old castle school")
+    CASTLE_LIBRARY("Castle Library", "Floating candles, owls and moving staircases in an old castle school"),
+    MOUNTAIN_CABIN("Mountain Cabin", "A hill-station cabin: snow at the window, a crackling fire and wool blankets"),
+    SEASIDE_PORCH("Seaside Reading Porch", "A breezy blue-and-white veranda above a calm sea"),
+    KYOTO_TEA_ROOM("Kyoto Tea Room", "Paper screens, tatami and a quiet rain garden"),
+    NIGHT_TRAIN("Night Train Cabin", "A wood-panelled sleeper compartment, a reading lamp and passing lights"),
+    ANSH_STUDY("Ansh's Study", "The designer's writing desk by lamplight")
 }
 
-/** Themes offered in pickers. AMOLED_STARS is retired (kept only so saved data still parses). */
-val selectableVisualThemes: List<AppVisualTheme> = AppVisualTheme.entries.filter { it != AppVisualTheme.AMOLED_STARS }
+/** v3.1: themes kept only so saved data still parses (AMOLED_STARS since v2.8.1; Castle and Grand Library since v3.1). */
+val AppVisualTheme.isRetired: Boolean
+    get() = this == AppVisualTheme.AMOLED_STARS ||
+        this == AppVisualTheme.CASTLE_LIBRARY ||
+        this == AppVisualTheme.GRAND_LIBRARY
+
+/** v3.1: the secret room, listed only once it has been found at the end of the Corridor. */
+val AppVisualTheme.isSecretRoom: Boolean
+    get() = this == AppVisualTheme.ANSH_STUDY
+
+/** Themes offered in pickers: never the retired ones; the secret room only once [unlocked]. */
+fun selectableVisualThemesFor(unlocked: Boolean): List<AppVisualTheme> =
+    AppVisualTheme.entries.filter { !it.isRetired && (unlocked || !it.isSecretRoom) }
+
+/** Themes offered in pickers before the secret room is found (kept for older callers). */
+val selectableVisualThemes: List<AppVisualTheme> = selectableVisualThemesFor(false)
 
 /** Maps retired themes onto their replacement; use wherever a saved theme is read. */
-fun AppVisualTheme.retiredMapped(): AppVisualTheme =
-    if (this == AppVisualTheme.AMOLED_STARS) AppVisualTheme.MIDNIGHT else this
+fun AppVisualTheme.retiredMapped(): AppVisualTheme = when (this) {
+    AppVisualTheme.AMOLED_STARS -> AppVisualTheme.MIDNIGHT
+    AppVisualTheme.CASTLE_LIBRARY, AppVisualTheme.GRAND_LIBRARY -> AppVisualTheme.ENCHANTED_ARCHIVE
+    else -> this
+}
 
 /** Painted reading rooms: a backdrop, ambience, the pull-chain lamp and day / night palettes. */
 val AppVisualTheme.isRoomTheme: Boolean
@@ -76,7 +97,12 @@ val AppVisualTheme.isRoomTheme: Boolean
         AppVisualTheme.PARIS_BOOKSHOP,
         AppVisualTheme.SCRIPTORIUM,
         AppVisualTheme.ART_DECO_SALON,
-        AppVisualTheme.CASTLE_LIBRARY -> true
+        AppVisualTheme.CASTLE_LIBRARY,
+        AppVisualTheme.MOUNTAIN_CABIN,
+        AppVisualTheme.SEASIDE_PORCH,
+        AppVisualTheme.KYOTO_TEA_ROOM,
+        AppVisualTheme.NIGHT_TRAIN,
+        AppVisualTheme.ANSH_STUDY -> true
         AppVisualTheme.CLEAN_MODERN,
         AppVisualTheme.MIDNIGHT,
         AppVisualTheme.AMOLED_STARS -> false
@@ -143,7 +169,17 @@ data class BookVolume(
     /** v2.7 "Read page one": Google Books preview page when Google reports a viewable preview; "" = none known. */
     val googlePreviewUrl: String = "",
     /** v2.9.1: where the real blurb came from ("Google Books", "Open Library", "Wikipedia (CC BY-SA)"); "" = original text. */
-    val synopsisSource: String = ""
+    val synopsisSource: String = "",
+    /** v3.1 Reading DNA: every subject tag the catalogue gave this book (lowercase, raw); empty = none known. */
+    val subjects: List<String> = emptyList(),
+    /** v3.1: when the reader last rated / saved this book (epoch millis); 0 = unknown (counts as "now"). */
+    val ratedAt: Long = 0L,
+    /** v3.1: pinned by the reader as an all-time favourite (no limit; never fades in the Reading DNA). */
+    val isAllTimeFavourite: Boolean = false,
+    /** v3.1: how closely the reader looked before swiping it away (TasteEngine.SKIP_*); 0 = unknown / older data. */
+    val skipDepth: Int = 0,
+    /** v3.1: the match % shown when the reader swiped it (for the DNA accuracy card); -1 = unknown. */
+    val shownMatch: Int = -1
 ) {
     /** On the Reading Desk: started, still on the Want-to-Read shelf and not finished. */
     fun isCurrentlyReading(): Boolean =
@@ -1288,7 +1324,8 @@ object ReadingDnaEngine {
         for (b in rated) {
             when (b.vibe) {
                 ShelfVibe.LOVED, ShelfVibe.GOOD, ShelfVibe.WANT_TO_READ -> {
-                    val w = if (b.vibe == ShelfVibe.LOVED) 1.35 else 0.75
+                    // v3.1: placeholder (default) traits are not real data, so they carry no weight.
+                    val w = if (TasteEngine.hasDefaultTraits(b)) 0.0 else if (b.vibe == ShelfVibe.LOVED) 1.35 else 0.75
                     sums[0] += b.opennessTrait * w
                     sums[1] += b.cognitionTrait * w
                     sums[2] += b.transportationTrait * w
@@ -1347,7 +1384,7 @@ object ReadingDnaEngine {
         var dislikedW = 0.0
 
         fun add(b: BookVolume, weight: Double) {
-            val factor = if (TasteEngine.hasDefaultTraits(b)) 0.3 else 1.0
+            val factor = if (TasteEngine.hasDefaultTraits(b)) 0.0 else 1.0
             val w = abs(weight) * factor
             if (w <= 0.0) return
             val t = doubleArrayOf(
@@ -1513,6 +1550,17 @@ object ReadingDnaEngine {
                 TasteEngine.softMute(book, profile, book.style in explicitGenres).allowed
         }
 
+        // v3.1: placeholder (default) traits are not data, so those books get the average alignment (neither lift nor drag).
+        fun alignmentOf(b: BookVolume): Int = 100 - (
+            abs(dna.openness - b.opennessTrait) +
+                abs(dna.needForCognition - b.cognitionTrait) +
+                abs(dna.narrativeTransportation - b.transportationTrait) +
+                abs(dna.socialCognition - b.socialEmpathyTrait) +
+                abs(dna.pacingMomentum - b.momentumTrait)
+            ) / 5
+        val knownAlignments = filtered.filter { !TasteEngine.hasDefaultTraits(it) }.map { alignmentOf(it) }
+        val neutralAlignment = if (knownAlignments.isEmpty()) 80 else knownAlignments.sum() / knownAlignments.size
+
         val baselineDeltaPull = (
             (baselineDna.openness - 50) * 0.08 +
                 (baselineDna.needForCognition - 50) * 0.08 +
@@ -1540,15 +1588,7 @@ object ReadingDnaEngine {
             }
             val freshDiscoveryBoost = if (discoverySeed > 0 && book.isUserAdded) 6 else 0
 
-            val dnaAlignment = (
-                100 - (
-                    abs(dna.openness - book.opennessTrait) +
-                        abs(dna.needForCognition - book.cognitionTrait) +
-                        abs(dna.narrativeTransportation - book.transportationTrait) +
-                        abs(dna.socialCognition - book.socialEmpathyTrait) +
-                        abs(dna.pacingMomentum - book.momentumTrait)
-                    ) / 5
-                )
+            val dnaAlignment = if (TasteEngine.hasDefaultTraits(book)) neutralAlignment else alignmentOf(book)
 
             val jitter = if (discoverySeed != 0) ((book.id.hashCode() + discoverySeed * 31) % 7) - 3 else 0
 
@@ -1613,11 +1653,12 @@ object ReadingDnaEngine {
         }
 
         return deck.mapIndexed { idx, c ->
-            // Learned scores are squashed into a readable 52–98% band; cold start keeps the original formula.
+            // v3.1: an honest match % from the learned taste alone (no 55–98 band); with no signals yet only the
+            // baseline sliders speak, so the cold-start % stays close to an even 50.
             val percent = if (profile.hasSignals) {
-                (52.0 + 46.0 / (1.0 + exp(-(c.raw - 88.0) / 9.0)) + 0.5).toInt().coerceIn(50, 99)
+                TasteEngine.matchPercent(c.taste.learned)
             } else {
-                c.raw.toInt().coerceIn(58, 99)
+                TasteEngine.coldStartPercent(if (TasteEngine.hasDefaultTraits(c.book)) 0 else alignmentOf(c.book) - neutralAlignment)
             }
             val isWildcard = c.book.id in wildcardIds
             val softReason = if (c.mute.muted && !c.isNextInSeries) TasteEngine.softMuteReason(c.book, c.mute, percent) else null
@@ -1788,17 +1829,12 @@ object PublicBookSearchService {
         return ""
     }
 
-    private fun inferStyleFromSubjects(subjectsText: String, defaultStyle: BookThemeStyle): BookThemeStyle {
-        val cats = subjectsText.lowercase()
-        return when {
-            cats.contains("fantasy") || cats.contains("magic") || cats.contains("wizard") -> BookThemeStyle.FICTION_MAGIC
-            cats.contains("thriller") || cats.contains("mystery") || cats.contains("suspense") || cats.contains("crime") || cats.contains("murder") -> BookThemeStyle.THRILLERS_TWISTS
-            cats.contains("business") || cats.contains("leadership") || cats.contains("psychology") || cats.contains("self-help") || cats.contains("management") -> BookThemeStyle.LEADERSHIP_MIND
-            cats.contains("science fiction") || cats.contains("sci-fi") || cats.contains("dystopia") || cats.contains("space") -> BookThemeStyle.SCIFI_BIG_IDEAS
-            cats.contains("historical") || cats.contains("romance") || cats.contains("literary") || cats.contains("korean fiction") || cats.contains("translated") || cats.contains("fiction") -> BookThemeStyle.EMOTIONAL_HISTORICAL
-            else -> defaultStyle
-        }
-    }
+    /**
+     * v3.1: one shared genre guess (the same rules as the discovery supply). The genre is only a coarse feature now:
+     * every subject tag is kept on the book ([BookVolume.subjects]) and learned from by the Taste Engine.
+     */
+    private fun inferStyleFromSubjects(subjectsText: String, defaultStyle: BookThemeStyle): BookThemeStyle =
+        SupplyPlanner.inferStyle(subjectsText, defaultStyle)
 
     private fun searchGoogleBooks(
         query: String,
@@ -1866,7 +1902,14 @@ object PublicBookSearchService {
                     ""
                 }
 
-                val cats = info.optJSONArray("categories")?.optString(0) ?: ""
+                val catList = mutableListOf<String>()
+                info.optJSONArray("categories")?.let { cArr ->
+                    for (c in 0 until minOf(cArr.length(), 8)) {
+                        val tag = cArr.optString(c, "").trim().lowercase()
+                        if (tag.isNotBlank() && tag.length <= 80) catList.add(tag)
+                    }
+                }
+                val cats = catList.joinToString(" ")
                 val inferredStyle = inferStyleFromSubjects("$cats $title", defaultStyle)
                 val pacingLabel = when {
                     inferredStyle == BookThemeStyle.THRILLERS_TWISTS -> "Fast & Twisty"
@@ -1916,7 +1959,8 @@ object PublicBookSearchService {
                         reviewHighlights = reviews,
                         ratingSummary = ratingNote,
                         isUserAdded = true,
-                        googlePreviewUrl = previewUrl
+                        googlePreviewUrl = previewUrl,
+                        subjects = catList
                     )
                 )
             }
@@ -2040,7 +2084,8 @@ object PublicBookSearchService {
                             "Categorized under ${inferredStyle.label} ($pages pages)."
                         ),
                         ratingSummary = ratingNote,
-                        isUserAdded = true
+                        isUserAdded = true,
+                        subjects = subjList.map { it.trim().lowercase() }.filter { it.isNotBlank() && it.length <= 80 }
                     )
                 )
             }
@@ -2389,6 +2434,11 @@ object CompleteProfileVault {
                 if (b.lastReadAt > 0L) put("lastReadAt", b.lastReadAt)
                 if (b.finishedAt > 0L) put("finishedAt", b.finishedAt)
                 if (b.googlePreviewUrl.isNotBlank()) put("googlePreviewUrl", b.googlePreviewUrl)
+                if (b.subjects.isNotEmpty()) put("subjects", JSONArray(b.subjects))
+                if (b.ratedAt > 0L) put("ratedAt", b.ratedAt)
+                if (b.isAllTimeFavourite) put("allTimeFavourite", true)
+                if (b.skipDepth > 0) put("skipDepth", b.skipDepth)
+                if (b.shownMatch >= 0) put("shownMatch", b.shownMatch)
                 if (b.readingLog.isNotEmpty()) {
                     val logArr = JSONArray()
                     b.readingLog.forEach { e ->
@@ -2425,6 +2475,8 @@ object CompleteProfileVault {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return null
             val root = JSONObject(trimmed)
+            // v3.1: ratings saved before rating times were kept count as made now (they start fading from here).
+            val migrationNow = System.currentTimeMillis()
             // Older backups may hold removed phases or themes; fall back to the current defaults.
             val phase = AppPhase.MAIN_STUDIO
             val visualTheme = runCatching { AppVisualTheme.valueOf(root.optString("visualTheme", "MIDNIGHT")) }
@@ -2472,6 +2524,24 @@ object CompleteProfileVault {
                     }
 
                     val dnfVal = if (o.has("dnfPercent")) o.optInt("dnfPercent", -1).takeIf { it in 1..99 } else null
+
+                    // v3.1 Reading DNA: subject tags and the rating time (older data: the best known date, else now).
+                    val subjectList = mutableListOf<String>()
+                    o.optJSONArray("subjects")?.let { sArr ->
+                        for (s in 0 until minOf(sArr.length(), 16)) {
+                            val tag = sArr.optString(s, "").trim().lowercase()
+                            if (tag.isNotBlank() && tag.length <= 80) subjectList.add(tag)
+                        }
+                    }
+                    val storedRatedAt = o.optLong("ratedAt", 0L).coerceAtLeast(0L)
+                    val oldSavedAt = o.optLong("savedAt", 0L).coerceAtLeast(0L)
+                    val oldFinishedAt = o.optLong("finishedAt", 0L).coerceAtLeast(0L)
+                    val ratedAtVal = when {
+                        storedRatedAt > 0L || vibe == ShelfVibe.UNRATED -> storedRatedAt
+                        vibe == ShelfVibe.WANT_TO_READ && oldSavedAt > 0L -> oldSavedAt
+                        vibe != ShelfVibe.WANT_TO_READ && oldFinishedAt > 0L -> oldFinishedAt
+                        else -> migrationNow
+                    }
 
                     val logList = mutableListOf<ReadingLogEntry>()
                     o.optJSONArray("readingLog")?.let { lArr ->
@@ -2548,7 +2618,12 @@ object CompleteProfileVault {
                             googlePreviewUrl = o.optString("googlePreviewUrl", "").trim()
                                 .takeIf { it.startsWith("https://books.google.") }
                                 ?: "",
-                            synopsisSource = o.optString("synopsisSource", "").trim().take(40)
+                            synopsisSource = o.optString("synopsisSource", "").trim().take(40),
+                            subjects = subjectList,
+                            ratedAt = ratedAtVal,
+                            isAllTimeFavourite = o.optBoolean("allTimeFavourite", false),
+                            skipDepth = o.optInt("skipDepth", 0).coerceIn(0, 3),
+                            shownMatch = o.optInt("shownMatch", -1).coerceIn(-1, 100)
                         )
                     )
                 }

@@ -82,6 +82,11 @@ fun roomOrnamentFor(theme: AppVisualTheme): RoomOrnament = when (theme) {
     AppVisualTheme.SCRIPTORIUM -> RoomOrnament.VELLUM
     AppVisualTheme.ART_DECO_SALON -> RoomOrnament.DECO_CORNERS
     AppVisualTheme.CASTLE_LIBRARY -> RoomOrnament.CASTLE_ARCH
+    AppVisualTheme.MOUNTAIN_CABIN -> RoomOrnament.STITCHED
+    AppVisualTheme.SEASIDE_PORCH -> RoomOrnament.PINSTRIPE
+    AppVisualTheme.KYOTO_TEA_ROOM -> RoomOrnament.VELLUM
+    AppVisualTheme.NIGHT_TRAIN -> RoomOrnament.BRASS_CORNERS
+    AppVisualTheme.ANSH_STUDY -> RoomOrnament.BRASS_CORNERS
     AppVisualTheme.CLEAN_MODERN,
     AppVisualTheme.MIDNIGHT,
     AppVisualTheme.AMOLED_STARS -> RoomOrnament.NONE
@@ -302,6 +307,11 @@ fun roomButtonShape(theme: AppVisualTheme, isRoom: Boolean): Shape {
         AppVisualTheme.VINTAGE_STUDY -> VINTAGE_BUTTON_SHAPE
         AppVisualTheme.GRAND_LIBRARY -> LIBRARY_BUTTON_SHAPE
         AppVisualTheme.BOTANICAL -> BOTANICAL_BUTTON_SHAPE
+        AppVisualTheme.MOUNTAIN_CABIN -> VINTAGE_BUTTON_SHAPE
+        AppVisualTheme.SEASIDE_PORCH -> HAVELI_BUTTON_SHAPE
+        AppVisualTheme.KYOTO_TEA_ROOM -> SCRIPTORIUM_BUTTON_SHAPE
+        AppVisualTheme.NIGHT_TRAIN -> LIBRARY_BUTTON_SHAPE
+        AppVisualTheme.ANSH_STUDY -> VINTAGE_BUTTON_SHAPE
         AppVisualTheme.ENCHANTED_ARCHIVE,
         AppVisualTheme.CLEAN_MODERN,
         AppVisualTheme.MIDNIGHT,
@@ -317,6 +327,8 @@ fun Modifier.roomButtonTrim(theme: AppVisualTheme, isRoom: Boolean, color: Color
         AppVisualTheme.GRAND_LIBRARY -> 2
         AppVisualTheme.ART_DECO_SALON -> 3
         AppVisualTheme.CASTLE_LIBRARY -> 4
+        AppVisualTheme.MOUNTAIN_CABIN -> 1
+        AppVisualTheme.NIGHT_TRAIN, AppVisualTheme.ANSH_STUDY -> 2
         else -> 0
     }
     if (kind == 0) return this
@@ -376,6 +388,7 @@ fun roomLabelDecorFor(theme: AppVisualTheme, isRoom: Boolean): RoomLabelDecor {
         AppVisualTheme.GRAND_LIBRARY -> RoomLabelDecor.PLAQUE
         AppVisualTheme.ART_DECO_SALON -> RoomLabelDecor.DOUBLE_RULE
         AppVisualTheme.CASTLE_LIBRARY -> RoomLabelDecor.CANDLE_RULE
+        AppVisualTheme.NIGHT_TRAIN, AppVisualTheme.ANSH_STUDY -> RoomLabelDecor.PLAQUE
         else -> RoomLabelDecor.NONE
     }
 }

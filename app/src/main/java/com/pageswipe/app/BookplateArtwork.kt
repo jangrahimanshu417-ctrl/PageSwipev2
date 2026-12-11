@@ -455,6 +455,86 @@ fun DrawScope.drawRoomMotif(theme: AppVisualTheme, ink: Color, c: Offset, r: Flo
             line(ink, pt(c, r, 0f, -0.82f), pt(c, r, 0f, -0.98f), w * 0.8f)
             line(ink, pt(c, r, -0.9f, 0.75f), pt(c, r, 0.9f, 0.75f), w)
         }
+        AppVisualTheme.MOUNTAIN_CABIN -> {
+            // Snow peaks over a little cabin with a smoking chimney.
+            val peaks = Path()
+            peaks.moveTo(c.x - r * 0.9f, c.y + r * 0.1f)
+            peaks.lineTo(c.x - r * 0.4f, c.y - r * 0.6f)
+            peaks.lineTo(c.x - r * 0.1f, c.y - r * 0.2f)
+            peaks.lineTo(c.x + r * 0.3f, c.y - r * 0.8f)
+            peaks.lineTo(c.x + r * 0.9f, c.y + r * 0.1f)
+            stroke(ink, peaks, w)
+            line(ink, pt(c, r, -0.52f, -0.43f), pt(c, r, -0.28f, -0.43f), w * 0.7f, 0.6f)
+            line(ink, pt(c, r, 0.16f, -0.60f), pt(c, r, 0.44f, -0.60f), w * 0.7f, 0.6f)
+            val roof = Path()
+            roof.moveTo(c.x - r * 0.45f, c.y + r * 0.3f)
+            roof.lineTo(c.x, c.y - r * 0.05f)
+            roof.lineTo(c.x + r * 0.45f, c.y + r * 0.3f)
+            roof.close()
+            fill(ink, roof, 0.35f)
+            stroke(ink, roof, w)
+            drawRect(ink, topLeft = pt(c, r, -0.35f, 0.3f), size = Size(r * 0.7f, r * 0.45f), style = Stroke(width = w))
+            drawRect(ink.copy(alpha = ink.alpha * 0.6f), topLeft = pt(c, r, -0.08f, 0.45f), size = Size(r * 0.16f, r * 0.3f))
+            line(ink, pt(c, r, 0.22f, 0.04f), pt(c, r, 0.22f, 0.2f), w)
+            drawCircle(ink.copy(alpha = ink.alpha * 0.35f), radius = r * 0.06f, center = pt(c, r, 0.28f, -0.06f))
+            line(ink, pt(c, r, -0.9f, 0.75f), pt(c, r, 0.9f, 0.75f), w)
+        }
+        AppVisualTheme.SEASIDE_PORCH -> {
+            // A low sun over the sea, seen past the porch railing.
+            drawArc(ink, 180f, 180f, false, topLeft = pt(c, r, -0.3f, -0.62f), size = Size(r * 0.6f, r * 0.6f), style = Stroke(width = w))
+            line(ink, pt(c, r, -0.9f, -0.32f), pt(c, r, 0.9f, -0.32f), w)
+            for (row in 0 until 2) {
+                for (k in 0 until 4) {
+                    drawArc(
+                        ink.copy(alpha = ink.alpha * 0.7f),
+                        200f,
+                        140f,
+                        false,
+                        topLeft = pt(c, r, -0.9f + k * 0.45f, -0.22f + row * 0.22f),
+                        size = Size(r * 0.45f, r * 0.2f),
+                        style = Stroke(width = w * 0.8f)
+                    )
+                }
+            }
+            line(ink, pt(c, r, -0.9f, 0.32f), pt(c, r, 0.9f, 0.32f), w * 1.2f)
+            for (k in 0 until 7) line(ink, pt(c, r, -0.84f + k * 0.28f, 0.32f), pt(c, r, -0.84f + k * 0.28f, 0.75f), w * 0.8f)
+            line(ink, pt(c, r, -0.9f, 0.75f), pt(c, r, 0.9f, 0.75f), w)
+        }
+        AppVisualTheme.KYOTO_TEA_ROOM -> {
+            // A paper screen with a round window and a falling line of rain.
+            drawRect(ink, topLeft = pt(c, r, -0.7f, -0.75f), size = Size(r * 1.4f, r * 1.5f), style = Stroke(width = w))
+            for (k in 1..3) line(ink, pt(c, r, -0.7f + k * 0.35f, -0.75f), pt(c, r, -0.7f + k * 0.35f, 0.75f), w * 0.55f, 0.7f)
+            for (k in 1..4) line(ink, pt(c, r, -0.7f, -0.75f + k * 0.3f), pt(c, r, 0.7f, -0.75f + k * 0.3f), w * 0.55f, 0.7f)
+            drawCircle(ink.copy(alpha = ink.alpha * 0.3f), radius = r * 0.26f, center = pt(c, r, 0.2f, -0.28f))
+            drawCircle(ink, radius = r * 0.26f, center = pt(c, r, 0.2f, -0.28f), style = Stroke(width = w * 0.8f))
+            for (k in 0 until 3) line(ink, pt(c, r, -0.5f + k * 0.12f, 0.2f + k * 0.1f), pt(c, r, -0.53f + k * 0.12f, 0.36f + k * 0.1f), w * 0.6f, 0.6f)
+        }
+        AppVisualTheme.NIGHT_TRAIN -> {
+            // A carriage window with a crescent moon and passing lights, over the rails.
+            drawRect(ink, topLeft = pt(c, r, -0.75f, -0.65f), size = Size(r * 1.5f, r * 0.95f), style = Stroke(width = w))
+            crescent(ink, pt(c, r, 0.35f, -0.36f), r * 0.18f, w)
+            for (k in 0 until 3) line(ink, pt(c, r, -0.62f, -0.42f + k * 0.18f), pt(c, r, -0.62f + 0.5f - k * 0.1f, -0.42f + k * 0.18f), w * 0.7f, 0.6f)
+            line(ink, pt(c, r, -0.9f, 0.55f), pt(c, r, 0.9f, 0.55f), w)
+            line(ink, pt(c, r, -0.9f, 0.72f), pt(c, r, 0.9f, 0.72f), w)
+            for (k in 0 until 7) line(ink, pt(c, r, -0.84f + k * 0.28f, 0.50f), pt(c, r, -0.84f + k * 0.28f, 0.77f), w * 0.6f, 0.7f)
+        }
+        AppVisualTheme.ANSH_STUDY -> {
+            // A fountain-pen nib, lit from above.
+            val nib = Path()
+            nib.moveTo(c.x, c.y + r * 0.8f)
+            nib.lineTo(c.x - r * 0.35f, c.y - r * 0.05f)
+            nib.cubicTo(c.x - r * 0.35f, c.y - r * 0.5f, c.x - r * 0.15f, c.y - r * 0.75f, c.x, c.y - r * 0.85f)
+            nib.cubicTo(c.x + r * 0.15f, c.y - r * 0.75f, c.x + r * 0.35f, c.y - r * 0.5f, c.x + r * 0.35f, c.y - r * 0.05f)
+            nib.close()
+            fill(ink, nib, 0.25f)
+            stroke(ink, nib, w)
+            line(ink, pt(c, r, 0f, 0.8f), pt(c, r, 0f, 0.05f), w * 0.8f)
+            drawCircle(ink, radius = r * 0.07f, center = pt(c, r, 0f, -0.02f))
+            for (k in 0 until 3) {
+                val a = (PI * (1.15 + k * 0.35)).toFloat()
+                line(ink, Offset(c.x + cos(a) * r * 0.62f, c.y - r * 0.2f + sin(a) * r * 0.62f), Offset(c.x + cos(a) * r * 0.82f, c.y - r * 0.2f + sin(a) * r * 0.82f), w * 0.7f, 0.6f)
+            }
+        }
         else -> {
             // An open book.
             val left = Path()

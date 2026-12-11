@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.1 "Today's dose" widget: a parchment slip with a brass rule. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:endColor="#E9DAB8"
+                android:centerColor="#F3E8CF"
+                android:startColor="#F7EFDC" />
+            <corners android:radius="18dp" />
+            <stroke
+                android:width="1dp"
+                android:color="#B08A4A" />
+        </shape>
+    </item>
+    <item
+        android:bottom="5dp"
+        android:left="5dp"
+        android:right="5dp"
+        android:top="5dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#00000000" />
+            <corners android:radius="14dp" />
+            <stroke
+                android:width="1dp"
+                android:color="#66B08A4A" />
+        </shape>
+    </item>
+</layer-list>

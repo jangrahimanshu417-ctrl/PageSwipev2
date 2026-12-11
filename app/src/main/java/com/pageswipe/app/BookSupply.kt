@@ -15,7 +15,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import kotlin.math.exp
-import kotlin.math.ln
 import kotlin.random.Random
 
 // ---------------------------------------------------------------------------
@@ -472,6 +471,28 @@ object SupplyPlanner {
                 )
             }
 
+        // v3.1: subject phrases the reader keeps liking ("epic fantasy", "time travel") become their own searches.
+        profile.subjectAffinity.entries
+            .filter { it.value >= 0.3 && it.key.length in 4..40 }
+            .sortedByDescending { it.value }
+            .take(5)
+            .forEach { (phrase, sw) ->
+                val style = inferStyle(phrase, top.firstOrNull() ?: BookThemeStyle.FICTION)
+                out.add(
+                    SupplyQuery(
+                        id = "k:$phrase",
+                        ol = "subject:${quoted(phrase)}$lang",
+                        gb = "subject:${quoted(phrase)}",
+                        style = style,
+                        wildcard = false,
+                        weight = 1.0 + sw,
+                        kind = "k",
+                        label = phrase,
+                        trustStyle = false
+                    )
+                )
+            }
+
         // Home genres: core subjects, neighbouring subjects and prize lists.
         for (style in top) {
             val gw = (weights[style] ?: 1.0).coerceIn(0.2, 6.0)
@@ -668,7 +689,8 @@ object BookSupply {
                     reviewHighlights = reviews,
                     ratingSummary = o.optString("r", ""),
                     isUserAdded = true,
-                    googlePreviewUrl = o.optString("g", "").takeIf { it.startsWith("https://books.google.") } ?: ""
+                    googlePreviewUrl = o.optString("g", "").takeIf { it.startsWith("https://books.google.") } ?: "",
+                    subjects = subjects
                 ),
                 subjects = subjects,
                 rating = o.optDouble("ra", 0.0).let { if (it.isNaN()) 0.0 else it },
@@ -759,7 +781,7 @@ object BookSupply {
         val wildCount: Int get() = deck.count { it.wildcard } + rows.count { it.wildcard }
     }
 
-    private class Ranked(val item: SupplyItem, val score: Double, val capped: Boolean)
+    private class Ranked(val item: SupplyItem, val score: Double, val capped: Boolean, val learned: Double)
 
     /**
      * Takes the next batch from the pool: the adventure share from wildcards, the rest from the best DNA matches,
@@ -785,7 +807,6 @@ object BookSupply {
             pool.toList()
         }
         val top = SupplyPlanner.topGenres(profile, selected).toHashSet()
-        val lovedAuthors = profile.likedRefs.map { TasteEngine.authorKey(it.author) }.filter { it.isNotEmpty() }.toHashSet()
         val stale = ArrayList<SupplyItem>()
         val ranked = ArrayList<Ranked>()
         for (item in snapshot) {
@@ -798,7 +819,8 @@ object BookSupply {
             if (TasteEngine.isHardAvoided(b, profile, false)) continue
             val mute = TasteEngine.softMute(b, profile)
             if (!mute.allowed) continue
-            ranked.add(Ranked(item, score(item, profile, top, lovedAuthors, mute), mute.capped))
+            val learned = TasteEngine.score(b, profile).learned
+            ranked.add(Ranked(item, score(item, learned, top, mute), mute.capped, learned))
             excluded.addAll(keys)
         }
         fun hinted(r: Ranked): Boolean =
@@ -827,35 +849,26 @@ object BookSupply {
         )
     }
 
+    /**
+     * v3.1: taste dominates (the learned score already holds genre, subjects, author, series, pace and themes);
+     * reader rating / popularity is only a tie-breaker of at most ±[TasteEngine.POPULARITY_CAP] points.
+     */
     private fun score(
         item: SupplyItem,
-        profile: TasteProfile,
+        learned: Double,
         top: Set<BookThemeStyle>,
-        lovedAuthors: Set<String>,
         mute: TasteEngine.SoftMute
     ): Double {
-        val b = item.book
-        val taste = TasteEngine.score(b, profile)
-        var s = 60.0 + 14.0 * taste.learned
-        s += 8.0 * (profile.genreAffinity[b.style] ?: 0.0)
-        if (b.style in top) s += 6.0
-        val aKey = TasteEngine.authorKey(b.author)
-        if (aKey.isNotEmpty() && aKey in lovedAuthors) s += 10.0
-        s += if (item.rating > 0.0) {
-            (item.rating - 3.8) * 8.0 + ln(1.0 + item.ratingCount.toDouble()) * 0.6
-        } else {
-            ln(1.0 + item.editions.toDouble()) * 0.8
-        }
+        val pop = TasteEngine.popularityNudge(item.rating, item.ratingCount, item.editions)
+        val s = TasteEngine.supplyRankScore(learned, item.book.style in top, pop)
         return TasteEngine.softMuteScore(s, mute)
     }
-
-    private fun percentOf(score: Double): Int =
-        (50.0 + 48.0 / (1.0 + exp(-(score - 66.0) / 9.0)) + 0.5).toInt().coerceIn(55, 98)
 
     private fun card(r: Ranked, profile: TasteProfile): FreshCard =
         FreshCard(
             id = r.item.book.id,
-            percent = percentOf(r.score),
+            // v3.1: the honest match % (taste only), the same scale as the rest of the deck.
+            percent = if (profile.hasSignals) TasteEngine.matchPercent(r.learned) else 50,
             body = reasonBody(r.item, profile),
             wildcard = r.item.wildcard,
             softMuted = r.capped
@@ -1293,11 +1306,12 @@ object BookSupply {
                 "Filed under ${style.label} ($pages pages)."
             ),
             ratingSummary = ratingNote,
-            isUserAdded = true
+            isUserAdded = true,
+            subjects = subjects
         )
         return SupplyItem(
             book = book,
-            subjects = subjects.take(8),
+            subjects = subjects,
             rating = rating,
             ratingCount = ratingCount,
             editions = editions,
@@ -1406,7 +1420,8 @@ object BookSupply {
             ),
             ratingSummary = ratingNote,
             isUserAdded = true,
-            googlePreviewUrl = previewUrl
+            googlePreviewUrl = previewUrl,
+            subjects = subjects
         )
         return SupplyItem(
             book = book,

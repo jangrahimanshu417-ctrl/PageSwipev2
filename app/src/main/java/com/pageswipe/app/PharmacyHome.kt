@@ -2,19 +2,12 @@ package com.pageswipe.app
 
 import android.content.Context
 import android.view.HapticFeedbackConstants
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,8 +40,6 @@ import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
@@ -56,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,10 +57,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
@@ -89,6 +83,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -110,7 +105,7 @@ private val PharmInk = Color(0xFF140C06)
 private val PharmGoldLight = Color(0xFFE2C27A)
 
 /** The story on screen, its feeling and (when opened from the home) a book for later. */
-private class PharmOpen(val feeling: PharmacyFeeling, val story: PharmacyStory, val book: PharmacyBook?)
+private class PharmOpen(val feeling: PharmacyFeeling, val story: PharmacyStory, val book: PharmacyBook?, val origin: Rect? = null)
 
 /** A line of the Read list dialog: a date / section header or a reading. */
 private class PharmListRow(val key: String, val header: String?, val item: PharmacyReadItem?)
@@ -152,6 +147,11 @@ fun PharmacyTabScreen(
     var showReadList by remember { mutableStateOf(false) }
     var savedTitles by remember { mutableStateOf<Set<String>>(emptySet()) }
     var drawersY by remember { mutableIntStateOf(0) }
+    // v3.1.0: shelf tops inside the shelves column (for "Which shelf feels closest?"), the garden, the secret slip.
+    val shelfY = remember { HashMap<String, Int>() }
+    var shelvesY by remember { mutableIntStateOf(0) }
+    var garden by remember { mutableStateOf(LighterGarden.EMPTY) }
+    var secretOpen by remember { mutableStateOf(false) }
     val busy = remember { booleanArrayOf(false) }
     val writeJob = remember { arrayOfNulls<Job>(1) }
     val scroll = rememberScrollState()
@@ -202,6 +202,15 @@ fun PharmacyTabScreen(
             }
         }
         if (s != null) stats = s
+        val g: LighterGarden = withContext(Dispatchers.IO) { LighterDays.read(context) }
+        garden = g
+    }
+    // The highlighted shelf (chosen from "Which shelf feels closest?") settles back after a moment.
+    LaunchedEffect(openGroup) {
+        if (openGroup != null) {
+            delay(2600L)
+            openGroup = null
+        }
     }
 
     val byKey: Map<String, PharmacyFeeling> = remember(feelings) { feelings.associateBy { it.key } }
@@ -273,7 +282,7 @@ fun PharmacyTabScreen(
     }
 
     // Every tap = something new: see PharmacyEngine.plan.
-    fun tapFeeling(feeling: PharmacyFeeling, doseOnly: Boolean, avoidId: String?, fromHome: Boolean) {
+    fun tapFeeling(feeling: PharmacyFeeling, doseOnly: Boolean, avoidId: String?, fromHome: Boolean, origin: Rect? = null) {
         if (busy[0] || writingFor != null) return
         busy[0] = true
         focus.clearFocus()
@@ -308,7 +317,7 @@ fun PharmacyTabScreen(
                 if (plan != null && plan.writeFresh) {
                     startFresh(feeling, avoidId, book)
                 } else if (picked != null) {
-                    reading = PharmOpen(feeling, picked, book)
+                    reading = PharmOpen(feeling, picked, book, origin)
                     statsVersion++
                 }
             } finally {
@@ -366,7 +375,17 @@ fun PharmacyTabScreen(
                 PharmFeelField(
                     palette = palette,
                     value = query,
-                    onValueChange = { query = it.take(120) },
+                    onValueChange = { typed ->
+                        // v3.1.0 Easter egg: "leafwhirl" unrolls the secret prescription instead of searching.
+                        if (isSecretPrescription(typed)) {
+                            query = ""
+                            focus.clearFocus()
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            secretOpen = true
+                        } else {
+                            query = typed.take(120)
+                        }
+                    },
                     onSearch = { focus.clearFocus() },
                     onClear = { query = "" }
                 )
@@ -377,15 +396,15 @@ fun PharmacyTabScreen(
                         PharmLabel(palette, "SOUNDS LIKE")
                         Spacer(Modifier.height(8.dp))
                         for (f in matches) {
-                            PharmBigFeeling(palette, f) {
+                            PharmBigFeeling(palette, f) { rect ->
                                 view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                tapFeeling(f, doseMode, null, fromHome = true)
+                                tapFeeling(f, doseMode, null, fromHome = true, origin = rect)
                             }
                             Spacer(Modifier.height(10.dp))
                         }
                     } else {
                         Text(
-                            text = "We couldn't place that one. Which drawer feels closest?",
+                            text = "We couldn't place that one. Which shelf feels closest?",
                             color = palette.secondaryText,
                             fontFamily = FontFamily.Serif,
                             fontStyle = FontStyle.Italic,
@@ -398,7 +417,8 @@ fun PharmacyTabScreen(
                                 focus.clearFocus()
                                 openGroup = g.id
                                 for (k in g.keys) preloadPharmacyArt(context, k)
-                                scope.launch { scroll.animateScrollTo(drawersY) }
+                                val target = drawersY + shelvesY + (shelfY[g.id] ?: 0)
+                                scope.launch { scroll.animateScrollTo(target) }
                             }
                         }
                     }
@@ -436,9 +456,9 @@ fun PharmacyTabScreen(
                                     tag = pair.second,
                                     artHeight = if (wide) 120.dp else 84.dp,
                                     modifier = Modifier.weight(1f)
-                                ) {
+                                ) { rect ->
                                     view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                    tapFeeling(f, doseMode, null, fromHome = true)
+                                    tapFeeling(f, doseMode, null, fromHome = true, origin = rect)
                                 }
                             }
                         }
@@ -451,7 +471,7 @@ fun PharmacyTabScreen(
                                 PharmLabel(palette, "FIND YOUR FEELING")
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Open the drawer that sounds like you.",
+                                    text = "Take down the bottle that sounds like you.",
                                     color = palette.secondaryText,
                                     fontFamily = FontFamily.Serif,
                                     fontStyle = FontStyle.Italic,
@@ -477,57 +497,62 @@ fun PharmacyTabScreen(
                             )
                         }
                         Spacer(Modifier.height(14.dp))
-                        val onToggle: (PharmacyGroup) -> Unit = { g ->
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            val opening = openGroup != g.id
-                            openGroup = if (opening) g.id else null
-                            // Warm the paintings of this drawer so the story opening shows them on its first frame.
-                            if (opening) {
-                                g.keys.forEach { k -> preloadPharmacyArt(context, k) }
-                            }
-                        }
-                        val onFeeling: (PharmacyFeeling) -> Unit = { f ->
+                        // v3.1.0: the apothecary shelf (PharmacyShelf.kt), one wooden shelf per feeling group.
+                        val onFeeling: (PharmacyFeeling, Rect?) -> Unit = { f, rect ->
                             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            tapFeeling(f, doseMode, null, fromHome = true)
+                            tapFeeling(f, doseMode, null, fromHome = true, origin = rect)
                         }
-                        if (wide) {
-                            for (pair in groups.chunked(2)) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    for (g in pair) {
-                                        PharmDrawer(
-                                            palette = palette,
-                                            calmMotion = calmMotion,
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { shelvesY = it.positionInParent().y.roundToInt() }
+                        ) {
+                            if (wide) {
+                                for (pair in groups.chunked(2)) {
+                                    key(pair.joinToString("|") { it.id }) {
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .onGloballyPositioned { c ->
+                                                    val y = c.positionInParent().y.roundToInt()
+                                                    for (g in pair) shelfY[g.id] = y
+                                                },
+                                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            for (g in pair) {
+                                                ApothecaryShelf(
+                                                    group = g,
+                                                    byKey = byKey,
+                                                    counts = stats.readCounts,
+                                                    highlighted = openGroup == g.id,
+                                                    calmMotion = calmMotion,
+                                                    onFeeling = onFeeling,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                        }
+                                        Spacer(Modifier.height(14.dp))
+                                    }
+                                }
+                            } else {
+                                for (g in groups) {
+                                    key(g.id) {
+                                        ApothecaryShelf(
                                             group = g,
                                             byKey = byKey,
                                             counts = stats.readCounts,
-                                            open = openGroup == g.id,
-                                            onToggle = { onToggle(g) },
+                                            highlighted = openGroup == g.id,
+                                            calmMotion = calmMotion,
                                             onFeeling = onFeeling,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onGloballyPositioned { c -> shelfY[g.id] = c.positionInParent().y.roundToInt() }
                                         )
+                                        Spacer(Modifier.height(12.dp))
                                     }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                                 }
-                                Spacer(Modifier.height(14.dp))
-                            }
-                        } else {
-                            for (g in groups) {
-                                PharmDrawer(
-                                    palette = palette,
-                                    calmMotion = calmMotion,
-                                    group = g,
-                                    byKey = byKey,
-                                    counts = stats.readCounts,
-                                    open = openGroup == g.id,
-                                    onToggle = { onToggle(g) },
-                                    onFeeling = onFeeling,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(Modifier.height(12.dp))
                             }
                         }
                         if (freshReady) {
@@ -546,6 +571,14 @@ fun PharmacyTabScreen(
                         }
                     }
 
+                    Spacer(Modifier.height(20.dp))
+                    // v3.1.0: "Lighter days", one flower per "Yes, thanks" (PharmacyGarden.kt).
+                    LighterDaysGarden(
+                        palette = palette,
+                        garden = garden,
+                        lastFeelingLabel = byKey[garden.lastFeeling]?.label,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Spacer(Modifier.height(24.dp))
                     PharmReadListSection(
                         palette = palette,
@@ -622,8 +655,13 @@ fun PharmacyTabScreen(
             },
             isFavourite = PharmacyEngine.isFavourite(stats.favourites, open.feeling.key, open.story.id),
             onToggleFavourite = { toggleFavourite(open.feeling.key, open.story.id) },
-            shareFeelingLabel = open.feeling.label
+            shareFeelingLabel = open.feeling.label,
+            originRect = open.origin
         )
+    }
+
+    if (secretOpen) {
+        SecretPrescriptionOverlay(calmMotion = calmMotion, onDismiss = { secretOpen = false })
     }
 
     val writing = writingFor
@@ -786,19 +824,27 @@ private fun PharmFeelField(
 
 /** A large "Sounds like" suggestion: art, the feeling and its hint. */
 @Composable
-private fun PharmBigFeeling(palette: ThemePalette, feeling: PharmacyFeeling, onClick: () -> Unit) {
+private fun PharmBigFeeling(palette: ThemePalette, feeling: PharmacyFeeling, onClick: (Rect?) -> Unit) {
     val shape = RoundedCornerShape(18.dp)
+    val thumb = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val toScreen = rememberScreenRectOf()
     Row(
         Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(Brush.verticalGradient(listOf(palette.cardSurface, palette.elevatedSurface)))
             .border(1.dp, palette.accentGold.copy(alpha = 0.55f), shape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button) { onClick(toScreen(thumb[0])) }
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        PharmacyArtThumb(key = feeling.key, modifier = Modifier.size(64.dp), corner = 14.dp)
+        PharmacyArtThumb(
+            key = feeling.key,
+            modifier = Modifier
+                .size(64.dp)
+                .onGloballyPositioned { thumb[0] = it },
+            corner = 14.dp
+        )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -863,21 +909,24 @@ private fun PharmNowCard(
     tag: String,
     artHeight: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit,
+    onClick: (Rect?) -> Unit,
 ) {
     val shape = RoundedCornerShape(16.dp)
+    val art = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val toScreen = rememberScreenRectOf()
     Column(
         modifier
             .clip(shape)
             .background(palette.cardSurface)
             .border(1.dp, palette.accentGold.copy(alpha = 0.4f), shape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button) { onClick(toScreen(art[0])) }
     ) {
         PharmacyArtThumb(
             key = feeling.key,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(artHeight),
+                .height(artHeight)
+                .onGloballyPositioned { art[0] = it },
             corner = 0.dp
         )
         Column(Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
@@ -927,146 +976,6 @@ private fun PharmDoseToggle(palette: ThemePalette, on: Boolean, onClick: () -> U
             fontWeight = FontWeight.SemiBold,
             fontSize = 13.sp
         )
-    }
-}
-
-/** An apothecary drawer: art of its first feeling, title and plain description; opens to its feelings. */
-@Composable
-private fun PharmDrawer(
-    palette: ThemePalette,
-    calmMotion: Boolean,
-    group: PharmacyGroup,
-    byKey: Map<String, PharmacyFeeling>,
-    counts: Map<String, Int>,
-    open: Boolean,
-    onToggle: () -> Unit,
-    onFeeling: (PharmacyFeeling) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(20.dp)
-    val feelingsHere = group.keys.mapNotNull { byKey[it] }
-    Column(
-        modifier
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(palette.cardSurface, palette.elevatedSurface)))
-            .border(1.dp, palette.accentGold.copy(alpha = if (open) 0.7f else 0.38f), shape)
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button, onClick = onToggle)
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            PharmacyArtThumb(key = group.keys.firstOrNull() ?: "hero", modifier = Modifier.size(64.dp), corner = 14.dp)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = group.title,
-                    color = palette.primaryText,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 19.sp,
-                    lineHeight = 23.sp
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = group.description,
-                    color = palette.secondaryText,
-                    fontFamily = FontFamily.Serif,
-                    fontStyle = FontStyle.Italic,
-                    fontSize = 13.5.sp,
-                    lineHeight = 18.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = feelingsHere.size.toString() + if (feelingsHere.size == 1) " feeling" else " feelings",
-                    color = palette.accentGold,
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 11.sp,
-                    letterSpacing = 0.8.sp
-                )
-            }
-            Icon(
-                if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = if (open) "Close drawer" else "Open drawer",
-                tint = palette.accentGold
-            )
-        }
-        AnimatedVisibility(
-            visible = open,
-            enter = if (calmMotion) EnterTransition.None else expandVertically(tween(durationMillis = 260)) + fadeIn(tween(durationMillis = 260)),
-            exit = if (calmMotion) ExitTransition.None else shrinkVertically(tween(durationMillis = 200)) + fadeOut(tween(durationMillis = 160))
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(palette.accentGold.copy(alpha = 0.25f))
-                )
-                for ((i, f) in feelingsHere.withIndex()) {
-                    if (i > 0) {
-                        Box(
-                            Modifier
-                                .padding(start = 74.dp, end = 16.dp)
-                                .fillMaxWidth()
-                                .height(1.dp)
-                                .background(palette.accentGold.copy(alpha = 0.14f))
-                        )
-                    }
-                    PharmFeelingRow(palette, f, counts[f.key] ?: 0) { onFeeling(f) }
-                }
-                Spacer(Modifier.height(6.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun PharmFeelingRow(palette: ThemePalette, feeling: PharmacyFeeling, readCount: Int, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        PharmacyArtThumb(key = feeling.key, modifier = Modifier.size(44.dp), corner = 22.dp)
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = feeling.label,
-                color = palette.primaryText,
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 17.sp,
-                lineHeight = 21.sp
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = PharmacyGuide.hintFor(feeling.key),
-                color = palette.secondaryText,
-                fontFamily = FontFamily.Serif,
-                fontStyle = FontStyle.Italic,
-                fontSize = 12.5.sp,
-                lineHeight = 17.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        Text(
-            text = if (readCount <= 0) "New" else "$readCount read",
-            color = palette.accentGold,
-            fontFamily = FontFamily.Serif,
-            fontStyle = FontStyle.Italic,
-            fontSize = 12.sp,
-            maxLines = 1
-        )
-        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.accentGold.copy(alpha = 0.8f))
     }
 }
 

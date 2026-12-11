@@ -3,15 +3,17 @@ package com.pageswipe.app
 import android.graphics.Bitmap
 import android.view.View
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,10 +47,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
@@ -86,6 +90,11 @@ import kotlin.math.sin
 // paths are computed once; the row is recorded into its own graphics layer, so
 // scrolling only moves a finished picture. Nothing animates. One tap handler
 // hit-tests the spines.
+//
+// v3.1: no cap on favourites. Each shelf row is a LazyRow of short cached segments (10 spines), so a
+// shelf of hundreds of books only draws what is on screen. Hold a spine to pin it as an all-time
+// favourite (an oxblood ribbon peeks out of its head); pinned books lead the shelf and never fade
+// in the Reading DNA. The DNA accuracy card lives here too.
 // ---------------------------------------------------------------------------
 
 private val WoodTop = Color(0xFF8A5A34)
@@ -97,7 +106,9 @@ private val BrassLight = Color(0xFFE8C77C)
 private val BrassMid = Color(0xFFB98D3F)
 private val BrassDark = Color(0xFF7A5822)
 
-private const val MAX_SHOWN = 48
+/** Spines per cached segment of a shelf row (each segment is one recorded drawing). */
+private const val SEGMENT_SIZE = 10
+private val RibbonRed = Color(0xFF7A1F1C)
 
 private fun contrast(a: Color, b: Color): Float {
     val la = a.luminance()
@@ -172,7 +183,8 @@ private class ShelfStrip(
     val bookendX: Float,
     val bookendW: Float,
     val bookendH: Float,
-    val description: String
+    val description: String,
+    val hasBookend: Boolean = true
 )
 
 private fun spOf(dpValue: Float, fontScale: Float): TextUnit = (dpValue / fontScale).sp
@@ -289,23 +301,36 @@ private fun layoutSpine(b: BookVolume, x: Float, w: Float, h: Float, lean: Boole
     )
 }
 
-private fun buildShelfStrip(books: List<BookVolume>, density: Density, m: TextMeasurer): ShelfStrip {
+private fun buildShelfStrip(
+    books: List<BookVolume>,
+    density: Density,
+    m: TextMeasurer,
+    first: Boolean = true,
+    last: Boolean = true,
+    leanBase: Int = 0
+): ShelfStrip {
     val d = density.density
     val fs = density.fontScale.coerceAtLeast(0.5f)
     val base = (ROW_H_DP - PLANK_DP - 8f) * d
-    var x = START_PAD_DP * d
+    var x = (if (first) START_PAD_DP else GAP_DP) * d
     val list = ArrayList<ShelfSpine>(books.size)
     books.forEachIndexed { i, b ->
-        val lean = i > 0 && i % 7 == 4 && i != books.lastIndex
+        val k = leanBase + i
+        val lean = k > 0 && k % 7 == 4 && !(last && i == books.lastIndex)
         val h = spineHeightDp(b) * d
         if (lean) x += h * 0.12f
         val w = spineWidthDp(b) * d
         list.add(layoutSpine(b, x, w, h, lean, d, fs, m))
         x += w + (if (lean) LEAN_GAP_DP else GAP_DP) * d
     }
-    x += BOOKEND_GAP_DP * d
-    val bookendX = x
-    x += (BOOKEND_W_DP + END_PAD_DP) * d
+    val bookendX: Float
+    if (last) {
+        x += BOOKEND_GAP_DP * d
+        bookendX = x
+        x += (BOOKEND_W_DP + END_PAD_DP) * d
+    } else {
+        bookendX = -1f
+    }
     return ShelfStrip(
         spines = list,
         width = x,
@@ -313,7 +338,8 @@ private fun buildShelfStrip(books: List<BookVolume>, density: Density, m: TextMe
         bookendX = bookendX,
         bookendW = BOOKEND_W_DP * d,
         bookendH = BOOKEND_H_DP * d,
-        description = "Clothbound shelf: " + books.joinToString(", ") { it.title }
+        description = "Clothbound shelf: " + books.joinToString(", ") { if (it.isAllTimeFavourite) it.title + " (all-time favourite)" else it.title },
+        hasBookend = last
     )
 }
 
@@ -335,11 +361,14 @@ private fun weaveBrush(density: Float): Brush {
 private object ShelfStripCache {
     private val entries = LinkedHashMap<String, ShelfStrip>()
 
-    fun get(books: List<BookVolume>, density: Density, build: () -> ShelfStrip): ShelfStrip {
+    fun get(books: List<BookVolume>, density: Density, first: Boolean, last: Boolean, leanBase: Int, build: () -> ShelfStrip): ShelfStrip {
         val key = buildString {
             append(density.density)
             append('/')
             append(density.fontScale)
+            append(if (first) "/F" else "/-")
+            append(if (last) "L" else "-")
+            append(leanBase % 7)
             books.forEach { b ->
                 append('|')
                 append(b.id)
@@ -353,12 +382,13 @@ private object ShelfStripCache {
                 append(b.bindingColor.toArgb())
                 append('~')
                 append(b.foilColor.toArgb())
+                append(if (b.isAllTimeFavourite) "~*" else "~")
             }
         }
         val have = entries[key]
         if (have != null) return have
         val made = build()
-        if (entries.size >= 4) {
+        if (entries.size >= 32) {
             val oldest = entries.keys.firstOrNull()
             if (oldest != null) entries.remove(oldest)
         }
@@ -387,19 +417,29 @@ private fun spineScreenRect(view: View, coords: LayoutCoordinates?, s: ShelfSpin
     return Rect(Offset(tl.x + loc[0].toFloat(), tl.y + loc[1].toFloat()), Size(s.w, s.h))
 }
 
+/**
+ * The reader's favourites (Hooked!, Worth it and pinned all-time favourites) on walnut shelves. No cap: rows scroll
+ * sideways lazily, segment by segment. [onToggleFavourite] (hold a spine) pins / unpins an all-time favourite.
+ */
 @Composable
-fun ClothboundShelf(palette: ThemePalette, books: List<BookVolume>, modifier: Modifier = Modifier) {
+fun ClothboundShelf(
+    palette: ThemePalette,
+    books: List<BookVolume>,
+    modifier: Modifier = Modifier,
+    onToggleFavourite: ((BookVolume) -> Unit)? = null
+) {
     var opening by remember { mutableStateOf<BookVolume?>(null) }
     var origin by remember { mutableStateOf<Rect?>(null) }
-    val shown = remember(books) { books.take(MAX_SHOWN) }
-    val rows = remember(shown) {
-        if (shown.size > 12) {
-            val half = (shown.size + 1) / 2
-            listOf(shown.take(half), shown.drop(half))
+    val rows: List<List<List<BookVolume>>> = remember(books) {
+        val rowBooks = if (books.size > 12) {
+            val half = (books.size + 1) / 2
+            listOf(books.take(half), books.drop(half))
         } else {
-            listOf(shown)
+            listOf(books)
         }
+        rowBooks.map { it.chunked(SEGMENT_SIZE) }
     }
+    val pinned = remember(books) { books.count { it.isAllTimeFavourite } }
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val weave = remember(density) { weaveBrush(density.density) }
@@ -415,14 +455,15 @@ fun ClothboundShelf(palette: ThemePalette, books: List<BookVolume>, modifier: Mo
             "03 / Your clothbound shelf • ${books.size} ${if (books.size == 1) "favourite" else "favourites"}",
             palette
         )
-        rows.forEach { row ->
-            ShelfRow(books = row, measurer = measurer, weave = weave, onOpen = onOpen)
+        rows.forEach { segments ->
+            ShelfRow(segments = segments, measurer = measurer, weave = weave, onOpen = onOpen, onToggleFavourite = onToggleFavourite)
         }
         Text(
-            if (books.size > MAX_SHOWN) {
-                "Showing ${MAX_SHOWN} of your favourites · tap a spine to open it"
-            } else {
-                "Hooked! and Worth it books · tap a spine to open it"
+            when {
+                onToggleFavourite == null -> "Hooked! and Worth it books · tap a spine to open it"
+                pinned > 0 -> "Tap a spine to open it · hold to pin or unpin · $pinned all-time " +
+                    (if (pinned == 1) "favourite leads" else "favourites lead") + " the shelf and never fade"
+                else -> "Hooked! and Worth it books · tap a spine to open it · hold one to pin an all-time favourite"
             },
             fontFamily = FontFamily.Serif,
             fontStyle = FontStyle.Italic,
@@ -435,29 +476,15 @@ fun ClothboundShelf(palette: ThemePalette, books: List<BookVolume>, modifier: Mo
     }
 }
 
+/** One walnut shelf: the bay is drawn once behind a LazyRow of cached spine segments. */
 @Composable
 private fun ShelfRow(
-    books: List<BookVolume>,
+    segments: List<List<BookVolume>>,
     measurer: TextMeasurer,
     weave: Brush,
-    onOpen: (BookVolume, Rect?) -> Unit
+    onOpen: (BookVolume, Rect?) -> Unit,
+    onToggleFavourite: ((BookVolume) -> Unit)?
 ) {
-    val density = LocalDensity.current
-    val view = LocalView.current
-    val currentOnOpen by rememberUpdatedState(onOpen)
-    // Layout and every text measurement happen once per row (not per frame, not per scroll), and are
-    // kept for the session so the row doesn't re-measure each time the list scrolls it back into view.
-    val strip = remember(books, density, measurer) { ShelfStripCache.get(books, density) { buildShelfStrip(books, density, measurer) } }
-    val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val actions = remember(strip) {
-        strip.spines.map { s ->
-            CustomAccessibilityAction(label = "Open ${s.book.title} by ${s.book.author}", action = {
-                currentOnOpen(s.book, null)
-                true
-            })
-        }
-    }
-    val stripWidth = with(density) { strip.width.toDp() }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -468,32 +495,126 @@ private fun ShelfRow(
                 onDrawBehind { drawShelfBay(bay) } // kt_check:ignore (CacheDrawScope member)
             }
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .horizontalScroll(rememberScrollState())
-        ) {
-            Spacer(
-                modifier = Modifier
-                    .width(stripWidth)
-                    .fillMaxHeight()
-                    .onPlaced { coords[0] = it }
-                    .pointerInput(strip) {
-                        detectTapGestures(onTap = { pos ->
-                            val s = hitSpine(strip, pos)
-                            if (s != null) currentOnOpen(s.book, spineScreenRect(view, coords[0], s, strip.base))
-                        })
+        LazyRow(modifier = Modifier.fillMaxSize()) {
+            itemsIndexed(
+                segments,
+                key = { i, seg -> "seg" + i + ":" + (seg.firstOrNull()?.id ?: "") }
+            ) { i, seg ->
+                ShelfSegment(
+                    books = seg,
+                    first = i == 0,
+                    last = i == segments.lastIndex,
+                    leanBase = i * SEGMENT_SIZE,
+                    measurer = measurer,
+                    weave = weave,
+                    onOpen = onOpen,
+                    onToggleFavourite = onToggleFavourite
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShelfSegment(
+    books: List<BookVolume>,
+    first: Boolean,
+    last: Boolean,
+    leanBase: Int,
+    measurer: TextMeasurer,
+    weave: Brush,
+    onOpen: (BookVolume, Rect?) -> Unit,
+    onToggleFavourite: ((BookVolume) -> Unit)?
+) {
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val haptics = LocalHapticFeedback.current
+    val currentOnOpen by rememberUpdatedState(onOpen)
+    val currentOnToggle by rememberUpdatedState(onToggleFavourite)
+    // Layout and every text measurement happen once per segment (not per frame, not per scroll), and are
+    // kept for the session so a segment doesn't re-measure each time the row scrolls it back into view.
+    val strip = remember(books, first, last, leanBase, density, measurer) {
+        ShelfStripCache.get(books, density, first, last, leanBase) { buildShelfStrip(books, density, measurer, first, last, leanBase) }
+    }
+    val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val canPin = onToggleFavourite != null
+    val actions = remember(strip, canPin) {
+        val list = ArrayList<CustomAccessibilityAction>()
+        strip.spines.forEach { s ->
+            list.add(
+                CustomAccessibilityAction(label = "Open ${s.book.title} by ${s.book.author}", action = {
+                    currentOnOpen(s.book, null)
+                    true
+                })
+            )
+            if (canPin) {
+                val label = if (s.book.isAllTimeFavourite) "Unpin ${s.book.title} as an all-time favourite" else "Pin ${s.book.title} as an all-time favourite"
+                list.add(
+                    CustomAccessibilityAction(label = label, action = {
+                        val t = currentOnToggle
+                        if (t != null) t(s.book)
+                        t != null
+                    })
+                )
+            }
+        }
+        list
+    }
+    val stripWidth = with(density) { strip.width.toDp() }
+    Spacer(
+        modifier = Modifier
+            .width(stripWidth)
+            .fillMaxHeight()
+            .onPlaced { coords[0] = it }
+            .pointerInput(strip) {
+                detectTapGestures(
+                    onTap = { pos ->
+                        val s = hitSpine(strip, pos)
+                        if (s != null) currentOnOpen(s.book, spineScreenRect(view, coords[0], s, strip.base))
+                    },
+                    onLongPress = { pos ->
+                        val s = hitSpine(strip, pos)
+                        val t = currentOnToggle
+                        if (s != null && t != null) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            t(s.book)
+                        }
                     }
-                    .semantics {
-                        contentDescription = strip.description
-                        customActions = actions
-                    }
-                    // Own layer: the finished shelf picture is recorded once and simply moved while scrolling.
-                    .graphicsLayer { }
-                    .drawWithCache {
-                        val art = StripArt(this, strip)
-                        onDrawBehind { drawShelfStrip(strip, art, weave) } // kt_check:ignore (CacheDrawScope member)
-                    }
+                )
+            }
+            .semantics {
+                contentDescription = strip.description
+                customActions = actions
+            }
+            // Own layer: the finished segment picture is recorded once and simply moved while scrolling.
+            .graphicsLayer { }
+            .drawWithCache {
+                val art = StripArt(this, strip)
+                onDrawBehind { drawShelfStrip(strip, art, weave) } // kt_check:ignore (CacheDrawScope member)
+            }
+    )
+}
+
+/** v3.1 "Of N books rated 85%+, you saved or loved M": how well the Reading DNA's high matches land. */
+@Composable
+fun DnaAccuracyCard(palette: ThemePalette, accuracy: DnaAccuracy, modifier: Modifier = Modifier) {
+    DossierCard(palette = palette, modifier = modifier.fillMaxWidth()) {
+        SectionLabel("DNA accuracy", palette)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                "Of ${accuracy.highMatchCount} books rated ${accuracy.threshold}%+, you saved or loved ${accuracy.keptCount}.",
+                fontFamily = FontFamily.Serif,
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
+                color = palette.primaryText
+            )
+            Text(
+                "${accuracy.keptPercent}% of your strongest matches were keepers · counted from your own swipes and ratings",
+                fontFamily = FontFamily.Serif,
+                fontStyle = FontStyle.Italic,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = palette.secondaryText
             )
         }
     }
@@ -589,6 +710,18 @@ private class StripArt(scope: CacheDrawScope, strip: ShelfStrip) {
     val archBrush: Brush = Brush.horizontalGradient(listOf(BrassDark, BrassLight, BrassMid, BrassDark), startX = bookendLeft, endX = bookendLeft + upright)
     val footBrush: Brush = Brush.verticalGradient(listOf(BrassLight, BrassDark), startY = bookendH - foot, endY = bookendH)
     val hairline: Stroke = Stroke(width = 0.8f * dp1)
+    /** All-time favourite: a ribbon marker peeking out of the head of the spine (local x 0..ribbonW). */
+    val ribbonW: Float = 4.5f * dp1
+    val ribbon: Path = Path().apply {
+        val top = -9f * dp1
+        moveTo(0f, 3f * dp1)
+        lineTo(0f, top)
+        lineTo(ribbonW / 2f, top + ribbonW * 0.7f)
+        lineTo(ribbonW, top)
+        lineTo(ribbonW, 3f * dp1)
+        close()
+    }
+    val ribbonEdge: Stroke = Stroke(width = 0.6f * dp1)
 }
 
 private fun DrawScope.drawShelfStrip(strip: ShelfStrip, art: StripArt, weave: Brush) {
@@ -600,6 +733,12 @@ private fun DrawScope.drawShelfStrip(strip: ShelfStrip, art: StripArt, weave: Br
             translate(s.x, base - s.h)
         }) {
             drawSpineBody(s, art.cloth[i], weave, d)
+            if (s.book.isAllTimeFavourite) {
+                translate(left = s.w * 0.68f - art.ribbonW / 2f, top = 0f) {
+                    drawPath(art.ribbon, RibbonRed)
+                    drawPath(art.ribbon, BrassMid.copy(alpha = 0.8f), style = art.ribbonEdge)
+                }
+            }
         }
     }
     // Soft cast shadows to the right of each upright book (drawn after, so they fall on the neighbour).
@@ -610,8 +749,10 @@ private fun DrawScope.drawShelfStrip(strip: ShelfStrip, art: StripArt, weave: Br
             }
         }
     }
-    translate(left = strip.bookendX, top = base - art.bookendH) {
-        drawBookend(art)
+    if (strip.hasBookend) {
+        translate(left = strip.bookendX, top = base - art.bookendH) {
+            drawBookend(art)
+        }
     }
 }
 
