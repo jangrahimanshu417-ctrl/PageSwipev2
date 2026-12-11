@@ -1,7 +1,11 @@
 package com.pageswipe.app
 
 import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
 import android.media.AudioAttributes
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -22,15 +26,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Pause
@@ -43,6 +53,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,8 +74,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -79,7 +92,10 @@ import kotlin.math.sin
 
 // ---------------------------------------------------------------------------
 // v3.1.0 "Read it to me": the phone's own text-to-speech reads the story aloud, sentence by sentence,
-// with pause / resume, 0.8× · 1× · 1.2× and a gentle sleep timer. Nothing leaves the phone.
+// with pause / resume, 0.8× · 1× · 1.2× and a gentle sleep timer.
+// v3.2.0: the most natural English voice is chosen (quality first, then the phone's own accent; Google's
+// online voices when the phone is online, falling back to the best voice on the phone if they fail),
+// a voice picker with previews, and gentle pauses between sentences and paragraphs.
 // The engine is only created on the first tap, so readers open instantly.
 // ---------------------------------------------------------------------------
 
@@ -95,6 +111,15 @@ class ReadAloudState {
         internal set
 
     internal var status: ReadAloudStatus by mutableStateOf(ReadAloudStatus.IDLE)
+
+    /** The voices offered in the picker (filled once the engine is ready). */
+    internal var voices: List<ReadAloudVoice> by mutableStateOf(emptyList())
+
+    /** The reader's own voice choice, or null for "Automatic". */
+    internal var chosenVoice: String? by mutableStateOf(null)
+
+    /** The best voice available is below Voice.QUALITY_HIGH: suggest adding a better one. */
+    internal var suggestBetterVoice: Boolean by mutableStateOf(false)
 
     /** True while the voice is speaking (not paused). */
     val isReading: Boolean get() = status == ReadAloudStatus.PLAYING
@@ -226,12 +251,214 @@ private fun emitTrimmedSpan(text: String, from: Int, to: Int, out: MutableList<I
     if (speakable) out.add(a until b)
 }
 
+
+private const val SENTENCE_PAUSE_MS = 250
+private const val LINE_PAUSE_MS = 400
+private const val PARAGRAPH_PAUSE_MS = 600
+private const val SPLIT_PAUSE_MS = 120
+
+/**
+ * The silence (ms) after each sentence of [spans] (from [sentenceSpans] of [text]): about 250 ms between
+ * sentences, 600 ms between paragraphs, a breath where a very long sentence was cut.
+ */
+internal fun sentencePauses(text: String, spans: List<IntRange>): IntArray {
+    val out = IntArray(spans.size) { SENTENCE_PAUSE_MS }
+    for (k in 0 until spans.size - 1) {
+        val endChar = text[spans[k].last]
+        var newlines = 0
+        for (p in spans[k].last + 1 until spans[k + 1].first) {
+            if (text[p] == '\n') newlines++
+        }
+        val sentenceEnd = endChar == '.' || endChar == '!' || endChar == '?' || endChar == '\u2026' ||
+            SENTENCE_CLOSERS.indexOf(endChar) >= 0
+        out[k] = when {
+            newlines >= 2 -> PARAGRAPH_PAUSE_MS
+            newlines == 1 -> LINE_PAUSE_MS
+            sentenceEnd -> SENTENCE_PAUSE_MS
+            else -> SPLIT_PAUSE_MS
+        }
+    }
+    return out
+}
+
 // ---------------------------------------------------------------------------
-// The engine (main thread, except the one-time voice setup)
+// Voices
+// ---------------------------------------------------------------------------
+
+private const val MAX_VOICE_CHOICES = 8
+private const val READ_ALOUD_PREFS = "leafwhirl_read_aloud"
+private const val KEY_READ_ALOUD_VOICE = "read_aloud_voice"
+private const val PREVIEW_LINE = "This is how I'll read your story."
+private const val TTS_SETTINGS_ACTION = "com.android.settings.TTS_SETTINGS"
+
+/** One English voice offered in the picker; [label] is friendly, e.g. "British English · Voice 2 · Natural (online)". */
+internal class ReadAloudVoice(val name: String, val label: String, val quality: Int, val network: Boolean)
+
+private class VoicePlan(
+    val byName: Map<String, Voice>,
+    val options: List<ReadAloudVoice>,
+    val auto: Voice?,
+    val bestLocal: Voice?,
+    val active: Voice?,
+    val chosen: String?,
+    val suggestBetter: Boolean
+)
+
+private fun readAloudPrefs(context: Context): SharedPreferences =
+    context.applicationContext.getSharedPreferences(READ_ALOUD_PREFS, Context.MODE_PRIVATE)
+
+/** True when the phone has a working internet connection (online voices need one). Never throws. */
+private fun readAloudOnline(context: Context): Boolean = runCatching {
+    val cm: ConnectivityManager? = context.getSystemService(ConnectivityManager::class.java)
+    val network = cm?.activeNetwork
+    val caps = if (cm != null && network != null) cm.getNetworkCapabilities(network) else null
+    caps != null &&
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}.getOrDefault(false)
+
+private fun openTtsSettings(context: Context) {
+    runCatching {
+        context.startActivity(Intent(TTS_SETTINGS_ACTION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+/** Upper-case ISO-3 country ("GBR"), or the plain country code when there is none. */
+private fun countryKey(locale: Locale): String {
+    val iso3 = runCatching { locale.isO3Country }.getOrNull()
+    val key = if (iso3.isNullOrEmpty()) locale.country else iso3
+    return key.uppercase(Locale.ROOT)
+}
+
+private fun isEnglishVoice(v: Voice): Boolean {
+    val language = runCatching { v.locale?.language }.getOrNull() ?: return false
+    return language == "en" || language == "eng"
+}
+
+private fun isVoiceInstalled(v: Voice): Boolean {
+    val features: Set<String>? = runCatching { v.features }.getOrNull()
+    return features == null || !features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+}
+
+/** Quality first (a better tier always wins), then the phone's own country, then an online voice. */
+private fun voiceScore(v: Voice, country: String): Int {
+    var score = v.quality.coerceIn(0, 1_000) * 10
+    val vl: Locale? = v.locale
+    if (vl != null && country.isNotEmpty() && countryKey(vl) == country) score += 600
+    if (v.isNetworkConnectionRequired) score += 200
+    return score
+}
+
+private fun englishVariantName(locale: Locale?): String {
+    if (locale == null) return "English"
+    return when (countryKey(locale)) {
+        "USA" -> "American English"
+        "GBR" -> "British English"
+        "IND" -> "Indian English"
+        "AUS" -> "Australian English"
+        "CAN" -> "Canadian English"
+        "IRL" -> "Irish English"
+        "NZL" -> "New Zealand English"
+        "ZAF" -> "South African English"
+        "NGA" -> "Nigerian English"
+        "SGP" -> "Singapore English"
+        else -> {
+            val country = runCatching { locale.getDisplayCountry(Locale.ENGLISH) }.getOrNull()
+            if (country.isNullOrBlank()) "English" else "English ($country)"
+        }
+    }
+}
+
+private fun qualityWord(quality: Int): String = when {
+    quality >= Voice.QUALITY_VERY_HIGH -> "Natural"
+    quality >= Voice.QUALITY_HIGH -> "Clear"
+    quality >= Voice.QUALITY_NORMAL -> "Standard"
+    else -> "Basic"
+}
+
+/** The same speaker is often offered twice ("…-local" and "…-network"); both get the same number. */
+private fun speakerKey(name: String): String = name.removeSuffix("-local").removeSuffix("-network")
+
+/**
+ * Lists the installed English voices, ranks them and sets the one to use ([saved] when it is still there,
+ * else the best). Slow (binder calls): run on Dispatchers.Default.
+ */
+private fun planVoices(engine: TextToSpeech, allowNetwork: Boolean, saved: String?): VoicePlan {
+    val all: Set<Voice?> = runCatching { engine.voices }.getOrNull() ?: emptySet()
+    val usable = ArrayList<Voice>()
+    for (item in all) {
+        val v = item ?: continue
+        val name: String? = v.name
+        if (name.isNullOrEmpty()) continue
+        if (!isEnglishVoice(v) || !isVoiceInstalled(v)) continue
+        usable.add(v)
+    }
+    val country = countryKey(Locale.getDefault())
+    val ranked = usable.sortedWith(compareByDescending<Voice> { voiceScore(it, country) }.thenBy { it.name })
+    val allowed = if (allowNetwork) ranked else ranked.filter { !it.isNetworkConnectionRequired }
+    val bestLocal = ranked.firstOrNull { !it.isNetworkConnectionRequired }
+    val auto = allowed.firstOrNull()
+    val savedVoice = if (saved == null) null else allowed.firstOrNull { it.name == saved }
+    val wanted = savedVoice ?: auto
+
+    val shown = ArrayList<Voice>(allowed.take(MAX_VOICE_CHOICES))
+    if (savedVoice != null && !shown.contains(savedVoice)) {
+        if (shown.size >= MAX_VOICE_CHOICES) shown.removeAt(shown.size - 1)
+        shown.add(savedVoice)
+    }
+    // Stable numbering: the speakers of one accent are numbered by their engine name, so "Voice 2" stays "Voice 2".
+    val numbers = HashMap<String, Int>()
+    val byAccent = usable.groupBy { englishVariantName(it.locale) }
+    for ((accent, group) in byAccent) {
+        val speakers = group.map { speakerKey(it.name) }.distinct().sorted()
+        for ((i, speaker) in speakers.withIndex()) numbers["$accent|$speaker"] = i + 1
+    }
+    val options = shown.map { v ->
+        val accent = englishVariantName(v.locale)
+        val number = numbers["$accent|${speakerKey(v.name)}"] ?: 1
+        val online = if (v.isNetworkConnectionRequired) " (online)" else ""
+        ReadAloudVoice(
+            name = v.name,
+            label = "$accent \u00B7 Voice $number \u00B7 ${qualityWord(v.quality)}$online",
+            quality = v.quality,
+            network = v.isNetworkConnectionRequired
+        )
+    }
+
+    var active: Voice? = null
+    if (wanted != null && runCatching { engine.setVoice(wanted) }.getOrDefault(TextToSpeech.ERROR) == TextToSpeech.SUCCESS) {
+        active = wanted
+    }
+    if (active == null && bestLocal != null && bestLocal !== wanted &&
+        runCatching { engine.setVoice(bestLocal) }.getOrDefault(TextToSpeech.ERROR) == TextToSpeech.SUCCESS
+    ) {
+        active = bestLocal
+    }
+    if (active == null) active = runCatching { engine.voice }.getOrNull()
+
+    return VoicePlan(
+        byName = allowed.associateBy { it.name },
+        options = options,
+        auto = auto,
+        bestLocal = bestLocal,
+        active = active,
+        chosen = savedVoice?.name,
+        suggestBetter = auto != null && auto.quality < Voice.QUALITY_HIGH
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The engine (main thread; engine setup and the voice list run on Dispatchers.Default)
 // ---------------------------------------------------------------------------
 
 private const val READ_AHEAD = 2
 private const val GENTLE_STOP_FALLBACK_MS = 30_000L
+private const val BASE_SPEECH_RATE = 0.92f
+private const val BASE_PITCH = 0.97f
+
+private const val UTTERANCE_STARTED = 0
+private const val UTTERANCE_DONE = 1
+private const val UTTERANCE_FAILED = 2
 
 private class ReadAloudEngine(context: Context, private val state: ReadAloudState) {
     private val appContext: Context = context.applicationContext
@@ -242,10 +469,19 @@ private class ReadAloudEngine(context: Context, private val state: ReadAloudStat
         private set
     private var generation = 0
     private var sentences: List<String> = emptyList()
+    private var pauses: IntArray = IntArray(0)
     private var nextToQueue = 0
     private var resumeIndex = 0
-    private var rate = 1f
+    private var rate = BASE_SPEECH_RATE
     private var stopAfterCurrent = false
+
+    private var voiceByName: Map<String, Voice> = emptyMap()
+    private var autoVoice: Voice? = null
+    private var bestLocal: Voice? = null
+    private var activeVoice: Voice? = null
+    private var networkFailed = false
+    private var previewing = false
+    private var previewDirty = false
 
     private val gentleStopFallback = Runnable {
         if (stopAfterCurrent) {
@@ -256,27 +492,35 @@ private class ReadAloudEngine(context: Context, private val state: ReadAloudStat
 
     private val progress = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {
-            post(utteranceId, true)
+            post(utteranceId, UTTERANCE_STARTED, 0)
         }
 
         override fun onDone(utteranceId: String?) {
-            post(utteranceId, false)
+            post(utteranceId, UTTERANCE_DONE, 0)
         }
 
         @Deprecated("Deprecated in Java")
         override fun onError(utteranceId: String?) {
-            post(utteranceId, false)
+            post(utteranceId, UTTERANCE_FAILED, TextToSpeech.ERROR)
+        }
+
+        override fun onError(utteranceId: String?, errorCode: Int) {
+            post(utteranceId, UTTERANCE_FAILED, errorCode)
         }
     }
 
     /** Called on a TTS binder thread; everything else happens on the main thread. */
-    private fun post(utteranceId: String?, started: Boolean) {
+    private fun post(utteranceId: String?, kind: Int, errorCode: Int) {
         val parts = utteranceId?.split(':') ?: return
         if (parts.size != 3 || parts[0] != "ra") return
         val gen = parts[1].toIntOrNull() ?: return
         val idx = parts[2].toIntOrNull() ?: return
         main.post {
-            if (started) onUtteranceStart(gen, idx) else onUtteranceDone(gen, idx)
+            when (kind) {
+                UTTERANCE_STARTED -> onUtteranceStart(gen, idx)
+                UTTERANCE_DONE -> onUtteranceDone(gen, idx)
+                else -> onUtteranceError(gen, idx, errorCode)
+            }
         }
     }
 
@@ -318,12 +562,8 @@ private class ReadAloudEngine(context: Context, private val state: ReadAloudStat
         if (locale == null) {
             false
         } else {
-            val current: Voice? = runCatching { engine.voice }.getOrNull()
-            if (current == null || current.isNetworkConnectionRequired) {
-                val local = pickLocalVoice(engine, locale)
-                if (local != null) runCatching { engine.setVoice(local) }
-            }
-            engine.setSpeechRate(rate)
+            runCatching { engine.setSpeechRate(rate) }
+            runCatching { engine.setPitch(BASE_PITCH) }
             true
         }
     }.getOrDefault(false)
@@ -344,42 +584,53 @@ private class ReadAloudEngine(context: Context, private val state: ReadAloudStat
         return null
     }
 
-    private fun pickLocalVoice(engine: TextToSpeech, locale: Locale): Voice? {
-        val voices: Set<Voice> = runCatching { engine.voices }.getOrNull() ?: return null
-        var best: Voice? = null
-        var bestScore = Int.MIN_VALUE
-        for (v in voices) {
-            val vl: Locale = v.locale ?: continue
-            if (vl.language != locale.language) continue
-            if (v.isNetworkConnectionRequired) continue
-            val features: Set<String>? = v.features
-            if (features != null && features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) continue
-            val score = (if (vl.country == locale.country) 10_000 else 0) + v.quality
-            if (score > bestScore) {
-                bestScore = score
-                best = v
-            }
+    /** Re-reads the voice list and picks the voice (the saved choice, else the best); slow parts off the main thread. */
+    suspend fun refreshVoices() {
+        val engine = tts ?: return
+        if (!ready || released) return
+        val networkAllowed = !networkFailed
+        val plan = withContext(Dispatchers.Default) {
+            val saved = runCatching { readAloudPrefs(appContext).getString(KEY_READ_ALOUD_VOICE, null) }.getOrNull()
+            val online = networkAllowed && readAloudOnline(appContext)
+            planVoices(engine, online, saved)
         }
-        return best
+        if (released || tts !== engine) return
+        voiceByName = plan.byName
+        autoVoice = plan.auto
+        bestLocal = plan.bestLocal
+        activeVoice = plan.active
+        previewDirty = false
+        state.voices = plan.options
+        state.chosenVoice = plan.chosen
+        state.suggestBetterVoice = plan.suggestBetter
     }
 
-    fun start(list: List<String>, from: Int) {
+    fun start(list: List<String>, pauseList: IntArray, from: Int) {
         val engine = tts ?: return
         if (!ready || released || list.isEmpty()) return
         sentences = list
+        pauses = pauseList
         generation++
         stopAfterCurrent = false
+        previewing = false
         main.removeCallbacks(gentleStopFallback)
+        if (previewDirty) {
+            previewDirty = false
+            val v = activeVoice
+            if (v != null) runCatching { engine.setVoice(v) }
+        }
         val first = from.coerceIn(0, list.size - 1)
         nextToQueue = first
         resumeIndex = first
         runCatching { engine.setSpeechRate(rate) }
+        runCatching { engine.setPitch(BASE_PITCH) }
         enqueue(engine, true)
         while (nextToQueue < sentences.size && nextToQueue <= first + READ_AHEAD) enqueue(engine, false)
         state.currentSentence = first
         state.status = ReadAloudStatus.PLAYING
     }
 
+    /** Queues one sentence and the short silence after it (none after the last one). */
     private fun enqueue(engine: TextToSpeech, flush: Boolean) {
         val i = nextToQueue
         if (i >= sentences.size) return
@@ -387,6 +638,10 @@ private class ReadAloudEngine(context: Context, private val state: ReadAloudStat
         val spoken = sentences[i].replace('_', ' ').replace('*', ' ')
         runCatching {
             engine.speak(spoken, if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "ra:$generation:$i")
+        }
+        if (i < sentences.size - 1) {
+            val pause = if (i < pauses.size) pauses[i] else SENTENCE_PAUSE_MS
+            runCatching { engine.playSilentUtterance(pause.toLong(), TextToSpeech.QUEUE_ADD, "rs:$generation:$i") }
         }
     }
 
@@ -418,6 +673,28 @@ private class ReadAloudEngine(context: Context, private val state: ReadAloudStat
         while (nextToQueue < sentences.size && nextToQueue <= idx + 1 + READ_AHEAD) enqueue(engine, false)
     }
 
+    /** An online voice failed (no signal, timeout): carry on from the same sentence with the best voice on the phone. */
+    private fun onUtteranceError(gen: Int, idx: Int, errorCode: Int) {
+        if (gen != generation || state.status != ReadAloudStatus.PLAYING) return
+        val engine = tts ?: return
+        val current = activeVoice
+        val local = bestLocal
+        val networkError = errorCode == TextToSpeech.ERROR_NETWORK || errorCode == TextToSpeech.ERROR_NETWORK_TIMEOUT
+        val onNetworkVoice = current != null && current.isNetworkConnectionRequired
+        if ((networkError || onNetworkVoice) && local != null && current?.name != local.name) {
+            networkFailed = true
+            val auto = autoVoice
+            if (auto == null || auto.isNetworkConnectionRequired) autoVoice = local
+            activeVoice = local
+            previewDirty = false
+            state.suggestBetterVoice = local.quality < Voice.QUALITY_HIGH
+            runCatching { engine.setVoice(local) }
+            start(sentences, pauses, idx)
+            return
+        }
+        onUtteranceDone(gen, idx)
+    }
+
     private fun finish() {
         generation++
         stopAfterCurrent = false
@@ -428,7 +705,10 @@ private class ReadAloudEngine(context: Context, private val state: ReadAloudStat
     }
 
     fun pause() {
-        if (state.status != ReadAloudStatus.PLAYING) return
+        if (state.status != ReadAloudStatus.PLAYING) {
+            stopPreview()
+            return
+        }
         generation++
         stopAfterCurrent = false
         main.removeCallbacks(gentleStopFallback)
@@ -439,21 +719,72 @@ private class ReadAloudEngine(context: Context, private val state: ReadAloudStat
 
     fun resume() {
         if (state.status != ReadAloudStatus.PAUSED) return
-        start(sentences, resumeIndex)
+        start(sentences, pauses, resumeIndex)
     }
 
     fun stop() {
-        if (state.status != ReadAloudStatus.PLAYING && state.status != ReadAloudStatus.PAUSED) return
+        if (state.status != ReadAloudStatus.PLAYING && state.status != ReadAloudStatus.PAUSED) {
+            stopPreview()
+            return
+        }
         generation++
         runCatching { tts?.stop() }
         finish()
     }
 
-    fun setRate(newRate: Float) {
-        rate = newRate
+    /** [multiplier] is the reader's speed choice; it multiplies the calm base rate. */
+    fun setRate(multiplier: Float) {
+        rate = BASE_SPEECH_RATE * multiplier
         if (state.status == ReadAloudStatus.PLAYING) {
             runCatching { tts?.stop() }
-            start(sentences, resumeIndex)
+            start(sentences, pauses, resumeIndex)
+        }
+    }
+
+    /** Speaks the preview line with voice [name] (pausing the story first). */
+    fun preview(name: String) {
+        val engine = tts ?: return
+        if (!ready || released) return
+        val v = voiceByName[name] ?: return
+        if (state.status == ReadAloudStatus.PLAYING) pause()
+        runCatching { engine.stop() }
+        runCatching { engine.setVoice(v) }
+        runCatching { engine.setSpeechRate(rate) }
+        runCatching { engine.setPitch(BASE_PITCH) }
+        previewDirty = true
+        previewing = true
+        runCatching { engine.speak(PREVIEW_LINE, TextToSpeech.QUEUE_FLUSH, null, "pv:$generation") }
+    }
+
+    private fun stopPreview() {
+        if (!previewing) return
+        previewing = false
+        runCatching { tts?.stop() }
+    }
+
+    /** Keeps voice [name] (null = Automatic) in the control's prefs and reads on with it. */
+    fun chooseVoice(name: String?) {
+        val engine = tts ?: return
+        if (!ready || released) return
+        val target: Voice? = if (name == null) autoVoice else voiceByName[name]
+        if (name != null && target == null) return
+        runCatching {
+            val editor = readAloudPrefs(appContext).edit()
+            if (name == null) editor.remove(KEY_READ_ALOUD_VOICE) else editor.putString(KEY_READ_ALOUD_VOICE, name)
+            editor.apply()
+        }
+        state.chosenVoice = name
+        if (target != null) {
+            if (target.isNetworkConnectionRequired) networkFailed = false
+            activeVoice = target
+            runCatching { engine.setVoice(target) }
+        }
+        previewDirty = false
+        if (state.status == ReadAloudStatus.PLAYING) {
+            runCatching { engine.stop() }
+            start(sentences, pauses, resumeIndex)
+        } else {
+            stopPreview()
         }
     }
 
@@ -479,6 +810,7 @@ private class ReadAloudEngine(context: Context, private val state: ReadAloudStat
         released = true
         generation++
         stopAfterCurrent = false
+        previewing = false
         main.removeCallbacksAndMessages(null)
         shutdownEngine()
     }
@@ -487,6 +819,7 @@ private class ReadAloudEngine(context: Context, private val state: ReadAloudStat
 private class SentenceCache {
     var text: String? = null
     var sentences: List<String> = emptyList()
+    var pauses: IntArray = IntArray(0)
 }
 
 private val READ_SPEEDS = floatArrayOf(0.8f, 1f, 1.2f)
@@ -521,6 +854,7 @@ fun ReadAloudControl(
     val latestText by rememberUpdatedState(text)
     var speedIndex by remember { mutableIntStateOf(1) }
     var sleepIndex by remember { mutableIntStateOf(0) }
+    var showVoices by remember { mutableStateOf(false) }
 
     DisposableEffect(engine) {
         onDispose {
@@ -554,13 +888,17 @@ fun ReadAloudControl(
         state.status = ReadAloudStatus.PREPARING
         val wanted = text
         scope.launch {
-            val list = if (cache.text == wanted) {
-                cache.sentences
-            } else {
-                withContext(Dispatchers.Default) { splitIntoSentences(wanted) }
+            if (cache.text != wanted) {
+                val split = withContext(Dispatchers.Default) {
+                    val spans = sentenceSpans(wanted)
+                    Pair(spans.map { wanted.substring(it.first, it.last + 1) }, sentencePauses(wanted, spans))
+                }
+                cache.text = wanted
+                cache.sentences = split.first
+                cache.pauses = split.second
             }
-            cache.text = wanted
-            cache.sentences = list
+            val list = cache.sentences
+            val pauses = cache.pauses
             if (list.isEmpty()) {
                 state.status = ReadAloudStatus.IDLE
                 return@launch
@@ -571,13 +909,15 @@ fun ReadAloudControl(
                 state.status = ReadAloudStatus.UNAVAILABLE
                 return@launch
             }
+            engine.refreshVoices()
+            if (engine.released) return@launch
             // The app went to the background (or the text changed) while the voice was being set up: don't start.
             if (latestText != wanted || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 state.status = ReadAloudStatus.IDLE
                 return@launch
             }
             engine.setRate(READ_SPEEDS[speedIndex])
-            engine.start(list, 0)
+            engine.start(list, pauses, 0)
         }
     }
 
@@ -600,125 +940,346 @@ fun ReadAloudControl(
         } else {
             Modifier.animateContentSize(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow))
         }
-        if (!active) {
-            val preparing = status == ReadAloudStatus.PREPARING
-            Row(
-                modifier
-                    .then(sizing)
-                    .clip(shape)
-                    .border(1.dp, palette.accentGold.copy(alpha = 0.5f), shape)
-                    .clickable(enabled = !preparing, role = Role.Button) {
-                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        startReading()
-                    }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Rounded.RecordVoiceOver,
-                    contentDescription = null,
-                    tint = palette.accentGold,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    text = if (preparing) "Finding a voice\u2026" else "Read it to me",
-                    color = if (preparing) palette.secondaryText.copy(alpha = 0.7f) else palette.secondaryText,
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 13.sp,
-                    maxLines = 1
-                )
-            }
-        } else {
-            val playing = status == ReadAloudStatus.PLAYING
-            Row(
-                modifier
-                    .then(sizing)
-                    .clip(shape)
-                    .background(palette.accentGold.copy(alpha = 0.08f))
-                    .border(1.dp, palette.accentGold.copy(alpha = 0.5f), shape)
-                    .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
+        Column(modifier.then(sizing), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (!active) {
+                val preparing = status == ReadAloudStatus.PREPARING
+                Row(
                     Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(palette.goldButtonStart, palette.goldButtonEnd)))
-                        .clickable(role = Role.Button) {
+                        .clip(shape)
+                        .border(1.dp, palette.accentGold.copy(alpha = 0.5f), shape)
+                        .clickable(enabled = !preparing, role = Role.Button) {
                             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            if (playing) engine.pause() else engine.resume()
-                        },
-                    contentAlignment = Alignment.Center
+                            startReading()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playing) "Pause reading" else "Resume reading",
-                        tint = palette.onAccent,
-                        modifier = Modifier.size(18.dp)
+                        Icons.Rounded.RecordVoiceOver,
+                        contentDescription = null,
+                        tint = palette.accentGold,
+                        modifier = Modifier.size(16.dp)
                     )
-                }
-                Spacer(Modifier.width(9.dp))
-                ListeningBars(
-                    animate = playing && !calmMotion,
-                    color = palette.accentGold,
-                    modifier = Modifier
-                        .width(15.dp)
-                        .height(14.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                ReadAloudChip(onClick = {
-                    val next = (speedIndex + 1) % READ_SPEEDS.size
-                    speedIndex = next
-                    engine.setRate(READ_SPEEDS[next])
-                }) {
+                    Spacer(Modifier.width(7.dp))
                     Text(
-                        text = READ_SPEED_LABELS[speedIndex],
-                        color = palette.secondaryText,
+                        text = if (preparing) "Finding a voice\u2026" else "Read it to me",
+                        color = if (preparing) palette.secondaryText.copy(alpha = 0.7f) else palette.secondaryText,
                         fontFamily = FontFamily.Serif,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         maxLines = 1
                     )
                 }
-                ReadAloudChip(onClick = {
-                    sleepIndex = (sleepIndex + 1) % SLEEP_MINUTES.size
-                }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+            } else {
+                val playing = status == ReadAloudStatus.PLAYING
+                Row(
+                    Modifier
+                        .clip(shape)
+                        .background(palette.accentGold.copy(alpha = 0.08f))
+                        .border(1.dp, palette.accentGold.copy(alpha = 0.5f), shape)
+                        .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(palette.goldButtonStart, palette.goldButtonEnd)))
+                            .clickable(role = Role.Button) {
+                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                if (playing) engine.pause() else engine.resume()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
-                            Icons.Rounded.NightsStay,
-                            contentDescription = "Sleep timer",
-                            tint = if (sleepIndex == 0) palette.secondaryText.copy(alpha = 0.75f) else palette.accentGold,
-                            modifier = Modifier.size(13.dp)
+                            if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playing) "Pause reading" else "Resume reading",
+                            tint = palette.onAccent,
+                            modifier = Modifier.size(18.dp)
                         )
-                        Spacer(Modifier.width(4.dp))
+                    }
+                    Spacer(Modifier.width(9.dp))
+                    ListeningBars(
+                        animate = playing && !calmMotion,
+                        color = palette.accentGold,
+                        modifier = Modifier
+                            .width(15.dp)
+                            .height(14.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    ReadAloudChip(onClick = {
+                        val next = (speedIndex + 1) % READ_SPEEDS.size
+                        speedIndex = next
+                        engine.setRate(READ_SPEEDS[next])
+                    }) {
                         Text(
-                            text = if (sleepIndex == 0) "Off" else "${SLEEP_MINUTES[sleepIndex]}m",
+                            text = READ_SPEED_LABELS[speedIndex],
                             color = palette.secondaryText,
                             fontFamily = FontFamily.Serif,
                             fontSize = 12.sp,
                             maxLines = 1
                         )
                     }
+                    if (state.voices.isNotEmpty()) {
+                        ReadAloudChip(onClick = { showVoices = true }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Rounded.RecordVoiceOver,
+                                    contentDescription = null,
+                                    tint = palette.secondaryText.copy(alpha = 0.75f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Voice",
+                                    color = palette.secondaryText,
+                                    fontFamily = FontFamily.Serif,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    ReadAloudChip(onClick = {
+                        sleepIndex = (sleepIndex + 1) % SLEEP_MINUTES.size
+                    }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.NightsStay,
+                                contentDescription = "Sleep timer",
+                                tint = if (sleepIndex == 0) palette.secondaryText.copy(alpha = 0.75f) else palette.accentGold,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (sleepIndex == 0) "Off" else "${SLEEP_MINUTES[sleepIndex]}m",
+                                color = palette.secondaryText,
+                                fontFamily = FontFamily.Serif,
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) {
+                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                sleepIndex = 0
+                                engine.stop()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Stop reading",
+                            tint = palette.secondaryText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
-                Box(
-                    Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) {
-                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            sleepIndex = 0
-                            engine.stop()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = "Stop reading",
-                        tint = palette.secondaryText,
-                        modifier = Modifier.size(16.dp)
+                if (state.suggestBetterVoice) {
+                    BetterVoiceHint(palette = palette, onOpenSettings = { openTtsSettings(context) })
+                }
+            }
+        }
+    }
+
+    if (showVoices && state.voices.isNotEmpty()) {
+        VoicePickerDialog(
+            voices = state.voices,
+            chosen = state.chosenVoice,
+            suggestBetter = state.suggestBetterVoice,
+            palette = palette,
+            onPreview = { name -> engine.preview(name) },
+            onChoose = { name ->
+                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                engine.chooseVoice(name)
+                showVoices = false
+            },
+            onOpenSettings = { openTtsSettings(context) },
+            onDismiss = { showVoices = false }
+        )
+    }
+}
+
+/** One quiet line under the pill when the phone only has a robotic-sounding voice. */
+@Composable
+private fun BetterVoiceHint(palette: ThemePalette, onOpenSettings: () -> Unit) {
+    Column(
+        Modifier
+            .widthIn(max = 300.dp)
+            .padding(start = 6.dp, end = 6.dp, top = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "For a more natural voice, add a high-quality English voice in your phone's text-to-speech settings",
+            color = palette.secondaryText.copy(alpha = 0.8f),
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            fontSize = 13.sp,
+            lineHeight = 17.sp,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = "Open settings",
+            color = palette.accentGold,
+            fontFamily = FontFamily.Serif,
+            fontSize = 13.sp,
+            maxLines = 1,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .clickable(role = Role.Button, onClick = onOpenSettings)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun VoicePickerDialog(
+    voices: List<ReadAloudVoice>,
+    chosen: String?,
+    suggestBetter: Boolean,
+    palette: ThemePalette,
+    onPreview: (String) -> Unit,
+    onChoose: (String?) -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        val shape = RoundedCornerShape(20.dp)
+        Column(
+            Modifier
+                .widthIn(max = 380.dp)
+                .fillMaxWidth()
+                .clip(shape)
+                .background(palette.cardSurface)
+                .border(1.dp, palette.accentGold.copy(alpha = 0.45f), shape)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 18.dp)
+        ) {
+            Text(
+                text = "Choose a voice",
+                color = palette.primaryText,
+                fontFamily = FontFamily.Serif,
+                fontSize = 19.sp,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Tap \u25B6 to hear a voice, tap its name to keep it.",
+                color = palette.secondaryText,
+                fontFamily = FontFamily.Serif,
+                fontStyle = FontStyle.Italic,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            Spacer(Modifier.height(12.dp))
+            VoiceRow(
+                label = "Automatic \u00B7 the most natural voice available",
+                selected = chosen == null,
+                palette = palette,
+                onChoose = { onChoose(null) },
+                onPreview = null
+            )
+            for (v in voices) {
+                key(v.name) {
+                    VoiceRow(
+                        label = v.label,
+                        selected = chosen == v.name,
+                        palette = palette,
+                        onChoose = { onChoose(v.name) },
+                        onPreview = { onPreview(v.name) }
                     )
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (suggestBetter) "Add a more natural voice" else "More voices",
+                    color = palette.accentGold,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(role = Role.Button, onClick = onOpenSettings)
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "Done",
+                    color = palette.primaryText,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceRow(
+    label: String,
+    selected: Boolean,
+    palette: ThemePalette,
+    onChoose: () -> Unit,
+    onPreview: (() -> Unit)?
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(shape)
+            .background(if (selected) palette.accentGold.copy(alpha = 0.12f) else Color.Transparent)
+            .clickable(role = Role.RadioButton, onClick = onChoose)
+            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+            if (selected) {
+                Icon(
+                    Icons.Rounded.Check,
+                    contentDescription = "Chosen",
+                    tint = palette.accentGold,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = label,
+            color = if (selected) palette.primaryText else palette.secondaryText,
+            fontFamily = FontFamily.Serif,
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 6.dp)
+        )
+        if (onPreview != null) {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onPreview),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.PlayArrow,
+                    contentDescription = "Hear this voice",
+                    tint = palette.accentGold,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        } else {
+            Spacer(Modifier.size(36.dp))
         }
     }
 }

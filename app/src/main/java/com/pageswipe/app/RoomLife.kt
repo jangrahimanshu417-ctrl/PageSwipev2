@@ -133,7 +133,8 @@ private fun GraphicsLayerScope.applyRoomCamera(
     driftPx: Float,
     scrollShift: Float,
     depth: Float,
-    scrollMaxPx: Float
+    scrollMaxPx: Float,
+    tour: RoomTourState? = null
 ) {
     val k = if (calm) 0f else depth.coerceIn(0f, 1f)
     val motion = (k / RoomGlass.DEFAULT_DEPTH).coerceIn(0f, 1f)
@@ -146,14 +147,32 @@ private fun GraphicsLayerScope.applyRoomCamera(
     val needY = drift * 0.7f + tiltPx + scrollMaxPx * k
     val base = if (okSize) max(1f + 2f * needX / w, 1f + 2f * needY / h) else 1f + 0.08f * motion
     val breath = (1f - cos(2f * PI.toFloat() * t / 45f)) / 2f * motion
-    val s = base + 0.012f + 0.012f * breath
+    var s = base + 0.012f + 0.012f * breath
+    var tx = 0f
+    var ty = 0f
+    if (k > 0f) {
+        val roll = tilt?.roll ?: 0f
+        val pitch = tilt?.pitch ?: 0f
+        tx = sin(2f * PI.toFloat() * t / 90f) * drift - roll * tiltPx
+        ty = cos(2f * PI.toFloat() * t / 120f) * drift * 0.7f - pitch * tiltPx + scrollShift
+    }
+    // v3.2 Room View (RoomView.kt): blend into the slow film drift over the whole painting.
+    if (tour != null && okSize) {
+        val b = tour.cameraBlend
+        if (b > 0f) {
+            val tt = tour.seconds
+            val ts = RoomTourCamera.scale(tt, calm)
+            val tourX = RoomTourCamera.panX(tt, ts, w, h, calm)
+            val tourY = RoomTourCamera.panY(tt, ts, w, h, calm)
+            s += (ts - s) * b
+            tx += (tourX - tx) * b
+            ty += (tourY - ty) * b
+        }
+    }
     scaleX = s
     scaleY = s
-    if (k <= 0f) return
-    val roll = tilt?.roll ?: 0f
-    val pitch = tilt?.pitch ?: 0f
-    translationX = sin(2f * PI.toFloat() * t / 90f) * drift - roll * tiltPx
-    translationY = cos(2f * PI.toFloat() * t / 120f) * drift * 0.7f - pitch * tiltPx + scrollShift
+    translationX = tx
+    translationY = ty
 }
 
 /**
@@ -171,7 +190,8 @@ fun LivingRoom(
     clock: LifeClock,
     modifier: Modifier = Modifier,
     nightMix: State<Float>? = null,
-    scroll: RoomScrollState? = null
+    scroll: RoomScrollState? = null,
+    tour: RoomTourState? = null
 ) {
     val dayRes = roomBackdropRes(theme, false) ?: return
     val nightRes = roomBackdropRes(theme, true) ?: dayRes
@@ -198,23 +218,25 @@ fun LivingRoom(
                 .fillMaxSize()
                 .graphicsLayer {
                     val k = view.depth
-                    applyRoomCamera(clock.seconds, tilt, calmMotion, parallaxPx, driftPx, scroll?.shift(scrollMaxPx * k) ?: 0f, k, scrollMaxPx)
+                    applyRoomCamera(clock.seconds, tilt, calmMotion, parallaxPx, driftPx, scroll?.shift(scrollMaxPx * k) ?: 0f, k, scrollMaxPx, tour)
                 }
                 .graphicsLayer {
                     // v2.8.2 frosted glass: only this backdrop layer is blurred (Android 12+); the camera moves
                     // the cached blurred layer, so tilting and the clock never re-blur it.
+                    // v3.2: the glass clears while the room view shows (a blurred layer is clipped to its bounds).
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        val r = RoomGlass.blurDp(view.glass) * this.density
+                        val r = RoomGlass.blurDp(view.glass) * this.density * (tour?.glass ?: 1f)
                         renderEffect = if (r >= 0.5f) BlurEffect(r, r, TileMode.Clamp) else null
                     }
                 }
         ) {
+            // v3.2: laid out at the painting's full centre-crop size so the room view can pan into its edges.
             if (showDay) {
                 AsyncImage(
                     model = dayRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.roomPaintingBounds()
                 )
             }
             if (showNight) {
@@ -223,7 +245,7 @@ fun LivingRoom(
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .fillMaxSize()
+                        .roomPaintingBounds()
                         .graphicsLayer { alpha = mix.value.coerceIn(0f, 1f) }
                 )
             }
@@ -240,10 +262,29 @@ fun LivingRoom(
                     .fillMaxSize()
                     .graphicsLayer {
                         val k = view.depth
-                        applyRoomCamera(clock.seconds, tilt, calmMotion, parallaxPx, driftPx, scroll?.shift(scrollMaxPx * k) ?: 0f, k, scrollMaxPx)
-                        alpha = RoomGlass.lifeAlpha(view.glass)
+                        applyRoomCamera(clock.seconds, tilt, calmMotion, parallaxPx, driftPx, scroll?.shift(scrollMaxPx * k) ?: 0f, k, scrollMaxPx, tour)
+                        val life = RoomGlass.lifeAlpha(view.glass)
+                        // v3.2: in the room view the life shows at full strength.
+                        alpha = life + (1f - life) * (tour?.reveal ?: 0f)
                     }
             )
+        }
+        // v3.2 Room View: storybook magic in the same camera, composed only while the room view shows.
+        if (tour != null && tour.showing) {
+            key(theme, calmMotion) {
+                RoomMagicLayer(
+                    theme = theme,
+                    tour = tour,
+                    nightMix = mix,
+                    calm = calmMotion,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val k = view.depth
+                            applyRoomCamera(clock.seconds, tilt, calmMotion, parallaxPx, driftPx, scroll?.shift(scrollMaxPx * k) ?: 0f, k, scrollMaxPx, tour)
+                        }
+                )
+            }
         }
         key(theme, calmMotion) {
             RoomNearLayer(
@@ -253,7 +294,12 @@ fun LivingRoom(
                 clock = clock,
                 tilt = tilt,
                 scroll = scroll,
-                modifier = Modifier.fillMaxSize()
+                // v3.2: the soft foreground clears away with the UI in the room view.
+                modifier = if (tour != null) {
+                    Modifier.fillMaxSize().graphicsLayer { alpha = 1f - tour.reveal }
+                } else {
+                    Modifier.fillMaxSize()
+                }
             )
         }
         // v2.8.2: towards "solid paper" the room also dims behind the page.
@@ -261,7 +307,7 @@ fun LivingRoom(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    val dim = RoomGlass.backdropDim(view.glass)
+                    val dim = RoomGlass.backdropDim(view.glass) * (1f - (tour?.reveal ?: 0f))
                     if (dim > 0.003f) drawRect(Color.Black.copy(alpha = dim))
                 }
         )
@@ -327,11 +373,11 @@ private fun shaftFor(theme: AppVisualTheme): ShaftSpec = when (theme) {
     AppVisualTheme.SCRIPTORIUM -> ShaftSpec(0.42f, 0.12f, 0.60f, 0.12f, 58f, 0.95f, 1.6f, 1, 0.26f, 0.14f)
     AppVisualTheme.ART_DECO_SALON -> ShaftSpec(0.76f, 0.14f, 0.76f, 0.82f, 172f, 0.55f, 1.3f, 4, 0.15f, 0.03f)
     AppVisualTheme.CASTLE_LIBRARY -> ShaftSpec(0.24f, 0.06f, 0.32f, 0.30f, 52f, 0.62f, 1.5f, 2, 0.22f, 0.13f)
-    AppVisualTheme.MOUNTAIN_CABIN -> ShaftSpec(0.30f, 0.12f, 0.72f, 0.12f, 100f, 0.60f, 1.3f, 3, 0.14f, 0.09f)
-    AppVisualTheme.SEASIDE_PORCH -> ShaftSpec(0.70f, 0.05f, 0.96f, 0.05f, 122f, 0.70f, 1.4f, 2, 0.16f, 0.07f)
-    AppVisualTheme.KYOTO_TEA_ROOM -> ShaftSpec(0.52f, 0.14f, 0.96f, 0.14f, 150f, 0.50f, 1.2f, 3, 0.10f, 0.05f)
-    AppVisualTheme.NIGHT_TRAIN -> ShaftSpec(0.14f, 0.18f, 0.86f, 0.18f, 95f, 0.40f, 1.2f, 3, 0.12f, 0.04f)
-    AppVisualTheme.ANSH_STUDY -> ShaftSpec(0.10f, 0.08f, 0.10f, 0.40f, 25f, 0.70f, 1.4f, 2, 0.16f, 0.06f)
+    AppVisualTheme.MOUNTAIN_CABIN -> ShaftSpec(0.33f, 0.10f, 0.33f, 0.54f, 25f, 0.62f, 1.4f, 3, 0.14f, 0.09f)
+    AppVisualTheme.SEASIDE_PORCH -> ShaftSpec(0.34f, 0.06f, 0.34f, 0.50f, 22f, 0.65f, 1.4f, 2, 0.16f, 0.07f)
+    AppVisualTheme.KYOTO_TEA_ROOM -> ShaftSpec(0.29f, 0.08f, 0.29f, 0.68f, 20f, 0.55f, 1.3f, 3, 0.10f, 0.05f)
+    AppVisualTheme.NIGHT_TRAIN -> ShaftSpec(0.19f, 0.16f, 0.19f, 0.66f, 14f, 0.45f, 1.2f, 3, 0.12f, 0.04f)
+    AppVisualTheme.ANSH_STUDY -> ShaftSpec(0.72f, 0.04f, 0.72f, 0.52f, 158f, 0.65f, 1.4f, 2, 0.16f, 0.06f)
     AppVisualTheme.CLEAN_MODERN,
     AppVisualTheme.MIDNIGHT,
     AppVisualTheme.AMOLED_STARS -> ShaftSpec(0.5f, 0f, 0.5f, 0f, 90f, 0f, 1f, 1, 0f, 0f)
@@ -1510,14 +1556,14 @@ private fun DrawScope.drawOwlSilhouette(c: LifeCache, x: Float, y: Float, lift: 
 /** Mountain Cabin: snow drifting past the window, the hearth's glow breathing, a few embers rising. */
 private fun DrawScope.lifeMountainCabin(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
     val f = c.fit
-    val left = f.x(0.30f)
-    val top = f.y(0.10f)
-    val right = f.x(0.72f)
-    val bottom = f.y(0.42f)
+    val left = f.x(0.11f)
+    val top = f.y(0.08f)
+    val right = f.x(0.33f)
+    val bottom = f.y(0.56f)
     val aw = right - left
     val ah = bottom - top
     // Snow light at the window: pale by day, moon-blue at night.
-    glow(c.cool, (left + right) / 2f, top + ah * 0.45f, 0.22f * f.dw, 0.08f + 0.12f * n)
+    glow(c.cool, (left + right) / 2f, top + ah * 0.45f, 0.15f * f.dw, 0.08f + 0.12f * n)
     if (!calm) {
         val flake = androidx.compose.ui.graphics.lerp(Color.White, Color(0xFFDCE6FF), n)
         clipRect(left = left, top = top, right = right, bottom = bottom) {
@@ -1532,9 +1578,9 @@ private fun DrawScope.lifeMountainCabin(c: LifeCache, p: LifeParticles, t: Float
             }
         }
     }
-    // The hearth at the lower left.
-    val hx = f.x(0.20f)
-    val hy = f.y(0.70f)
+    // The hearth at the lower right.
+    val hx = f.x(0.93f)
+    val hy = f.y(0.73f)
     val fl = if (calm) 0.88f else flick(t, 3.3f)
     glow(c.amber, hx, hy - 0.03f * f.dh, 0.24f * f.dw * (0.92f + 0.08f * fl), (0.18f + 0.30f * n) * fl)
     glow(c.amber, hx, hy, 0.07f * f.dw, (0.30f + 0.30f * n) * fl)
@@ -1552,12 +1598,15 @@ private fun DrawScope.lifeMountainCabin(c: LifeCache, p: LifeParticles, t: Float
 /** Seaside Porch: slow swells and glints on the sea, and now and then a breeze of light across the porch. */
 private fun DrawScope.lifeSeasidePorch(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
     val f = c.fit
-    val seaTop = f.y(0.30f)
+    // Open water right of the bougainvillea pot (the flowers cover the sea's left half below y 0.39).
+    val seaTop = f.y(0.35f)
     val sh = f.y(0.50f) - seaTop
-    val left = f.x(0f)
-    val aw = f.x(1f) - left
+    val left = f.x(0.16f)
+    val aw = f.x(0.32f) - left
     // The moon's path on the water at night.
-    glow(c.cool, f.x(0.62f), f.y(0.24f), 0.08f * f.dw, 0.32f * n)
+    glow(c.cool, f.x(0.165f), f.y(0.245f), 0.08f * f.dw, 0.32f * n)
+    // The lantern on the railing.
+    glow(c.amber, f.x(0.163f), f.y(0.535f), 0.06f * f.dw, 0.38f * n * (if (calm) 0.9f else flick(t, 2.1f)))
     if (calm) return
     val glint = androidx.compose.ui.graphics.lerp(Color(0xFFFFF6DC), Color(0xFFDCE6FF), n)
     for (k in 0 until 4) {
@@ -1600,12 +1649,14 @@ private fun DrawScope.lifeSeasidePorch(c: LifeCache, p: LifeParticles, t: Float,
 private fun DrawScope.lifeKyotoTeaRoom(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
     val f = c.fit
     val lf = if (calm) 0.9f else flick(t, 5.7f)
-    glow(c.amber, f.x(0.80f), f.y(0.55f), 0.07f * f.dw, 0.42f * n * lf)
+    glow(c.amber, f.x(0.335f), f.y(0.64f), 0.07f * f.dw, 0.42f * n * lf)
+    // The stone lantern in the garden.
+    glow(c.amber, f.x(0.14f), f.y(0.39f), 0.05f * f.dw, 0.36f * n * lf)
     if (calm) return
-    val left = f.x(0.52f)
-    val top = f.y(0.12f)
-    val right = f.x(0.96f)
-    val bottom = f.y(0.62f)
+    val left = f.x(0.0f)
+    val top = f.y(0.04f)
+    val right = f.x(0.27f)
+    val bottom = f.y(0.74f)
     val aw = right - left
     val ah = bottom - top
     val rain = androidx.compose.ui.graphics.lerp(Color(0xFFEAF2FF), Color(0xFFBFD0FF), n)
@@ -1622,8 +1673,8 @@ private fun DrawScope.lifeKyotoTeaRoom(c: LifeCache, p: LifeParticles, t: Float,
     val cycle = floor(t / period)
     val u = (t - cycle * period) / 2.4f
     if (u < 1.25f) {
-        val x = f.x(0.62f + 0.26f * hash1(cycle * 3.1f))
-        val y = f.y(0.60f + 0.04f * hash1(cycle * 5.3f + 1f))
+        val x = f.x(0.04f + 0.16f * hash1(cycle * 3.1f))
+        val y = f.y(0.63f + 0.04f * hash1(cycle * 5.3f + 1f))
         for (ring in 0 until 2) {
             val uu = u - ring * 0.25f
             if (uu > 0f && uu < 1f) {
@@ -1643,16 +1694,17 @@ private fun DrawScope.lifeKyotoTeaRoom(c: LifeCache, p: LifeParticles, t: Float,
 private fun DrawScope.lifeNightTrain(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
     val f = c.fit
     val sway = if (calm) 0f else (sin(t * 1.3f) * 0.006f + sin(t * 3.1f) * 0.002f) * f.dw
-    val lx = f.x(0.80f) + sway
-    val ly = f.y(0.50f)
+    val lx = f.x(0.24f) + sway
+    val ly = f.y(0.60f)
     val hum = if (calm) 1f else 0.94f + 0.06f * sin(t * 2.3f)
     glow(c.amber, lx, ly, 0.20f * f.dw, (0.16f + 0.38f * n) * hum)
     glow(c.amber, lx, ly, 0.04f * f.dw, (0.28f + 0.40f * n) * hum)
+    glow(c.amber, f.x(0.81f), f.y(0.25f), 0.09f * f.dw, (0.10f + 0.30f * n) * hum)
     if (calm) return
-    val left = f.x(0.14f)
-    val top = f.y(0.16f)
-    val right = f.x(0.86f)
-    val bottom = f.y(0.46f)
+    val left = f.x(0.0f)
+    val top = f.y(0.14f)
+    val right = f.x(0.185f)
+    val bottom = f.y(0.68f)
     val aw = right - left
     val ah = bottom - top
     val warm = Color(0xFFFFD58A)
@@ -1680,8 +1732,9 @@ private fun DrawScope.lifeNightTrain(c: LifeCache, p: LifeParticles, t: Float, n
 /** Ansh's Study: the desk lamp's glow, breathing very slightly, and a few dust motes turning in its light. */
 private fun DrawScope.lifeAnshStudy(c: LifeCache, p: LifeParticles, t: Float, n: Float, calm: Boolean) {
     val f = c.fit
-    val lx = f.x(0.70f)
-    val ly = f.y(0.46f)
+    // The lit underside of the brass desk lamp's shade (left of the desk, above the pencil pot).
+    val lx = f.x(0.34f)
+    val ly = f.y(0.585f)
     val hum = if (calm) 1f else 0.95f + 0.03f * sin(t * 0.9f) + 0.02f * sin(t * 2.7f)
     glow(c.amber, lx, ly + 0.06f * f.dh, 0.30f * f.dw, (0.12f + 0.30f * n) * hum)
     glow(c.gold, lx, ly, 0.05f * f.dw, (0.28f + 0.40f * n) * hum)

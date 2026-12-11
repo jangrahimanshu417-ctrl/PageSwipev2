@@ -138,7 +138,7 @@ internal fun MorningReader(
     val latestWords by rememberUpdatedState(text.words)
 
     // v3.1.0: "Read it to me" reads the title, then the text; the sentence being read is softly highlighted
-    // and kept in view. Quiet sounds sit beside it.
+    // and kept in view.
     val calmMotion = LocalRoomEffects.current.calmMotion
     val readState = rememberReadAloudState()
     val readAloudText = remember(text) { (listOf(text.title) + text.paragraphs).joinToString("\n\n") }
@@ -406,8 +406,6 @@ internal fun MorningReader(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ReadAloudControl(text = readAloudText, palette = palette, calmMotion = calmMotion, state = readState)
-                        Spacer(Modifier.width(8.dp))
-                        QuietSoundsControl(palette = palette)
                     }
                 }
                 val minutesLeft = ((text.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()

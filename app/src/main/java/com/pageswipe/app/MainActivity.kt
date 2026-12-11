@@ -210,7 +210,7 @@ class MainActivity : ComponentActivity() {
         }
         // v2.7 Morning Edition: the first real open of each local day (a tile tap goes straight to its passage).
         val firstOpenToday = freshOpen && quickReadSignal.intValue == 0 && MorningEditionDay.consumeFirstOpenToday(this)
-        // v3.1: the leaf-swirl opening plays on a cold start only (not on rotation, restore or a warm return);
+        // v3.1/v3.2: the Leafwhirl opening plays on a cold start only (not on rotation, restore or a warm return);
         // the "3 min read" tile goes straight to its passage.
         val showOpening = freshOpen && quickReadSignal.intValue == 0 && LeafwhirlOpening.claimColdStart()
         // v3.1: a new day's "Today's dose" for any home-screen widget (background thread, only when stale).
@@ -431,7 +431,7 @@ fun PageSwipeV14App(
             activeTab = AppTabs.PHARMACY
         }
     }
-    // v3.1: the cold-start leaf-swirl opening, drawn over the app while it loads underneath.
+    // v3.2: the cold-start "Lamp-lit aisle" opening, drawn over the app while it loads underneath.
     var openingActive by remember { mutableStateOf(showOpening) }
     // The app was left open overnight and brought back: that is the day's first open too.
     val appLifecycleOwner = LocalLifecycleOwner.current
@@ -610,6 +610,8 @@ fun PageSwipeV14App(
     }
     LaunchedEffect(books, extras.blindDatesUnwrapped, extras.plateLedger, extras.focusLog) {
         delay(400L)
+        // v3.2: never competes with the cold-start opening.
+        LeafwhirlOpening.awaitFinished()
         val serialDone = extras.plateLedger.serialFinished ||
             withContext(Dispatchers.IO) { BookplateAwards.serialFinished(context) }
         val wasBackfilled = extras.plateLedger.backfilled
@@ -718,12 +720,19 @@ fun PageSwipeV14App(
     }
     // Room depth Off (or calm motion): the motion sensor is not registered at all.
     val tiltWanted by remember(roomView) { derivedStateOf { roomView.depth > 0f } }
-    val tilt = rememberTiltState(enabled = !calmMotion && tiltWanted)
+    // v3.2: the room underneath rests (no sensor, no life clock) while the cold-start opening covers it.
+    val tilt = rememberTiltState(enabled = !calmMotion && tiltWanted && !openingActive)
     val roomCovered = corridorOpen || yearOpen || platesOpen || tasteMatchOpen
     val lifeClock = rememberLifeClock(
-        running = !calmMotion && !roomCovered && (visualTheme.isRoomTheme || seasonDecor?.animated == true)
+        running = !calmMotion && !roomCovered && !openingActive && (visualTheme.isRoomTheme || seasonDecor?.animated == true)
     )
     val roomEffects = remember(visualTheme, roomNight, calmMotion) { RoomEffects(visualTheme, roomNight, calmMotion) }
+    // v3.2 Room View (RoomView.kt): three taps on an empty part of the room show the whole painting, alive.
+    val roomTour = rememberRoomTour(
+        available = visualTheme.isRoomTheme && phase == AppPhase.MAIN_STUDIO && !roomCovered && !openingActive &&
+            !morningOpen && !focusOpen && !quickReadOpen && !reminderOpen && !quoteCardOpen,
+        calmMotion = calmMotion
+    )
 
     /** The brass lamp's chain: a wash of light spreads from the lamp and the room turns day ↔ night under it. */
     fun pullLampChain(origin: Offset) {
@@ -761,6 +770,7 @@ fun PageSwipeV14App(
         LockScreenLine.configure(context, extras.lockScreenLine, visualTheme, roomNight)
         if (!extras.lockScreenLine) return@LaunchedEffect
         delay(900L)
+        LeafwhirlOpening.awaitFinished()
         val result = LockScreenLine.refresh(context, dayQuote, visualTheme, roomNight)
         if (result == false && !extras.lockScreenNoticeShown) {
             extras = extras.copy(lockScreenNoticeShown = true)
@@ -793,6 +803,9 @@ fun PageSwipeV14App(
     )
 
     LaunchedEffect(phase, visualTheme, selectedStyles, books, baselineDna, tasteOverrides, extras) {
+        // v3.2: the save (JSON of the whole shelf, on the main thread) waits for the cold-start opening;
+        // a newer state restarts this effect, so the latest one is what gets saved.
+        LeafwhirlOpening.awaitFinished()
         CompleteProfileVault.saveToDevice(
             context,
             CompleteProfileVault.AppStateBundle(
@@ -919,6 +932,8 @@ fun PageSwipeV14App(
     LaunchedEffect(Unit) {
         // The local deck appears instantly; after the first frame a fresh batch is dealt and the pool topped up.
         delay(1200L)
+        // v3.2: dealing reshapes the shelf (re-rank, save, recomposition): not while the opening plays.
+        LeafwhirlOpening.awaitFinished()
         revealFreshBatch(userAsked = false)
     }
     // Every ~10 swipes or ratings the pool is topped up in the background.
@@ -1055,6 +1070,7 @@ fun PageSwipeV14App(
             modifier = Modifier
                 .fillMaxSize()
                 .background(palette.outerBackdrop)
+                .roomTapToEnter(roomTour)
         ) {
             if (visualTheme == AppVisualTheme.AMOLED_STARS) {
                 StarFieldOverlay()
@@ -1067,13 +1083,15 @@ fun PageSwipeV14App(
                 calmMotion = calmMotion,
                 clock = lifeClock,
                 nightMix = roomLightMix.backdrop,
-                scroll = roomScroll
+                scroll = roomScroll,
+                tour = roomTour
             )
 
             val frameShape = RoundedCornerShape(if (isUnfolded) 26.dp else 22.dp)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .roomTourFade(roomTour)
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(if (isUnfolded) 12.dp else 6.dp)
@@ -1185,6 +1203,7 @@ fun PageSwipeV14App(
                         LaunchedEffect(tonightTop?.book?.id, tonightTop?.reason) {
                             val t = tonightTop ?: return@LaunchedEffect
                             delay(1200L)
+                            LeafwhirlOpening.awaitFinished()
                             TonightWidget.publish(context, t.book.id, t.book.title, t.book.author, t.reason)
                         }
                         val lifecycleOwner = LocalLifecycleOwner.current
@@ -1706,9 +1725,11 @@ fun PageSwipeV14App(
             }
             // The lamp's wash of light, spreading over the whole screen while the room changes.
             LightWashOverlay(state = lightWash)
+            // v3.2 Room View: input shield, double-tap / Back to return, and the first-time hint.
+            RoomTourOverlay(tour = roomTour)
         }
 
-        // v3.1: the leaf-swirl opening (LeafwhirlOpening.kt) over everything in this window, cold start only.
+        // v3.2: the "Lamp-lit aisle" opening (LeafwhirlOpening.kt) over everything in this window, cold start only.
         if (openingActive) {
             LeafwhirlOpeningOverlay(calmMotion = calmMotion, onFinished = { openingActive = false })
         }

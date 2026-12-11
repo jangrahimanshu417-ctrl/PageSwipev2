@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- v3.1: the opening's parchment; also the window and splash background, so a cold start never flashes. -->
-    <color name="leafwhirl_parchment">#EFE3C8</color>
+    <!-- v3.2: the deep dusk of the opening's library aisle (top of lw_opening_aisle_dim); also the window and
+         splash background, so a cold start flows into the "Lamp-lit aisle" opening without a flash. -->
+    <color name="leafwhirl_dusk">#161A27</color>
 </resources>

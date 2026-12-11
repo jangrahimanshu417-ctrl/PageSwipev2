@@ -1,106 +1,375 @@
 package com.pageswipe.app
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.ceil
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------------------------------------------------------
-// v3.1.0 "Apothecary shelf": the Pharmacy home's feelings as small painted glass bottles on wooden shelves, one
-// shelf per feeling group. A tap gives a tiny cork-pop (the bottle lifts on a soft spring, the cork eases up),
-// then the feeling opens exactly as before. Everything is drawn once (drawWithCache); the pop is read in
-// graphicsLayer only, so nothing recomposes per frame. calmMotion: no pop, it just opens.
+// v3.2.0 "Apothecary shelf", repainted: every feeling group is one bay of a painted shelf (a sunlit cottage window
+// by day, a walnut apothecary cabinet by night, following the room's lighting with a soft cross-fade). The group's
+// title sits on a pinned parchment card (day) or a brass plaque (night), its plain description below on a soft
+// scrim. Hand-painted glass bottles stand on the plank, three to a row on phones, each with a soft contact shadow
+// and a faint glow of its colour on the wood, and a parchment luggage tag hanging from its neck with the feeling's
+// name in real, readable type. A tap lifts the bottle on a soft spring, a small star twinkles at its neck and a
+// tinted glow blooms, then the feeling opens exactly as before. Static art is drawn from cached rects; every
+// movement is read in the draw phase (graphicsLayer / draw lambdas). calmMotion: it opens straight away.
 // ---------------------------------------------------------------------------------------------------------------
 
-private val ShelfWoodTop = Color(0xFF3B2617)
-private val ShelfWoodBottom = Color(0xFF22150B)
-private val ShelfGrain = Color(0xFF4E3421)
-private val ShelfPlankLight = Color(0xFF9A6B42)
-private val ShelfPlankFront = Color(0xFF6E4728)
-private val ShelfPlankDeep = Color(0xFF4A2E18)
+// The painted backdrops are 1200 x 800; bottles stand on the plank at y = 668.
+private const val SHELF_SRC_W = 1200f
+private const val SHELF_SRC_H = 800f
+private const val SHELF_STAND = 668f
+
+// Bottle sprites are 380 px tall; the glass base is ~1.3 % above the image's bottom edge.
+private const val BOTTLE_BASE_GAP = 0.013f
+
+// The luggage tag (143 x 300): twine loop above y 76, shoulders + eyelet to y 118, plain paper to y 286.
+private const val TAG_SRC_W = 143
+private const val TAG_LOOP_END = 76
+private const val TAG_SHOULDER_END = 118
+private const val TAG_BODY_END = 286
+private const val TAG_SRC_H = 300
+private const val TAG_LOOP_SCALE = 0.72f
+
+private val ShelfInk = Color(0xFF2E2318)
+private val ShelfEngraved = Color(0xFF2A1A0B)
+private val ShelfDayBase = Color(0xFFB99A6C)
+private val ShelfNightBase = Color(0xFF2A170B)
+private val ShelfDayScrim = Color(0xE6F7EEDC)
+private val ShelfNightScrim = Color(0xB3160E07)
+private val ShelfDayNote = Color(0xFF3A2C1C)
+private val ShelfNightNote = Color(0xFFF3E6CC)
 private val ShelfBrass = Color(0xFFC9A253)
-private val ShelfBrassLight = Color(0xFFE8CB86)
-private val ShelfCream = Color(0xFFFFF4DE)
-private val ShelfLabelPaper = Color(0xFFF3E6C8)
-private val ShelfLabelEdge = Color(0xFFB8913E)
-private val ShelfLabelInk = Color(0xFF2E2418)
-private val ShelfCorkLight = Color(0xFFC79A66)
-private val ShelfCorkDark = Color(0xFF8E6338)
 
-/** Soft glass tints per feeling group (three shades each, chosen by the bottle's place on the shelf). */
-private fun shelfTintFor(groupId: String, index: Int): Color {
-    val shades: Array<Color> = when (groupId) {
-        "mind" -> arrayOf(Color(0xFF7FA9CF), Color(0xFF8DB9C4), Color(0xFF9A9FDA))
-        "heart" -> arrayOf(Color(0xFFD98E93), Color(0xFFE0A39A), Color(0xFFC98FB4))
-        "empty" -> arrayOf(Color(0xFFDDA24F), Color(0xFFE3B567), Color(0xFFCF8E52))
-        "small" -> arrayOf(Color(0xFFAA92D6), Color(0xFFB9A0CF), Color(0xFF9C8FCB))
-        "people" -> arrayOf(Color(0xFF86B98F), Color(0xFF9CC2A0), Color(0xFF79AE9F))
-        "good" -> arrayOf(Color(0xFFE7C35A), Color(0xFFEFCF7A), Color(0xFFE2AE58))
-        else -> arrayOf(Color(0xFFC2AE8E), Color(0xFFB9A890), Color(0xFFCDB894))
+/** Glass colour of each group's bottles, for the glow on the wood and the tap bloom. */
+private fun shelfGlowFor(groupId: String): Color = when (groupId) {
+    "mind" -> Color(0xFF5B8FE0)
+    "heart" -> Color(0xFFE58A9A)
+    "empty" -> Color(0xFFE8A84A)
+    "small" -> Color(0xFFB39BE8)
+    "people" -> Color(0xFF5CC4A6)
+    "good" -> Color(0xFFF5CF55)
+    else -> Color(0xFFE8A84A)
+}
+
+/** Painted bottle for a group and shape (1 tall slender, 2 round flask, 3 squat jar, 4 teardrop, 5 square). */
+private fun shelfBottleRes(groupId: String, shape: Int): Int = when (groupId) {
+    "mind" -> when (shape) {
+        1 -> R.drawable.lw_bottle_mind_1
+        2 -> R.drawable.lw_bottle_mind_2
+        3 -> R.drawable.lw_bottle_mind_3
+        4 -> R.drawable.lw_bottle_mind_4
+        else -> R.drawable.lw_bottle_mind_5
     }
-    return shades[((index % shades.size) + shades.size) % shades.size]
+    "heart" -> when (shape) {
+        1 -> R.drawable.lw_bottle_heart_1
+        2 -> R.drawable.lw_bottle_heart_2
+        3 -> R.drawable.lw_bottle_heart_3
+        4 -> R.drawable.lw_bottle_heart_4
+        else -> R.drawable.lw_bottle_heart_5
+    }
+    "small" -> when (shape) {
+        1 -> R.drawable.lw_bottle_small_1
+        2 -> R.drawable.lw_bottle_small_2
+        3 -> R.drawable.lw_bottle_small_3
+        4 -> R.drawable.lw_bottle_small_4
+        else -> R.drawable.lw_bottle_small_5
+    }
+    "people" -> when (shape) {
+        1 -> R.drawable.lw_bottle_people_1
+        2 -> R.drawable.lw_bottle_people_2
+        3 -> R.drawable.lw_bottle_people_3
+        4 -> R.drawable.lw_bottle_people_4
+        else -> R.drawable.lw_bottle_people_5
+    }
+    "good" -> when (shape) {
+        1 -> R.drawable.lw_bottle_good_1
+        2 -> R.drawable.lw_bottle_good_2
+        3 -> R.drawable.lw_bottle_good_3
+        4 -> R.drawable.lw_bottle_good_4
+        else -> R.drawable.lw_bottle_good_5
+    }
+    else -> when (shape) {
+        1 -> R.drawable.lw_bottle_empty_1
+        2 -> R.drawable.lw_bottle_empty_2
+        3 -> R.drawable.lw_bottle_empty_3
+        4 -> R.drawable.lw_bottle_empty_4
+        else -> R.drawable.lw_bottle_empty_5
+    }
+}
+
+/** Width / height of each bottle shape (used until its sprite is decoded). */
+private fun shelfShapeAspect(shape: Int): Float = when (shape) {
+    1 -> 0.26f
+    2 -> 0.64f
+    3 -> 0.48f
+    4 -> 0.47f
+    else -> 0.44f
+}
+
+/** Where the twine sits on each shape's neck (fraction of the bottle's height): the tag hangs from here. */
+private fun shelfNeckFor(shape: Int): Float = when (shape) {
+    1 -> 0.19f
+    2 -> 0.24f
+    3 -> 0.36f
+    4 -> 0.21f
+    else -> 0.235f
+}
+
+/** The tag's handwriting-like label type (real text, never below 14 sp). */
+private fun shelfTagStyle(fontSp: Float): TextStyle = TextStyle(
+    color = ShelfInk,
+    fontFamily = FontFamily.Serif,
+    fontStyle = FontStyle.Italic,
+    fontWeight = FontWeight.Medium,
+    fontSize = fontSp.sp,
+    lineHeight = (fontSp * 1.22f).sp,
+    textAlign = TextAlign.Center
+)
+
+private val ShelfTitleStyle = TextStyle(
+    fontFamily = FontFamily.Serif,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 20.sp,
+    lineHeight = 25.sp,
+    textAlign = TextAlign.Center
+)
+
+private val ShelfNoteStyle = TextStyle(
+    fontFamily = FontFamily.Serif,
+    fontStyle = FontStyle.Italic,
+    fontSize = 14.sp,
+    lineHeight = 19.sp,
+    textAlign = TextAlign.Center
+)
+
+/** Every size in one bay, in pixels (made once per width, font scale and group). */
+private class ShelfGeom(
+    val width: Float,
+    val rows: List<List<PharmacyFeeling>>,
+    val slot: Float,
+    val hb: Float,
+    val head: Float,
+    /** Pixels per backdrop pixel, and the backdrop pixels cropped from each side. */
+    val s: Float,
+    val cropX: Float,
+    val firstH: Float,
+    val otherH: Float,
+    val otherTop: Float,
+    val tagU: Float,
+    val tagInsetX: Float,
+    val tagFontSp: Float,
+    val tagTextW: Map<String, Float>,
+    val titlePad: Float,
+    val titleMaxW: Float,
+    val noteMaxW: Float,
+)
+
+// Tag label widths (one line, longest word) by label, size and density: measured once per process, so bays that
+// come back into composition don't measure every word again. Composition runs on the main thread only.
+private val shelfTagMeasureMemo = HashMap<String, FloatArray>()
+
+/** [label]'s width on one line and its longest word's width, in pixels, at [fontSp] (memoized). */
+private fun shelfTagMeasure(measurer: TextMeasurer, d: Density, label: String, fontSp: Float): FloatArray {
+    val memoKey = label + "|" + fontSp + "|" + d.density + "|" + d.fontScale
+    return shelfTagMeasureMemo.getOrPut(memoKey) {
+        val style = shelfTagStyle(fontSp)
+        val fullW = measurer.measure(text = label, style = style, maxLines = 1, softWrap = false).size.width.toFloat()
+        var longestW = 0f
+        for (word in label.split(' ')) {
+            if (word.isBlank()) continue
+            val ww = measurer.measure(text = word, style = style, maxLines = 1, softWrap = false).size.width.toFloat()
+            if (ww > longestW) longestW = ww
+        }
+        floatArrayOf(fullW, longestW)
+    }
+}
+
+private fun shelfGeom(
+    width: Float,
+    d: Density,
+    measurer: TextMeasurer,
+    group: PharmacyGroup,
+    feelings: List<PharmacyFeeling>,
+): ShelfGeom {
+    val dpx = d.density
+    val n = feelings.size.coerceAtLeast(1)
+    val pad = max(12f * dpx, width * 0.06f)
+    // Three to five bottles a row; fewer (down to two) when a large system font would make a tag's longest word
+    // wider than its slot (neighbouring tags would overlap and hide each other's names).
+    var fit = ((width / dpx - 24f) / 104f).toInt().coerceIn(3, 5)
+    var slot = 0f
+    var hb = 0f
+    var u = 0f
+    var insetX = 0f
+    var fontSp = 14f
+    while (true) {
+        slot = (width - 2f * pad) / fit
+        // Bottle height: the slender shapes fill it, wide ones (the round flask) are scaled down to fit the slot.
+        hb = min((slot - 6f * dpx) / 0.5f, 180f * dpx).coerceAtLeast(60f * dpx)
+        u = min(hb, 150f * dpx) * 0.003f
+        insetX = 10f * u + 4f * dpx
+        fontSp = if (slot >= 120f * dpx) 15f else 14f
+        if (fit <= 2) break
+        var longestWord = 0f
+        for (f in feelings) longestWord = max(longestWord, shelfTagMeasure(measurer, d, f.label, fontSp)[1])
+        if (longestWord + 2f * dpx + 2f * insetX <= slot + 4f * dpx) break
+        fit -= 1
+    }
+    val rowCount = ceil(n / fit.toFloat()).toInt().coerceAtLeast(1)
+    val perRow = ceil(n / rowCount.toFloat()).toInt().coerceAtLeast(1)
+    val head = 34f * dpx
+
+    // The header (title card + description) is measured with the same styles the Text uses.
+    // The plaque's ends (screws, cut corners) scale with its height: with a large font and a title on several lines
+    // the side padding grows with them, so the words never run over the screws.
+    var titlePad = 38f * dpx
+    var titleMaxW = (width - 2f * pad - 2f * titlePad).coerceAtLeast(80f * dpx)
+    var titleH = measurer.measure(
+        text = group.title,
+        style = ShelfTitleStyle,
+        constraints = Constraints(maxWidth = titleMaxW.toInt())
+    ).size.height.toFloat()
+    for (pass in 0 until 2) {
+        val needPad = (titleH + 26f * dpx) * (72f / 186f)
+        if (needPad <= titlePad + 0.5f) break
+        titlePad = needPad
+        titleMaxW = (width - 2f * pad - 2f * titlePad).coerceAtLeast(80f * dpx)
+        titleH = measurer.measure(
+            text = group.title,
+            style = ShelfTitleStyle,
+            constraints = Constraints(maxWidth = titleMaxW.toInt())
+        ).size.height.toFloat()
+    }
+    val noteMaxW = (width - 2f * pad - 2f * 14f * dpx).coerceAtLeast(80f * dpx)
+    val noteH = if (group.description.isBlank()) {
+        0f
+    } else {
+        measurer.measure(
+            text = group.description,
+            style = ShelfNoteStyle,
+            constraints = Constraints(maxWidth = noteMaxW.toInt())
+        ).size.height.toFloat() + 10f * dpx + 8f * dpx
+    }
+    val headerH = 14f * dpx + titleH + 26f * dpx + noteH + 6f * dpx
+
+    val s = max(width / SHELF_SRC_W, (headerH + hb + head) / SHELF_STAND)
+    val cropX = ((SHELF_SRC_W - width / s) / 2f).coerceAtLeast(0f)
+    val otherTop = (SHELF_STAND - (hb + head) / s).coerceAtLeast(0f)
+
+    // Tags: sized so the name fits at 14 sp+ in up to three balanced lines, never breaking inside a word.
+    val maxText = slot + 4f * dpx - 2f * insetX
+    val minText = (TAG_SRC_W * u - 2f * insetX).coerceAtLeast(30f * dpx)
+    val widths = HashMap<String, Float>()
+    for (f in feelings) {
+        val memo = shelfTagMeasure(measurer, d, f.label, fontSp)
+        val full = memo[0]
+        val longest = memo[1]
+        val limit = max(maxText, longest)
+        val w = if (full <= limit) {
+            full
+        } else {
+            val lines = ceil(full / limit)
+            max(longest, min(limit, full / lines * 1.12f))
+        }
+        widths[f.key] = max(ceil(w) + 2f * dpx, minText)
+    }
+    return ShelfGeom(
+        width = width,
+        rows = feelings.chunked(perRow),
+        slot = slot,
+        hb = hb,
+        head = head,
+        s = s,
+        cropX = cropX,
+        firstH = SHELF_SRC_H * s,
+        otherH = (SHELF_SRC_H - otherTop) * s,
+        otherTop = otherTop,
+        tagU = u,
+        tagInsetX = insetX,
+        tagFontSp = fontSp,
+        tagTextW = widths,
+        titlePad = titlePad,
+        titleMaxW = titleMaxW,
+        noteMaxW = noteMaxW
+    )
 }
 
 /**
- * One feeling group as a wooden shelf: the group's title and plain description on a dark wood back, then rows of
- * bottles, each row standing on a plank with small brass brackets. [highlighted] gives the shelf a brass edge
- * (used when the reader picks this group from "Which shelf feels closest?").
+ * One feeling group as a painted shelf bay: the title card / plaque and description, then rows of bottles standing
+ * on the plank. [highlighted] gives the bay a brass edge (used when the reader picks this group from "Which shelf
+ * feels closest?"). [night] follows the room's lighting (cross-fades when it changes).
  */
 @Composable
 internal fun ApothecaryShelf(
@@ -111,178 +380,318 @@ internal fun ApothecaryShelf(
     calmMotion: Boolean,
     onFeeling: (PharmacyFeeling, Rect?) -> Unit,
     modifier: Modifier = Modifier,
+    night: Boolean = LocalRoomEffects.current.night,
 ) {
-    val shape = RoundedCornerShape(20.dp)
     val feelingsHere: List<PharmacyFeeling> = remember(group, byKey) { group.keys.mapNotNull { byKey[it] } }
-    Column(
-        modifier
-            .clip(shape)
+    if (feelingsHere.isEmpty()) return
+    val shape = RoundedCornerShape(20.dp)
+    val dayArt = rememberPharmSprite(R.drawable.lw_shelf_day, enabled = !night)
+    val nightArt = rememberPharmSprite(R.drawable.lw_shelf_night, enabled = night)
+    val cardArt = rememberPharmSprite(R.drawable.lw_card, enabled = !night)
+    val plaqueArt = rememberPharmSprite(R.drawable.lw_plaque, enabled = night)
+    val tagArt = rememberPharmSprite(R.drawable.lw_tag)
+    val starArt = rememberPharmSprite(R.drawable.lw_star_3, enabled = !calmMotion)
+
+    // 0 = day (sunlit window), 1 = night (walnut cabinet); fades once the new backdrop is decoded.
+    val target = if (night) 1f else 0f
+    val mix = remember { Animatable(target) }
+    val ready = if (night) nightArt != null else dayArt != null
+    LaunchedEffect(target, ready) {
+        if (!ready) return@LaunchedEffect
+        if (calmMotion) mix.snapTo(target) else mix.animateTo(target, tween(durationMillis = 900, easing = FastOutSlowInEasing))
+    }
+    val mixValue: () -> Float = remember(mix) { { mix.value } }
+
+    BoxWithConstraints(modifier) {
+        val localDensity = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val widthPx = if (constraints.hasBoundedWidth) constraints.maxWidth.toFloat() else with(localDensity) { 360.dp.toPx() }
+        val geom = remember(widthPx, localDensity, feelingsHere, group.title, group.description) {
+            shelfGeom(widthPx, localDensity, measurer, group, feelingsHere)
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .border(1.dp, ShelfBrass.copy(alpha = if (highlighted) 0.9f else 0.3f), shape)
+        ) {
+            for ((r, row) in geom.rows.withIndex()) {
+                key(group.id + ":" + r) {
+                    ShelfRowCell(
+                        geom = geom,
+                        first = r == 0,
+                        group = group,
+                        row = row,
+                        counts = counts,
+                        night = night,
+                        calmMotion = calmMotion,
+                        mix = mixValue,
+                        dayArt = dayArt,
+                        nightArt = nightArt,
+                        cardArt = cardArt,
+                        plaqueArt = plaqueArt,
+                        tagArt = tagArt,
+                        starArt = starArt,
+                        onFeeling = onFeeling
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** One plank row of a bay: the backdrop (whole for the first row, its lower part for the next), bottles on top. */
+@Composable
+private fun ShelfRowCell(
+    geom: ShelfGeom,
+    first: Boolean,
+    group: PharmacyGroup,
+    row: List<PharmacyFeeling>,
+    counts: Map<String, Int>,
+    night: Boolean,
+    calmMotion: Boolean,
+    mix: () -> Float,
+    dayArt: ImageBitmap?,
+    nightArt: ImageBitmap?,
+    cardArt: ImageBitmap?,
+    plaqueArt: ImageBitmap?,
+    tagArt: ImageBitmap?,
+    starArt: ImageBitmap?,
+    onFeeling: (PharmacyFeeling, Rect?) -> Unit,
+) {
+    val localDensity = LocalDensity.current
+    val cellH = if (first) geom.firstH else geom.otherH
+    val srcTop = if (first) 0f else geom.otherTop
+    val standY = (SHELF_STAND - srcTop) * geom.s
+    val cellHDp = with(localDensity) { cellH.toDp() }
+    val slotDp = with(localDensity) { geom.slot.toDp() }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(cellHDp)
             .drawWithCache {
                 val w = size.width
                 val h = size.height
-                val back = Brush.verticalGradient(listOf(ShelfWoodTop, ShelfWoodBottom))
-                val lamp = Brush.radialGradient(
-                    0f to Color(0x33FFD99A),
-                    1f to Color(0x00FFD99A),
-                    center = Offset(w * 0.5f, 0f),
-                    radius = w * 0.75f
+                val srcX = geom.cropX.roundToInt()
+                val srcY = srcTop.roundToInt()
+                val srcW = (SHELF_SRC_W - 2f * geom.cropX).roundToInt().coerceIn(1, SHELF_SRC_W.toInt() - srcX)
+                val srcH = (h / geom.s).roundToInt().coerceIn(1, SHELF_SRC_H.toInt() - srcY)
+                val srcOffset = IntOffset(srcX, srcY)
+                val srcSize = IntSize(srcW, srcH)
+                val dstSize = IntSize(w.roundToInt(), h.roundToInt())
+                // A soft fall-off at the cell's top for the rows below the first (where the previous plank ends).
+                val topShade = Brush.verticalGradient(
+                    listOf(Color(0x40000000), Color(0x00000000)),
+                    startY = 0f,
+                    endY = 18.dp.toPx()
                 )
-                val grainX = FloatArray(9)
-                val grainA = FloatArray(9)
-                val rnd = java.util.Random(group.id.hashCode().toLong() * 31L + 7L)
-                for (i in grainX.indices) {
-                    grainX[i] = rnd.nextFloat()
-                    grainA[i] = 0.18f + 0.22f * rnd.nextFloat()
-                }
                 onDrawBehind { // kt_check:ignore (CacheDrawScope member)
-                    drawRect(brush = back)
-                    for (i in grainX.indices) {
-                        val x = w * grainX[i]
-                        drawLine(ShelfGrain, Offset(x, 0f), Offset(x + w * 0.01f, h), strokeWidth = 1.2f, alpha = grainA[i])
+                    val m = mix()
+                    drawRect(lerp(ShelfDayBase, ShelfNightBase, m))
+                    if (dayArt != null && m < 0.999f) {
+                        drawImage(
+                            image = dayArt,
+                            srcOffset = srcOffset,
+                            srcSize = srcSize,
+                            dstOffset = IntOffset.Zero,
+                            dstSize = dstSize,
+                            filterQuality = FilterQuality.Medium
+                        )
                     }
-                    drawRect(brush = lamp)
+                    if (nightArt != null && m > 0.001f) {
+                        drawImage(
+                            image = nightArt,
+                            srcOffset = srcOffset,
+                            srcSize = srcSize,
+                            dstOffset = IntOffset.Zero,
+                            dstSize = dstSize,
+                            alpha = if (dayArt == null) 1f else m.coerceIn(0f, 1f),
+                            filterQuality = FilterQuality.Medium
+                        )
+                    }
+                    if (!first) drawRect(brush = topShade)
                 }
             }
-            .border(1.dp, ShelfBrass.copy(alpha = if (highlighted) 0.9f else 0.32f), shape)
-            .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .width(3.dp)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(Brush.verticalGradient(listOf(ShelfBrassLight, ShelfBrass)))
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = group.title,
-                    color = ShelfCream,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 18.sp,
-                    lineHeight = 22.sp
-                )
-                Text(
-                    text = group.description,
-                    color = ShelfCream.copy(alpha = 0.72f),
-                    fontFamily = FontFamily.Serif,
-                    fontStyle = FontStyle.Italic,
-                    fontSize = 13.sp,
-                    lineHeight = 17.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+        val startX = (geom.width - geom.slot * row.size) / 2f
+        for ((i, f) in row.withIndex()) {
+            key(f.key) {
+                val index = group.keys.indexOf(f.key).coerceAtLeast(0)
+                ShelfBottle(
+                    feeling = f,
+                    groupId = group.id,
+                    shapeNo = (index % 5) + 1,
+                    index = index,
+                    readCount = counts[f.key] ?: 0,
+                    calmMotion = calmMotion,
+                    geom = geom,
+                    standY = standY,
+                    cellH = cellH,
+                    mix = mix,
+                    tagArt = tagArt,
+                    starArt = starArt,
+                    onOpen = { rect -> onFeeling(f, rect) },
+                    modifier = Modifier
+                        .offset { IntOffset((startX + i * geom.slot).roundToInt(), 0) }
+                        .width(slotDp)
+                        .height(cellHDp)
                 )
             }
         }
-        Spacer(Modifier.height(12.dp))
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val gap = 8.dp
-            val n = feelingsHere.size.coerceAtLeast(1)
-            val fit = ((maxWidth + gap) / (92.dp + gap)).toInt().coerceIn(2, 6)
-            val rowCount = ceil(n / fit.toFloat()).toInt().coerceAtLeast(1)
-            val perRow = ceil(n / rowCount.toFloat()).toInt().coerceAtLeast(1)
-            val raw = (maxWidth - gap * (perRow - 1)) / perRow
-            val bottleW: Dp = if (raw > 116.dp) 116.dp else raw
-            Column(Modifier.fillMaxWidth()) {
-                for ((r, row) in feelingsHere.chunked(perRow).withIndex()) {
-                    key(group.id + ":" + r) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            for (f in row) {
-                                key(f.key) {
-                                    val index = group.keys.indexOf(f.key).coerceAtLeast(0)
-                                    ApothecaryBottle(
-                                        feeling = f,
-                                        tint = shelfTintFor(group.id, index),
-                                        style = (index + group.id.length) % 3,
-                                        readCount = counts[f.key] ?: 0,
-                                        calmMotion = calmMotion,
-                                        width = bottleW,
-                                        onOpen = { rect -> onFeeling(f, rect) }
-                                    )
-                                }
-                            }
-                        }
-                        ShelfPlank(Modifier.fillMaxWidth().height(15.dp))
-                        Spacer(Modifier.height(10.dp))
-                    }
-                }
-            }
+        if (first) {
+            ShelfHeader(
+                group = group,
+                geom = geom,
+                night = night,
+                mix = mix,
+                cardArt = cardArt,
+                plaqueArt = plaqueArt,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 14.dp)
+            )
         }
     }
 }
 
-/** A plank: a lighter top face, a darker front, a soft shadow below and two small brass brackets. */
+/** The group's title on a pinned parchment card (day) or a brass plaque (night), and its description on a scrim. */
 @Composable
-private fun ShelfPlank(modifier: Modifier) {
-    Spacer(
-        modifier.drawWithCache {
-            val w = size.width
-            val h = size.height
-            val top = h * 0.34f
-            val front = Brush.verticalGradient(listOf(ShelfPlankFront, ShelfPlankDeep), startY = top, endY = h * 0.82f)
-            val bracket = Path()
-            val bw = 9.dp.toPx()
-            for (side in 0..1) {
-                val x0 = if (side == 0) 6.dp.toPx() else w - 6.dp.toPx()
-                val dir = if (side == 0) 1f else -1f
-                bracket.moveTo(x0, h * 0.82f)
-                bracket.lineTo(x0 + dir * bw, h * 0.82f)
-                bracket.lineTo(x0, h * 0.82f + bw * 0.9f)
-                bracket.close()
-            }
-            onDrawBehind { // kt_check:ignore (CacheDrawScope member)
-                drawRect(ShelfPlankLight, topLeft = Offset(0f, 0f), size = Size(w, top))
-                drawLine(Color(0xFFC59466), Offset(0f, 0.6f), Offset(w, 0.6f), strokeWidth = 1f, alpha = 0.7f)
-                drawRect(brush = front, topLeft = Offset(0f, top), size = Size(w, h * 0.82f - top))
-                drawRect(Color(0xFF000000), topLeft = Offset(0f, h * 0.82f), size = Size(w, h * 0.18f), alpha = 0.28f)
-                drawPath(bracket, ShelfBrass, alpha = 0.85f)
-            }
-        }
+private fun ShelfHeader(
+    group: PharmacyGroup,
+    geom: ShelfGeom,
+    night: Boolean,
+    mix: () -> Float,
+    cardArt: ImageBitmap?,
+    plaqueArt: ImageBitmap?,
+    modifier: Modifier = Modifier,
+) {
+    val localDensity = LocalDensity.current
+    val titleMaxDp = with(localDensity) { geom.titleMaxW.toDp() }
+    val titlePadDp = with(localDensity) { geom.titlePad.toDp() }
+    val noteMaxDp = with(localDensity) { geom.noteMaxW.toDp() } + 24.dp
+    val noteBg by animateColorAsState(
+        targetValue = if (night) ShelfNightScrim else ShelfDayScrim,
+        animationSpec = tween(durationMillis = 900),
+        label = "shelfNoteScrim"
     )
+    val noteInk by animateColorAsState(
+        targetValue = if (night) ShelfNightNote else ShelfDayNote,
+        animationSpec = tween(durationMillis = 900),
+        label = "shelfNoteInk"
+    )
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val c = 18.dp.toPx()
+                    val card = pharmSlices(
+                        intArrayOf(0, 62, 320, 382),
+                        intArrayOf(0, 62, 238, 300),
+                        pharmEdges(c, (w - 2f * c).coerceAtLeast(1f), c),
+                        pharmEdges(c, (h - 2f * c).coerceAtLeast(1f), c)
+                    )
+                    val up = h / 186f
+                    val plaque = pharmSlices(
+                        intArrayOf(0, 112, 487, 599),
+                        intArrayOf(0, 186),
+                        pharmEdges(112f * up, (w - 224f * up).coerceAtLeast(1f), 112f * up),
+                        floatArrayOf(0f, h)
+                    )
+                    onDrawBehind { // kt_check:ignore (CacheDrawScope member)
+                        val m = mix().coerceIn(0f, 1f)
+                        if (cardArt != null) drawPharmSlices(cardArt, card, 1f - m)
+                        if (plaqueArt != null) drawPharmSlices(plaqueArt, plaque, m)
+                    }
+                }
+                .padding(horizontal = titlePadDp, vertical = 13.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = group.title,
+                style = ShelfTitleStyle,
+                color = if (night) ShelfEngraved else ShelfInk,
+                modifier = Modifier.widthIn(max = titleMaxDp)
+            )
+        }
+        if (group.description.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = group.description,
+                style = ShelfNoteStyle,
+                color = noteInk,
+                modifier = Modifier
+                    .widthIn(max = noteMaxDp)
+                    .drawBehind {
+                        drawRoundRect(noteBg, cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()))
+                    }
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+            )
+        }
+    }
 }
 
 /**
- * A small painted-look glass bottle for one feeling: three shapes (round flask, tall jar, squat jar), a cork
- * (or a glass stopper), a tinted liquid, glass highlights and a paper label with the feeling's name.
- * The tap pops the cork (spring lift + scale, cork eases up and tips) and then calls [onOpen] with the bottle's
- * on-screen bounds (so the painting can grow out of it). With [calmMotion] it opens straight away.
+ * One painted bottle in its slot (the slot is [ShelfGeom.slot] wide and the row cell tall): a contact shadow and a
+ * faint glow of its colour on the wood, the bottle standing at [standY], and its tag. The tap lifts it, twinkles
+ * a star at the neck and blooms a tinted glow, then calls [onOpen] with the bottle's on-screen bounds.
  */
 @Composable
-private fun ApothecaryBottle(
+private fun ShelfBottle(
     feeling: PharmacyFeeling,
-    tint: Color,
-    style: Int,
+    groupId: String,
+    shapeNo: Int,
+    index: Int,
     readCount: Int,
     calmMotion: Boolean,
-    width: Dp,
+    geom: ShelfGeom,
+    standY: Float,
+    cellH: Float,
+    mix: () -> Float,
+    tagArt: ImageBitmap?,
+    starArt: ImageBitmap?,
     onOpen: (Rect?) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val height = width * 1.34f
+    val localDensity = LocalDensity.current
+    val sprite = rememberPharmSprite(shelfBottleRes(groupId, shapeNo))
+    val aspect = if (sprite != null && sprite.height > 0) sprite.width.toFloat() / sprite.height.toFloat() else shelfShapeAspect(shapeNo)
+    val hb = min(geom.hb, (geom.slot - with(localDensity) { 4.dp.toPx() }) / aspect)
+    val bw = hb * aspect
+    val bottleTop = standY - hb * (1f - BOTTLE_BASE_GAP)
+    val bottleLeft = (geom.slot - bw) / 2f
+    val bwDp = with(localDensity) { bw.toDp() }
+    val hbDp = with(localDensity) { hb.toDp() }
+    val starPx = with(localDensity) { 24.dp.toPx() }
+    val starDp = 24.dp
+    val lift = with(localDensity) { 10.dp.toPx() }
+    val pivotY = if (cellH > 0f) (standY / cellH).coerceIn(0f, 1f) else 1f
+    val glow = remember(groupId) { shelfGlowFor(groupId) }
+    val tiltDir = if (index % 2 == 0) -1f else 1f
+    val tagTilt = remember(feeling.key) {
+        val rnd = java.util.Random(feeling.key.hashCode().toLong() * 7919L + 13L)
+        (2f + 2f * rnd.nextFloat()) * (if (index % 2 == 0) 1f else -1f)
+    }
+    val tagTop = bottleTop + hb * shelfNeckFor(shapeNo) - 4f * geom.tagU * TAG_LOOP_SCALE
+    val tagTextW = geom.tagTextW[feeling.key] ?: (geom.slot - 2f * geom.tagInsetX)
+    val stateText = if (readCount <= 0) "New" else "$readCount read"
+    val hitTop = (bottleTop - lift - with(localDensity) { 6.dp.toPx() }).coerceIn(0f, (cellH - 1f).coerceAtLeast(0f))
+    val hitHDp = with(localDensity) { (cellH - hitTop).coerceAtLeast(1f).toDp() }
+
     val scope = rememberCoroutineScope()
     val pop = remember { Animatable(0f) }
+    val spark = remember { Animatable(0f) }
+    val bloom = remember { Animatable(0f) }
+    val shown = remember { Animatable(if (sprite != null || calmMotion) 1f else 0f) }
+    LaunchedEffect(sprite != null) {
+        if (sprite != null && shown.value < 1f) shown.animateTo(1f, tween(durationMillis = 360))
+    }
     val busy = remember { booleanArrayOf(false) }
     val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val toScreen = rememberScreenRectOf()
-    val density = LocalDensity.current
-    val lift = with(density) { 6.dp.toPx() }
-    val corkRise = with(density) { 11.dp.toPx() }
-    // Where the body sits (fractions of the bottle's height): label centre and the cork's box.
-    val labelBias = when (style) {
-        0 -> 0.34f
-        1 -> 0.30f
-        else -> 0.42f
-    }
-    val corkW = width * (if (style == 2) 0.30f else 0.24f)
-    val corkH = height * 0.13f
-    val stateText = if (readCount <= 0) "New" else "$readCount read"
 
-    fun popAndOpen() {
+    fun tap() {
         if (busy[0]) return
         val rect = toScreen(coords[0])
         if (calmMotion) {
@@ -291,212 +700,206 @@ private fun ApothecaryBottle(
         }
         busy[0] = true
         scope.launch {
-            launch { pop.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium)) }
-            delay(150L)
+            launch { pop.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow)) }
+            launch {
+                spark.snapTo(0f)
+                spark.animateTo(1f, tween(durationMillis = 620, easing = LinearOutSlowInEasing))
+            }
+            launch { bloom.animateTo(1f, tween(durationMillis = 260, easing = FastOutSlowInEasing)) }
+            delay(240L)
             onOpen(rect)
-            delay(520L)
-            pop.animateTo(0f, tween(durationMillis = 320, easing = FastOutSlowInEasing))
+            delay(620L)
+            launch { bloom.animateTo(0f, tween(durationMillis = 520)) }
+            pop.animateTo(0f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
+            spark.snapTo(0f)
             busy[0] = false
         }
     }
 
     Box(
-        Modifier
-            .size(width = width, height = height)
-            .onGloballyPositioned { coords[0] = it }
-            .graphicsLayer {
-                val p = pop.value
-                val s = 1f + 0.06f * p
-                scaleX = s
-                scaleY = s
-                translationY = -lift * p
-            }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClickLabel = "Open " + feeling.label + " (" + stateText + ")"
-            ) { popAndOpen() }
-    ) {
-        // The glass, its liquid and highlights (drawn once per size).
-        Spacer(
-            Modifier
-                .fillMaxSize()
-                .drawWithCache {
-                    val w = size.width
-                    val h = size.height
-                    val body = Path()
-                    val neck = Path()
-                    val bodyTop: Float
-                    val bodyBottom = h * 0.975f
-                    when (style) {
-                        0 -> {
-                            val r = min(w * 0.45f, h * 0.33f)
-                            val cy = bodyBottom - r
-                            body.addOval(Rect(Offset(w * 0.5f, cy), r))
-                            bodyTop = cy - r
-                            val nw = w * 0.22f
-                            neck.addRoundRect(
-                                RoundRect(
-                                    left = w * 0.5f - nw / 2f, top = h * 0.11f, right = w * 0.5f + nw / 2f, bottom = bodyTop + r * 0.3f,
-                                    cornerRadius = CornerRadius(nw * 0.2f, nw * 0.2f)
-                                )
-                            )
-                        }
-                        1 -> {
-                            val left = w * 0.17f
-                            val right = w * 0.83f
-                            bodyTop = h * 0.36f
-                            val shoulder = h * 0.25f
-                            val nw = w * 0.26f
-                            body.moveTo(left, bodyTop)
-                            body.quadraticBezierTo(left, shoulder, w * 0.5f - nw / 2f, shoulder - h * 0.01f)
-                            body.lineTo(w * 0.5f + nw / 2f, shoulder - h * 0.01f)
-                            body.quadraticBezierTo(right, shoulder, right, bodyTop)
-                            body.lineTo(right, bodyBottom - w * 0.1f)
-                            body.quadraticBezierTo(right, bodyBottom, right - w * 0.1f, bodyBottom)
-                            body.lineTo(left + w * 0.1f, bodyBottom)
-                            body.quadraticBezierTo(left, bodyBottom, left, bodyBottom - w * 0.1f)
-                            body.close()
-                            neck.addRoundRect(
-                                RoundRect(
-                                    left = w * 0.5f - nw / 2f, top = h * 0.11f, right = w * 0.5f + nw / 2f, bottom = shoulder + h * 0.02f,
-                                    cornerRadius = CornerRadius(nw * 0.18f, nw * 0.18f)
-                                )
-                            )
-                        }
-                        else -> {
-                            val left = w * 0.08f
-                            val right = w * 0.92f
-                            bodyTop = h * 0.40f
-                            val nw = w * 0.36f
-                            body.moveTo(left, bodyTop + h * 0.08f)
-                            body.cubicTo(left, bodyTop - h * 0.02f, w * 0.3f, bodyTop - h * 0.05f, w * 0.5f, bodyTop - h * 0.05f)
-                            body.cubicTo(w * 0.7f, bodyTop - h * 0.05f, right, bodyTop - h * 0.02f, right, bodyTop + h * 0.08f)
-                            body.lineTo(right, bodyBottom - w * 0.14f)
-                            body.quadraticBezierTo(right, bodyBottom, right - w * 0.14f, bodyBottom)
-                            body.lineTo(left + w * 0.14f, bodyBottom)
-                            body.quadraticBezierTo(left, bodyBottom, left, bodyBottom - w * 0.14f)
-                            body.close()
-                            neck.addRoundRect(
-                                RoundRect(
-                                    left = w * 0.5f - nw / 2f, top = h * 0.2f, right = w * 0.5f + nw / 2f, bottom = bodyTop,
-                                    cornerRadius = CornerRadius(nw * 0.16f, nw * 0.16f)
-                                )
-                            )
-                        }
-                    }
-                    val glassDeep = lerp(ShelfWoodBottom, tint, 0.38f)
-                    val glassLit = lerp(ShelfWoodBottom, tint, 0.78f)
-                    val glass = Brush.radialGradient(
-                        0f to glassLit,
-                        1f to glassDeep,
-                        center = Offset(w * 0.38f, bodyTop + (bodyBottom - bodyTop) * 0.35f),
-                        radius = w * 0.75f
-                    )
-                    val neckBrush = Brush.horizontalGradient(listOf(glassDeep, glassLit, glassDeep))
-                    val liquidTop = bodyTop + (bodyBottom - bodyTop) * 0.42f
-                    val liquid = Brush.verticalGradient(
-                        listOf(lerp(tint, Color.White, 0.15f), lerp(tint, ShelfWoodBottom, 0.35f)),
-                        startY = liquidTop,
-                        endY = bodyBottom
-                    )
-                    val rim = Stroke(width = 1.dp.toPx())
-                    onDrawBehind { // kt_check:ignore (CacheDrawScope member)
-                        // Soft shadow on the plank.
-                        drawOval(
-                            Color(0xFF000000),
-                            topLeft = Offset(w * 0.12f, h * 0.955f),
-                            size = Size(w * 0.76f, h * 0.05f),
-                            alpha = 0.38f
-                        )
-                        drawPath(neck, brush = neckBrush)
-                        drawPath(body, brush = glass)
-                        clipPath(body) {
-                            drawRect(brush = liquid, topLeft = Offset(0f, liquidTop), size = Size(w, bodyBottom - liquidTop), alpha = 0.78f)
-                            drawLine(lerp(tint, Color.White, 0.55f), Offset(0f, liquidTop), Offset(w, liquidTop), strokeWidth = 1.4f, alpha = 0.7f)
-                            // Glass highlights: a long streak on the left, a small one on the right.
-                            drawRoundRect(
-                                Color(0xFFFFFFFF),
-                                topLeft = Offset(w * 0.2f, bodyTop + (bodyBottom - bodyTop) * 0.12f),
-                                size = Size(w * 0.055f, (bodyBottom - bodyTop) * 0.62f),
-                                cornerRadius = CornerRadius(w * 0.03f, w * 0.03f),
-                                alpha = 0.28f
-                            )
-                            drawRoundRect(
-                                Color(0xFFFFFFFF),
-                                topLeft = Offset(w * 0.74f, bodyTop + (bodyBottom - bodyTop) * 0.18f),
-                                size = Size(w * 0.03f, (bodyBottom - bodyTop) * 0.22f),
-                                cornerRadius = CornerRadius(w * 0.015f, w * 0.015f),
-                                alpha = 0.18f
-                            )
-                        }
-                        drawPath(body, Color(0xFFFFF1D2), alpha = 0.28f, style = rim)
-                        drawPath(neck, Color(0xFFFFF1D2), alpha = 0.22f, style = rim)
-                    }
-                }
-        )
-        // The cork (or glass stopper): its own layer so it can pop up and tip.
-        Spacer(
-            Modifier
-                .align(BiasAlignment(0f, -1f))
-                .padding(top = height * (if (style == 2) 0.1f else 0.02f))
-                .size(width = corkW, height = corkH)
-                .graphicsLayer {
+        modifier
+            .drawWithCache {
+                val cx = size.width / 2f
+                val foot = Offset(cx, standY)
+                val glowR = geom.slot * 0.62f
+                val shadowR = bw * 0.56f
+                val glowBrush = Brush.radialGradient(
+                    listOf(glow.copy(alpha = 0.55f), glow.copy(alpha = 0f)),
+                    center = foot,
+                    radius = glowR
+                )
+                val shadowBrush = Brush.radialGradient(
+                    listOf(Color(0x99000000), Color(0x00000000)),
+                    center = foot,
+                    radius = shadowR
+                )
+                val bloomCenter = Offset(cx, bottleTop + hb * 0.58f)
+                val bloomR = hb * 0.78f
+                val bloomBrush = Brush.radialGradient(
+                    listOf(glow.copy(alpha = 0.62f), glow.copy(alpha = 0f)),
+                    center = bloomCenter,
+                    radius = bloomR
+                )
+                onDrawBehind { // kt_check:ignore (CacheDrawScope member)
+                    val m = mix().coerceIn(0f, 1f)
                     val p = pop.value
-                    translationY = -corkRise * p
-                    rotationZ = 14f * p
-                }
-                .drawWithCache {
-                    val w = size.width
-                    val h = size.height
-                    val corkBrush = Brush.horizontalGradient(listOf(ShelfCorkDark, ShelfCorkLight, ShelfCorkDark))
-                    val stopper = Brush.radialGradient(
-                        0f to lerp(tint, Color.White, 0.45f),
-                        1f to lerp(ShelfWoodBottom, tint, 0.6f),
-                        center = Offset(w * 0.4f, h * 0.35f),
-                        radius = w * 0.6f
-                    )
-                    onDrawBehind { // kt_check:ignore (CacheDrawScope member)
-                        if (style == 2) {
-                            drawCircle(brush = stopper, radius = min(w, h) * 0.5f, center = Offset(w * 0.5f, h * 0.48f))
-                            drawCircle(Color(0xFFFFFFFF), radius = min(w, h) * 0.12f, center = Offset(w * 0.38f, h * 0.34f), alpha = 0.45f)
-                        } else {
-                            drawRoundRect(
-                                brush = corkBrush,
-                                topLeft = Offset(w * 0.06f, 0f),
-                                size = Size(w * 0.88f, h),
-                                cornerRadius = CornerRadius(w * 0.18f, w * 0.18f)
-                            )
-                            drawLine(ShelfCorkDark, Offset(w * 0.2f, h * 0.35f), Offset(w * 0.8f, h * 0.35f), strokeWidth = 1f, alpha = 0.5f)
-                            drawLine(ShelfCorkDark, Offset(w * 0.2f, h * 0.68f), Offset(w * 0.8f, h * 0.68f), strokeWidth = 1f, alpha = 0.4f)
-                        }
+                    val a = shown.value
+                    scale(scaleX = 1f, scaleY = 0.26f, pivot = foot) {
+                        drawCircle(glowBrush, radius = glowR, center = foot, alpha = (0.3f + 0.3f * m) * a)
                     }
+                    scale(scaleX = 1f, scaleY = 0.14f, pivot = foot) {
+                        drawCircle(shadowBrush, radius = shadowR, center = foot, alpha = (1f - 0.55f * p) * a)
+                    }
+                    val b = bloom.value
+                    if (b > 0.003f) drawCircle(bloomBrush, radius = bloomR, center = bloomCenter, alpha = b)
                 }
-        )
-        // The paper label.
-        val labelShape = RoundedCornerShape(3.dp)
+            }
+    ) {
         Box(
             Modifier
-                .align(BiasAlignment(0f, labelBias))
-                .width(width * 0.74f)
-                .clip(labelShape)
-                .background(ShelfLabelPaper)
-                .border(0.8.dp, ShelfLabelEdge.copy(alpha = 0.75f), labelShape)
-                .padding(horizontal = 4.dp, vertical = 5.dp),
-            contentAlignment = Alignment.Center
+                .fillMaxSize()
+                .graphicsLayer {
+                    val p = pop.value
+                    val sc = 1f + 0.035f * p
+                    translationY = -lift * p
+                    rotationZ = tiltDir * 2.2f * p
+                    scaleX = sc
+                    scaleY = sc
+                    transformOrigin = TransformOrigin(0.5f, pivotY)
+                    alpha = shown.value
+                }
         ) {
-            Text(
-                text = feeling.label,
-                color = ShelfLabelInk,
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Medium,
-                fontSize = if (width < 92.dp) 10.sp else 11.sp,
-                lineHeight = if (width < 92.dp) 12.sp else 13.sp,
-                textAlign = TextAlign.Center,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
+            Spacer(
+                Modifier
+                    .offset { IntOffset(bottleLeft.roundToInt(), bottleTop.roundToInt()) }
+                    .size(width = bwDp, height = hbDp)
+                    .onPlaced { coords[0] = it }
+                    .drawBehind {
+                        if (sprite != null) {
+                            drawImage(
+                                image = sprite,
+                                srcOffset = IntOffset.Zero,
+                                srcSize = IntSize(sprite.width, sprite.height),
+                                dstOffset = IntOffset.Zero,
+                                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                                filterQuality = FilterQuality.Medium
+                            )
+                        }
+                    }
             )
+            if (tagArt != null) {
+                ShelfTag(
+                    label = feeling.label,
+                    geom = geom,
+                    textWidth = tagTextW,
+                    tilt = tagTilt,
+                    tagArt = tagArt,
+                    modifier = Modifier.offset { IntOffset(0, tagTop.roundToInt()) }
+                )
+            }
+            if (starArt != null && !calmMotion) {
+                Spacer(
+                    Modifier
+                        .offset {
+                            IntOffset(
+                                (geom.slot / 2f - starPx / 2f).roundToInt(),
+                                (bottleTop + hb * 0.03f - starPx / 2f).roundToInt()
+                            )
+                        }
+                        .size(starDp)
+                        .graphicsLayer {
+                            val t = spark.value
+                            val on = t > 0f && t < 1f
+                            alpha = if (on) kotlin.math.sin(t * 3.1415927f) else 0f
+                            val sc = 0.45f + 0.85f * t
+                            scaleX = sc
+                            scaleY = sc
+                            rotationZ = 45f * t
+                        }
+                        .drawBehind {
+                            drawImage(
+                                image = starArt,
+                                srcOffset = IntOffset.Zero,
+                                srcSize = IntSize(starArt.width, starArt.height),
+                                dstOffset = IntOffset.Zero,
+                                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                                filterQuality = FilterQuality.Medium
+                            )
+                        }
+                )
+            }
         }
+        // The tap target: the bottle, its tag and the plank below it, never the title card above (first row).
+        Spacer(
+            Modifier
+                .offset { IntOffset(0, hitTop.roundToInt()) }
+                .fillMaxWidth()
+                .height(hitHDp)
+                .semantics {
+                    contentDescription = feeling.label
+                    stateDescription = stateText
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Button,
+                    onClickLabel = "Open"
+                ) { tap() }
+        )
+    }
+}
+
+/**
+ * The parchment luggage tag hanging from a bottle's neck (its twine loop at the top of this box), centred on the
+ * slot and tilted a few degrees about the loop. Drawn sliced: loop, eyelet and edges keep their painted
+ * proportions, the plain paper stretches to fit [label] at [textWidth] px. The name is real text in dark ink.
+ */
+@Composable
+private fun ShelfTag(
+    label: String,
+    geom: ShelfGeom,
+    textWidth: Float,
+    tilt: Float,
+    tagArt: ImageBitmap,
+    modifier: Modifier = Modifier,
+) {
+    val localDensity = LocalDensity.current
+    val u = geom.tagU
+    val loopH = TAG_LOOP_END * u * TAG_LOOP_SCALE
+    val shoulderH = (TAG_SHOULDER_END - TAG_LOOP_END) * u
+    val bottomH = (TAG_SRC_H - TAG_BODY_END) * u
+    val tagW = textWidth + 2f * geom.tagInsetX
+    val tagWDp = with(localDensity) { tagW.toDp() }
+    val padX = with(localDensity) { geom.tagInsetX.toDp() }
+    val padTop = with(localDensity) { (loopH + shoulderH).toDp() } + 1.dp
+    val padBottom = with(localDensity) { bottomH.toDp() } + 5.dp
+    val style = remember(geom.tagFontSp) { shelfTagStyle(geom.tagFontSp) }
+    Box(
+        modifier
+            .fillMaxWidth()
+            .wrapContentWidth(align = Alignment.CenterHorizontally, unbounded = true)
+            .width(tagWDp)
+            .graphicsLayer {
+                rotationZ = tilt
+                transformOrigin = TransformOrigin(0.5f, 0f)
+            }
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val fill = ((w - 55f * u) / 2f).coerceAtLeast(1f)
+                val slices = pharmSlices(
+                    intArrayOf(0, 10, 55, 90, 133, TAG_SRC_W),
+                    intArrayOf(0, TAG_LOOP_END, TAG_SHOULDER_END, TAG_BODY_END, TAG_SRC_H),
+                    pharmEdges(10f * u, fill, 35f * u, fill, 10f * u),
+                    pharmEdges(loopH, shoulderH, (h - loopH - shoulderH - bottomH).coerceAtLeast(1f), bottomH)
+                )
+                onDrawBehind { // kt_check:ignore (CacheDrawScope member)
+                    drawPharmSlices(tagArt, slices)
+                }
+            }
+            .padding(start = padX, end = padX, top = padTop, bottom = padBottom)
+            .clearAndSetSemantics { }
+    ) {
+        Text(text = label, style = style, modifier = Modifier.fillMaxWidth())
     }
 }

@@ -9,11 +9,14 @@ import java.time.LocalDate
 /**
  * v2.7 "Morning Edition" library content: Daily Serial, Short Story a Day, Book Pharmacy and Quick Read.
  * Everything persists in its own SharedPreferences file ("pageswipe_morning"); [exportJson]/[importJson]
- * carry all of it in the profile backup.
+ * carry all of it in the profile backup (v3.2.0: plus the Easter-egg prefs "leafwhirl_eggs", as "eggs").
  */
 object MorningContent {
     internal const val PREFS = "pageswipe_morning"
     private const val EXPORT_VERSION = 1
+    private const val EGG_PREFS = "leafwhirl_eggs"
+    private const val EGG_SECRET_ROOM = "secret_room_found"
+    private const val EGG_OWL_NIGHT = "owl_night"
 
     /** One short line for the Morning Edition entry card and calendar slot. Never throws; may return null. */
     fun todayHeadline(context: Context): String? {
@@ -106,10 +109,42 @@ object MorningContent {
             PharmacyEngine.exportFreshInto(context, out)
         } catch (_: Exception) {
         }
+        try {
+            out.put("eggs", exportEggs(context))
+        } catch (_: Exception) {
+        }
         return out
     }
 
+    /** v3.2.0: the Easter-egg prefs (Ansh's Study found, the midnight owl's last night). */
+    private fun exportEggs(context: Context): JSONObject {
+        val eggs = JSONObject()
+        val prefs = context.applicationContext.getSharedPreferences(EGG_PREFS, Context.MODE_PRIVATE)
+        if (prefs.contains(EGG_SECRET_ROOM)) {
+            eggs.put(EGG_SECRET_ROOM, runCatching { prefs.getBoolean(EGG_SECRET_ROOM, false) }.getOrDefault(false))
+        }
+        val owl = runCatching { prefs.getString(EGG_OWL_NIGHT, null) }.getOrNull()
+        if (owl != null) eggs.put(EGG_OWL_NIGHT, owl)
+        return eggs
+    }
+
+    /** Older backups have no "eggs": nothing changes. A found secret room is never "un-found" by a restore. */
+    private fun importEggs(context: Context, json: JSONObject) {
+        val eggs = json.optJSONObject("eggs") ?: return
+        val secretFound = eggs.optBoolean(EGG_SECRET_ROOM, false)
+        val owl = if (eggs.has(EGG_OWL_NIGHT)) eggs.optString(EGG_OWL_NIGHT, "") else ""
+        val editor = context.applicationContext.getSharedPreferences(EGG_PREFS, Context.MODE_PRIVATE).edit()
+        if (secretFound) editor.putBoolean(EGG_SECRET_ROOM, true)
+        if (owl.isNotEmpty()) editor.putString(EGG_OWL_NIGHT, owl)
+        editor.apply()
+        if (secretFound) RoomEggs.markSecretRoomFound(context)
+    }
+
     fun importJson(context: Context, json: JSONObject) {
+        try {
+            importEggs(context, json)
+        } catch (_: Exception) {
+        }
         try {
             val values = json.optJSONObject("prefs") ?: return
             val editor = morningPrefs(context).edit()

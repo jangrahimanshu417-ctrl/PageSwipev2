@@ -43,6 +43,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -50,6 +51,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
@@ -644,17 +646,34 @@ private val ANSH_DUST: FloatArray = run {
     FloatArray(40 * 4) { i -> if (i % 4 == 3) rng.nextFloat() * 6.2832f else rng.nextFloat() }
 }
 
+/** v3.2: the letter vertices that carry the large eight-ray star (apex, corners, the S's ends). */
+private val ANSH_MAJOR: BooleanArray = BooleanArray(22) { i -> i == 1 || i == 6 || i == 7 || i == 10 || i == 14 || i == 16 || i == 19 }
+
+/** v3.2 painted starlight: lw_star_1 (large), lw_star_2 (sparkle), lw_star_3 (twinkle), lw_star_4 (soft orb). */
+private val ANSH_SPRITES: IntArray = intArrayOf(
+    R.drawable.lw_star_1, R.drawable.lw_star_2, R.drawable.lw_star_3, R.drawable.lw_star_4
+)
+private val ANSH_GOLD_CORE = Color(0xFFFFEBC0)
+private val ANSH_GOLD_GLOW = Color(0xFFFFC56E)
+
 /**
  * Full-screen moment after seven quick pulls of the lamp chain. About 5.4 s (3.4 s with calm motion,
  * which only fades); a tap ends it early. [onDone] is called once it has faded away.
+ * v3.2: painted stars (lw_star_*) with a soft bloom and slow twinkle, lines drawn in as thin gold light.
  */
 @Composable
 fun AnshConstellationMoment(calmMotion: Boolean, onDone: () -> Unit) {
+    val context = LocalContext.current
     val progress = remember { Animatable(0f) }
     val out = remember { Animatable(1f) }
     val doneNow by rememberUpdatedState(onDone)
     var finishing by remember { mutableStateOf(false) }
     val total = if (calmMotion) 3400 else 5400
+    val stars = remember { mutableStateOf<Array<ImageBitmap>?>(null) }
+    LaunchedEffect(Unit) {
+        val res = context.resources
+        stars.value = withContext(Dispatchers.Default) { decodeRoomSprites(res, ANSH_SPRITES) }
+    }
     LaunchedEffect(finishing) {
         if (!finishing) {
             progress.animateTo(1f, tween(total, easing = LinearEasing))
@@ -683,15 +702,15 @@ fun AnshConstellationMoment(calmMotion: Boolean, onDone: () -> Unit) {
                 ) { finishing = true }
                 .drawWithCache {
                     val glowBrush = Brush.radialGradient(
-                        0f to look.label.copy(alpha = 0.9f),
-                        0.35f to look.line.copy(alpha = 0.35f),
+                        0f to ANSH_GOLD_CORE.copy(alpha = 0.75f),
+                        0.3f to ANSH_GOLD_GLOW.copy(alpha = 0.30f),
                         1f to Color.Transparent,
                         center = Offset.Zero,
                         radius = 1f
                     )
                     val veil = Brush.verticalGradient(listOf(look.top, look.mid, look.bottom))
                     onDrawBehind { // kt_check:ignore (CacheDrawScope member)
-                        drawAnshSky(progress.value * totalSec, totalSec, calmMotion, look, glowBrush, veil)
+                        drawAnshSky(progress.value * totalSec, totalSec, calmMotion, look, glowBrush, veil, stars.value)
                     }
                 }
         )
@@ -703,24 +722,73 @@ private fun smooth01(x: Float): Float {
     return c * c * (3f - 2f * c)
 }
 
-private fun DrawScope.drawAnshSky(t: Float, total: Float, calm: Boolean, look: SkyLook, glowBrush: Brush, veil: Brush) {
+/** A painted star sprite centred on (x, y), [sizePx] tall, turned by [rot] degrees. */
+private fun DrawScope.anshSprite(img: ImageBitmap, x: Float, y: Float, sizePx: Float, rot: Float, alpha: Float) {
+    if (alpha <= 0.004f || sizePx < 1f || img.height <= 0) return
+    val k = sizePx / img.height
+    withTransform({
+        translate(left = x, top = y)
+        rotate(degrees = rot, pivot = Offset.Zero)
+        scale(scaleX = k, scaleY = k, pivot = Offset.Zero)
+    }) {
+        drawImage(img, topLeft = Offset(-img.width / 2f, -img.height / 2f), alpha = alpha.coerceIn(0f, 1f))
+    }
+}
+
+private fun DrawScope.anshBloom(glowBrush: Brush, x: Float, y: Float, r: Float, alpha: Float) {
+    if (alpha <= 0.004f || r <= 0.5f) return
+    translate(left = x, top = y) {
+        scale(scaleX = r, scaleY = r, pivot = Offset.Zero) {
+            drawCircle(glowBrush, radius = 1f, center = Offset.Zero, alpha = alpha.coerceIn(0f, 1f))
+        }
+    }
+}
+
+private fun anshX(i: Int, left: Float, scaleU: Float): Float =
+    left + (ANSH_LETTER_OF[i] * (ANSH_LETTER_W + ANSH_GAP) + ANSH_STARS[i * 2] * ANSH_LETTER_W) * scaleU
+
+private fun anshY(i: Int, top: Float, letterH: Float): Float = top + ANSH_STARS[i * 2 + 1] * letterH
+
+private fun DrawScope.drawAnshSky(
+    t: Float,
+    total: Float,
+    calm: Boolean,
+    look: SkyLook,
+    glowBrush: Brush,
+    veil: Brush,
+    stars: Array<ImageBitmap>?
+) {
     val w = size.width
     val h = size.height
-    val d = density
+    val dp = this.density
     // Dim in, hold, and let the light return.
     val dimIn = if (calm) 0.35f else 0.6f
     val fadeOut = if (calm) 0.5f else 0.8f
     val dim = smooth01(t / dimIn) * (1f - smooth01((t - (total - fadeOut)) / fadeOut))
     if (dim <= 0.002f) return
     drawRect(veil, alpha = 0.88f * dim)
-    // Dust stars.
-    for (i in 0 until 40) {
-        val x = ANSH_DUST[i * 4] * w
-        val y = ANSH_DUST[i * 4 + 1] * h
-        val tw = if (calm) 0.6f else 0.45f + 0.55f * abs(sin(t * 1.3f + ANSH_DUST[i * 4 + 3]))
-        drawCircle(look.dust.copy(alpha = (0.5f * tw * dim).coerceIn(0f, 1f)), radius = (0.6f + 1.1f * ANSH_DUST[i * 4 + 2]) * d, center = Offset(x, y))
+    val life = (t / total).coerceIn(0f, 1f)
+
+    // Background dust: small, faint painted twinkles and orbs, slower than the word.
+    val dustZoom = if (calm) 1f else 1f + 0.02f * life
+    scale(scaleX = dustZoom, scaleY = dustZoom, pivot = Offset(w / 2f, h / 2f)) {
+        for (i in 0 until 40) {
+            val x = ANSH_DUST[i * 4] * w
+            val y = ANSH_DUST[i * 4 + 1] * h
+            val sz = ANSH_DUST[i * 4 + 2]
+            val ph = ANSH_DUST[i * 4 + 3]
+            val tw = if (calm) 0.7f else 0.4f + 0.6f * abs(sin(t * (0.6f + 0.5f * sz) + ph))
+            val a = (0.20f + 0.25f * sz) * tw * dim
+            if (stars != null) {
+                val img = if (i % 3 == 0) stars[2] else stars[3]
+                anshSprite(img, x, y, (5f + 8f * sz) * dp, 0f, a)
+            } else {
+                drawCircle(look.dust.copy(alpha = (0.5f * a).coerceIn(0f, 1f)), radius = (0.6f + 1.1f * sz) * dp, center = Offset(x, y))
+            }
+        }
     }
-    // Layout of the word: four letters, centred.
+
+    // Layout of the word: four letters, centred, drifting very slightly closer as it forms.
     val unitsW = 4f * ANSH_LETTER_W + 3f * ANSH_GAP
     val scaleU = min(w * 0.76f / unitsW, h * 0.20f)
     val letterH = scaleU * 1.25f
@@ -730,37 +798,80 @@ private fun DrawScope.drawAnshSky(t: Float, total: Float, calm: Boolean, look: S
     val linesAt = if (calm) 0.2f else 1.5f
     val linesDur = if (calm) 0.01f else 1.2f
     val count = ANSH_LETTER_OF.size
-    // Lines first, under the stars.
-    var k = 0
-    val lineCount = ANSH_LINES.size / 2
-    while (k < lineCount) {
-        val a = ANSH_LINES[k * 2]
-        val b = ANSH_LINES[k * 2 + 1]
-        val start = linesAt + linesDur * k / lineCount
-        val grow = if (calm) smooth01(t / 0.35f) else smooth01((t - start) / 0.35f)
-        if (grow > 0f) {
-            val ax = left + (ANSH_LETTER_OF[a] * (ANSH_LETTER_W + ANSH_GAP) + ANSH_STARS[a * 2] * ANSH_LETTER_W) * scaleU
-            val ay = top + ANSH_STARS[a * 2 + 1] * letterH
-            val bx = left + (ANSH_LETTER_OF[b] * (ANSH_LETTER_W + ANSH_GAP) + ANSH_STARS[b * 2] * ANSH_LETTER_W) * scaleU
-            val by = top + ANSH_STARS[b * 2 + 1] * letterH
-            val ex = ax + (bx - ax) * grow
-            val ey = ay + (by - ay) * grow
-            drawLine(look.line.copy(alpha = (0.75f * dim).coerceIn(0f, 1f)), Offset(ax, ay), Offset(ex, ey), strokeWidth = 1.2f * d, cap = StrokeCap.Round)
+    val zoom = if (calm) 1f else 0.97f + 0.05f * smooth01(life * 1.3f)
+    scale(scaleX = zoom, scaleY = zoom, pivot = Offset(w / 2f, h * 0.42f)) {
+        // Lines first, under the stars: a wide low glow and a thin bright core, fading out at the moving tip.
+        val glowW = 5.5f * dp
+        val coreW = 1.3f * dp
+        val tipLen = 30f * dp
+        var k = 0
+        val lineCount = ANSH_LINES.size / 2
+        while (k < lineCount) {
+            val a = ANSH_LINES[k * 2]
+            val b = ANSH_LINES[k * 2 + 1]
+            val start = linesAt + linesDur * k / lineCount
+            val grow = if (calm) smooth01(t / 0.35f) else smooth01((t - start) / 0.45f)
+            if (grow > 0f) {
+                val ax = anshX(a, left, scaleU)
+                val ay = anshY(a, top, letterH)
+                val bx = anshX(b, left, scaleU)
+                val by = anshY(b, top, letterH)
+                val ex = ax + (bx - ax) * grow
+                val ey = ay + (by - ay) * grow
+                drawLine(
+                    ANSH_GOLD_GLOW.copy(alpha = (0.16f * dim).coerceIn(0f, 1f)),
+                    Offset(ax, ay), Offset(ex, ey), strokeWidth = glowW, cap = StrokeCap.Round
+                )
+                val len = kotlin.math.sqrt((ex - ax) * (ex - ax) + (ey - ay) * (ey - ay))
+                val coreA = 0.85f * dim
+                if (grow >= 0.999f || calm || len <= 0.5f) {
+                    drawLine(ANSH_GOLD_CORE.copy(alpha = coreA.coerceIn(0f, 1f)), Offset(ax, ay), Offset(ex, ey), strokeWidth = coreW, cap = StrokeCap.Round)
+                } else {
+                    // Solid up to the tip, then four steps fading to nothing, and a small spark riding the tip.
+                    val tip = min(tipLen, len)
+                    val ux = (ex - ax) / len
+                    val uy = (ey - ay) / len
+                    val sx = ex - ux * tip
+                    val sy = ey - uy * tip
+                    if (len - tip > 0.5f) {
+                        drawLine(ANSH_GOLD_CORE.copy(alpha = coreA.coerceIn(0f, 1f)), Offset(ax, ay), Offset(sx, sy), strokeWidth = coreW, cap = StrokeCap.Round)
+                    }
+                    for (j in 0 until 4) {
+                        val f0 = j / 4f
+                        val f1 = (j + 1) / 4f
+                        drawLine(
+                            ANSH_GOLD_CORE.copy(alpha = (coreA * (1f - (j + 0.5f) / 4f)).coerceIn(0f, 1f)),
+                            Offset(sx + ux * tip * f0, sy + uy * tip * f0),
+                            Offset(sx + ux * tip * f1, sy + uy * tip * f1),
+                            strokeWidth = coreW,
+                            cap = StrokeCap.Butt
+                        )
+                    }
+                    anshBloom(glowBrush, ex, ey, 9f * dp, 0.55f * dim)
+                    if (stars != null) anshSprite(stars[2], ex, ey, 13f * dp, 0f, 0.9f * dim)
+                }
+            }
+            k++
         }
-        k++
-    }
-    for (i in 0 until count) {
-        val appear = if (calm) smooth01(t / 0.35f) else smooth01((t - starsAt - 0.05f * i) / 0.45f)
-        if (appear <= 0f) continue
-        val x = left + (ANSH_LETTER_OF[i] * (ANSH_LETTER_W + ANSH_GAP) + ANSH_STARS[i * 2] * ANSH_LETTER_W) * scaleU
-        val y = top + ANSH_STARS[i * 2 + 1] * letterH
-        val tw = if (calm) 1f else 0.82f + 0.18f * sin(t * 2.1f + i * 1.7f)
-        val r = (9f + 3f * tw) * d * appear
-        translate(left = x, top = y) {
-            scale(scaleX = r, scaleY = r, pivot = Offset.Zero) {
-                drawCircle(glowBrush, radius = 1f, center = Offset.Zero, alpha = (0.55f * dim * appear).coerceIn(0f, 1f))
+        // The stars at the letters' vertices: painted starlight with a soft bloom and its own slow twinkle.
+        for (i in 0 until count) {
+            val appear = if (calm) smooth01(t / 0.35f) else smooth01((t - starsAt - 0.05f * i) / 0.55f)
+            if (appear <= 0f) continue
+            val x = anshX(i, left, scaleU)
+            val y = anshY(i, top, letterH)
+            val major = ANSH_MAJOR[i]
+            val tw = if (calm) 1f else 0.5f + 0.5f * sin(t * (1.1f + 0.23f * (i % 5)) + i * 1.7f)
+            val a = (0.78f + 0.22f * tw) * dim * appear
+            val grow = 0.6f + 0.4f * appear
+            anshBloom(glowBrush, x, y, (if (major) 20f else 14f) * dp * grow * (0.92f + 0.08f * tw), 0.42f * a)
+            if (stars != null) {
+                val img = if (major) stars[0] else stars[1]
+                val sz = (if (major) 34f else 22f) * dp * grow * (0.93f + 0.09f * tw)
+                val rot = if (calm) 0f else (if (major) 5f else 9f) * sin(t * 0.35f + i * 0.9f)
+                anshSprite(img, x, y, sz, rot, a)
+            } else {
+                drawSparkle(x, y, 4.2f * dp * appear, look.label.copy(alpha = a.coerceIn(0f, 1f)))
             }
         }
-        drawSparkle(x, y, 4.2f * d * appear * tw, look.label.copy(alpha = (0.95f * dim).coerceIn(0f, 1f)))
     }
 }

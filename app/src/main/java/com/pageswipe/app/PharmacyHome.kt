@@ -134,6 +134,9 @@ fun PharmacyTabScreen(
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val calmMotion = LocalRoomEffects.current.calmMotion
+    // v3.2.0: the shelf is a sunlit window by day and a walnut cabinet by night (the room's lighting; dark themes = night).
+    val roomFx = LocalRoomEffects.current
+    val shelfNight = if (roomFx.isRoom) roomFx.night else palette.isDarkTheme
     var feelings by remember { mutableStateOf<List<PharmacyFeeling>>(emptyList()) }
     var loadFailed by remember { mutableStateOf(false) }
     var freshReady by remember { mutableStateOf(false) }
@@ -349,6 +352,8 @@ fun PharmacyTabScreen(
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
+        // v3.2.0: two painted shelf bays side by side only where each still fits three bottles with readable tags.
+        val shelvesSideBySide = maxWidth >= 840.dp
         Column(
             Modifier
                 .fillMaxSize()
@@ -497,7 +502,7 @@ fun PharmacyTabScreen(
                             )
                         }
                         Spacer(Modifier.height(14.dp))
-                        // v3.1.0: the apothecary shelf (PharmacyShelf.kt), one wooden shelf per feeling group.
+                        // v3.1.0: the apothecary shelf (PharmacyShelf.kt), one shelf bay per feeling group (painted in v3.2.0).
                         val onFeeling: (PharmacyFeeling, Rect?) -> Unit = { f, rect ->
                             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                             tapFeeling(f, doseMode, null, fromHome = true, origin = rect)
@@ -507,7 +512,7 @@ fun PharmacyTabScreen(
                                 .fillMaxWidth()
                                 .onGloballyPositioned { shelvesY = it.positionInParent().y.roundToInt() }
                         ) {
-                            if (wide) {
+                            if (shelvesSideBySide) {
                                 for (pair in groups.chunked(2)) {
                                     key(pair.joinToString("|") { it.id }) {
                                         Row(
@@ -528,7 +533,8 @@ fun PharmacyTabScreen(
                                                     highlighted = openGroup == g.id,
                                                     calmMotion = calmMotion,
                                                     onFeeling = onFeeling,
-                                                    modifier = Modifier.weight(1f)
+                                                    modifier = Modifier.weight(1f),
+                                                    night = shelfNight
                                                 )
                                             }
                                             if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -548,7 +554,8 @@ fun PharmacyTabScreen(
                                             onFeeling = onFeeling,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .onGloballyPositioned { c -> shelfY[g.id] = c.positionInParent().y.roundToInt() }
+                                                .onGloballyPositioned { c -> shelfY[g.id] = c.positionInParent().y.roundToInt() },
+                                            night = shelfNight
                                         )
                                         Spacer(Modifier.height(12.dp))
                                     }

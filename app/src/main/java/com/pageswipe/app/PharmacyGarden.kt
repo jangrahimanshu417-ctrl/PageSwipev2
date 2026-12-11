@@ -19,23 +19,28 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------------------------------------------------------
 // v3.1.0 "Lighter days": one small flower for every time the reader answered "Yes, thanks" to "Feeling a little
 // lighter?". A quiet garden bed on the Pharmacy home. No streaks, no goals, nothing to beat: it only grows.
+// v3.2.0: the flowers are hand-painted (lw_flower_1..6: cosmos, lavender, buttercup, daisy, poppy, forget-me-not).
 // ---------------------------------------------------------------------------------------------------------------
 
 /** What the garden knows: how many flowers, the day of the newest one (epoch day, -1 = none) and its feeling. */
@@ -82,58 +87,111 @@ internal object LighterDays {
 
 private const val GARDEN_MAX_FLOWERS = 60
 private const val GARDEN_MAX_EXTRA = 140
-
-private val GardenPetals: Array<Color> = arrayOf(
-    Color(0xFFF2A13B), Color(0xFFE07A7A), Color(0xFFA98FD6), Color(0xFFFFF3D6),
-    Color(0xFF8FB8E0), Color(0xFFF4C842), Color(0xFFF08A6C), Color(0xFFF2A7C3)
-)
+private const val GARDEN_KINDS = 6
 
 /**
- * Seeded flower places (normalised 0..1) that never reshuffle as the garden grows: flower i always lands in the
- * same spot with the same look. Past [GARDEN_MAX_FLOWERS] the bed fills with small, denser blooms instead.
+ * Seeded flower places that never reshuffle as the garden grows: flower i always lands in the same spot with the
+ * same kind, size and lean. [depth] 0 is the back of the bed (small, a little hazy), 1 the front (larger). Past
+ * [GARDEN_MAX_FLOWERS] the bed fills with small, denser blooms of the same painted flowers instead.
  */
 private class GardenBed(count: Int) {
     val n = count.coerceIn(0, GARDEN_MAX_FLOWERS)
     val x = FloatArray(n)
-    val ground = FloatArray(n)
-    val tall = FloatArray(n)
+    val depth = FloatArray(n)
+    val size = FloatArray(n)
     val tilt = FloatArray(n)
-    val petals = IntArray(n)
-    val color = IntArray(n)
-    val bloom = FloatArray(n)
-    val leaf = FloatArray(n)
+    val kind = IntArray(n)
+    val flip = BooleanArray(n)
     val extra = (count - GARDEN_MAX_FLOWERS).coerceIn(0, GARDEN_MAX_EXTRA)
     val ex = FloatArray(extra)
     val ey = FloatArray(extra)
-    val er = FloatArray(extra)
-    val ec = IntArray(extra)
+    val es = FloatArray(extra)
+    val ek = IntArray(extra)
+    val eflip = BooleanArray(extra)
+    /** Flowers in drawing order: back rows first. */
+    val order: IntArray
+    /** The first index in [order] of a front-half flower (drawn after the haze). */
+    val frontFrom: Int
 
     init {
         for (i in 0 until n) {
             val rnd = java.util.Random(7919L * (i + 1) + 17L)
             val golden = (0.5f + i * 0.6180339f) % 1f
             x[i] = (0.04f + 0.92f * golden + (rnd.nextFloat() - 0.5f) * 0.03f).coerceIn(0.03f, 0.97f)
-            ground[i] = rnd.nextFloat()
-            tall[i] = 0.35f + 0.45f * rnd.nextFloat()
-            tilt[i] = (rnd.nextFloat() - 0.5f) * 14f
-            petals[i] = 5 + rnd.nextInt(3)
-            color[i] = rnd.nextInt(GardenPetals.size)
-            bloom[i] = 0.75f + 0.5f * rnd.nextFloat()
-            leaf[i] = if (rnd.nextBoolean()) 1f else -1f
+            depth[i] = rnd.nextFloat()
+            size[i] = 0.86f + 0.26f * rnd.nextFloat()
+            tilt[i] = (rnd.nextFloat() - 0.5f) * 10f
+            kind[i] = rnd.nextInt(GARDEN_KINDS)
+            flip[i] = rnd.nextBoolean()
         }
         for (j in 0 until extra) {
             val rnd = java.util.Random(104729L * (j + 1) + 3L)
             ex[j] = rnd.nextFloat()
             ey[j] = rnd.nextFloat()
-            er[j] = 0.6f + 0.6f * rnd.nextFloat()
-            ec[j] = rnd.nextInt(GardenPetals.size)
+            es[j] = 0.75f + 0.5f * rnd.nextFloat()
+            ek[j] = rnd.nextInt(GARDEN_KINDS)
+            eflip[j] = rnd.nextBoolean()
+        }
+        order = (0 until n).sortedBy { depth[it] }.toIntArray()
+        var k = 0
+        while (k < order.size && depth[order[k]] < 0.5f) k++
+        frontFrom = k
+    }
+}
+
+/** Soft light blotches on the bed (seeded, drawn once): they give the earth and moss a painted, uneven feel. */
+private class GardenWash {
+    val n = 9
+    val x = FloatArray(n)
+    val y = FloatArray(n)
+    val r = FloatArray(n)
+    val light = BooleanArray(n)
+
+    init {
+        val rnd = java.util.Random(4242L)
+        for (i in 0 until n) {
+            x[i] = rnd.nextFloat()
+            y[i] = rnd.nextFloat()
+            r[i] = 0.12f + 0.16f * rnd.nextFloat()
+            light[i] = i % 3 == 0
         }
     }
 }
 
+private fun gardenFlowerRes(kind: Int): Int = when (kind) {
+    0 -> R.drawable.lw_flower_1
+    1 -> R.drawable.lw_flower_2
+    2 -> R.drawable.lw_flower_3
+    3 -> R.drawable.lw_flower_4
+    4 -> R.drawable.lw_flower_5
+    else -> R.drawable.lw_flower_6
+}
+
+/** One painted flower standing on (baseX, baseY), [h] px tall, mirrored when [flip], leaning [tilt] degrees. */
+private fun DrawScope.drawGardenFlower(image: ImageBitmap, baseX: Float, baseY: Float, h: Float, tilt: Float, flip: Boolean, alpha: Float) {
+    val w = h * image.width.toFloat() / image.height.toFloat()
+    val left = (baseX - w / 2f).roundToInt()
+    val top = (baseY - h).roundToInt()
+    val dst = IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1))
+    withTransform({
+        rotate(tilt, Offset(baseX, baseY))
+        if (flip) scale(-1f, 1f, Offset(baseX, baseY))
+    }) {
+        drawImage(
+            image = image,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(image.width, image.height),
+            dstOffset = IntOffset(left, top),
+            dstSize = dst,
+            alpha = alpha,
+            filterQuality = FilterQuality.Medium
+        )
+    }
+}
+
 /**
- * The "Lighter days" card: a small painted garden bed (one flower per "Yes, thanks"), its caption and a gentle line.
- * Static drawing (no animation), cached per size and count.
+ * The "Lighter days" card: a small painted garden bed (one hand-painted flower per "Yes, thanks"), its caption and
+ * a gentle line. Static drawing (no animation), cached per size, count and decoded flowers.
  */
 @Composable
 internal fun LighterDaysGarden(
@@ -144,6 +202,15 @@ internal fun LighterDaysGarden(
 ) {
     val count = garden.count
     val bed = remember(count) { GardenBed(count) }
+    val wash = remember { GardenWash() }
+    val wanted = count > 0
+    val f1 = rememberPharmSprite(R.drawable.lw_flower_1, enabled = wanted)
+    val f2 = rememberPharmSprite(R.drawable.lw_flower_2, enabled = wanted)
+    val f3 = rememberPharmSprite(R.drawable.lw_flower_3, enabled = wanted)
+    val f4 = rememberPharmSprite(R.drawable.lw_flower_4, enabled = wanted)
+    val f5 = rememberPharmSprite(R.drawable.lw_flower_5, enabled = wanted)
+    val f6 = rememberPharmSprite(R.drawable.lw_flower_6, enabled = wanted)
+    val flowers: Array<ImageBitmap?> = remember(f1, f2, f3, f4, f5, f6) { arrayOf(f1, f2, f3, f4, f5, f6) }
     val shape = RoundedCornerShape(20.dp)
     val today = remember { LocalDate.now().toEpochDay() }
     val caption = when (count) {
@@ -166,67 +233,88 @@ internal fun LighterDaysGarden(
         Spacer(
             Modifier
                 .fillMaxWidth()
-                .height(104.dp)
+                .height(124.dp)
                 .semantics { contentDescription = if (count == 0) "An empty garden bed" else "A garden bed with $count flowers" }
                 .drawWithCache {
                     val w = size.width
                     val h = size.height
-                    val sky = Brush.verticalGradient(listOf(Color(0xFFF7E2B8), Color(0xFFEFCB8E), Color(0xFFE2B57A)))
-                    val sun = Brush.radialGradient(
-                        0f to Color(0x99FFF4D6),
-                        1f to Color(0x00FFF4D6),
-                        center = Offset(w * 0.82f, h * 0.2f),
-                        radius = h * 0.9f
+                    val groundTop = h * 0.58f
+                    val sky = Brush.verticalGradient(
+                        0f to Color(0xFFF8E9C6),
+                        0.45f to Color(0xFFF1D6A4),
+                        1f to Color(0xFFE6C08A),
+                        startY = 0f,
+                        endY = groundTop + 8.dp.toPx()
                     )
-                    val hillTop = h * 0.5f
-                    val hills = Path()
-                    hills.moveTo(0f, h * 0.62f)
-                    hills.cubicTo(w * 0.2f, hillTop - h * 0.06f, w * 0.38f, hillTop + h * 0.08f, w * 0.55f, h * 0.56f)
-                    hills.cubicTo(w * 0.72f, hillTop - h * 0.04f, w * 0.86f, hillTop + h * 0.02f, w, h * 0.58f)
-                    hills.lineTo(w, h)
-                    hills.lineTo(0f, h)
-                    hills.close()
-                    val soilTop = h * 0.78f
-                    val soil = Brush.verticalGradient(listOf(Color(0xFF7A5232), Color(0xFF4E321D)), startY = soilTop, endY = h)
-                    val stemW = 1.4.dp.toPx()
-                    val petalBase = 3.2.dp.toPx()
-                    val leafLen = 5.dp.toPx()
+                    val sun = Brush.radialGradient(
+                        0f to Color(0xA6FFF6DC),
+                        1f to Color(0x00FFF6DC),
+                        center = Offset(w * 0.82f, h * 0.12f),
+                        radius = h * 1.1f
+                    )
+                    // The bed: a soft hint of moss melting into warm earth (no hard edges).
+                    val earthTop = groundTop - 12.dp.toPx()
+                    val earth = Brush.verticalGradient(
+                        0f to Color(0x0096A766),
+                        0.16f to Color(0xE696A766),
+                        0.3f to Color(0xFF8C8A55),
+                        0.52f to Color(0xFF86683F),
+                        1f to Color(0xFF5E4026),
+                        startY = earthTop,
+                        endY = h
+                    )
+                    val haze = Brush.verticalGradient(
+                        0f to Color(0x00F6E4BE),
+                        0.5f to Color(0x2EF6E4BE),
+                        1f to Color(0x00F6E4BE),
+                        startY = groundTop - h * 0.3f,
+                        endY = groundTop + (h - groundTop) * 0.5f
+                    )
+                    val washes = Array(wash.n) { i ->
+                        val c = Offset(w * wash.x[i], groundTop + (h - groundTop) * wash.y[i])
+                        val tone = if (wash.light[i]) Color(0x33F3DDA8) else Color(0x2E2A1A0C)
+                        Brush.radialGradient(listOf(tone, tone.copy(alpha = 0f)), center = c, radius = w * wash.r[i])
+                    }
+                    val washCenters = Array(wash.n) { i -> Offset(w * wash.x[i], groundTop + (h - groundTop) * wash.y[i]) }
+                    val bedDepth = h - groundTop - 4.dp.toPx()
+                    val backH = h * 0.34f
+                    val frontH = h * 0.62f
+                    val budH = 15.dp.toPx()
                     onDrawBehind { // kt_check:ignore (CacheDrawScope member)
                         drawRect(brush = sky)
                         drawRect(brush = sun)
-                        drawPath(hills, Color(0xFF9DB07A), alpha = 0.55f)
-                        drawRect(Color(0xFF7E9A5A), topLeft = Offset(0f, h * 0.7f), size = Size(w, soilTop - h * 0.7f))
-                        drawRect(brush = soil, topLeft = Offset(0f, soilTop), size = Size(w, h - soilTop))
-                        // Dense little blooms once the bed is full.
-                        for (j in 0 until bed.extra) {
-                            val c = Offset(w * bed.ex[j], h * 0.7f + (soilTop - h * 0.7f) * 0.2f + (h - soilTop) * 0.7f * bed.ey[j])
-                            drawCircle(GardenPetals[bed.ec[j]], radius = 1.8.dp.toPx() * bed.er[j], center = c, alpha = 0.9f)
+                        drawRect(brush = earth, topLeft = Offset(0f, earthTop), size = Size(w, h - earthTop))
+                        clipRect(top = groundTop - 2.dp.toPx()) {
+                            for (i in washes.indices) {
+                                val rr = w * wash.r[i]
+                                scale(scaleX = 1f, scaleY = 0.35f, pivot = washCenters[i]) {
+                                    drawCircle(washes[i], radius = rr, center = washCenters[i])
+                                }
+                            }
                         }
-                        for (i in 0 until bed.n) {
-                            val baseX = w * bed.x[i]
-                            val baseY = soilTop + (h - soilTop) * (0.15f + 0.6f * bed.ground[i])
-                            val stemH = (baseY - h * 0.16f) * bed.tall[i]
-                            val tipX = baseX + stemH * sin(Math.toRadians(bed.tilt[i].toDouble())).toFloat()
-                            val tipY = baseY - stemH
-                            drawLine(Color(0xFF557A3A), Offset(baseX, baseY), Offset(tipX, tipY), strokeWidth = stemW, cap = StrokeCap.Round)
-                            val midX = (baseX + tipX) * 0.5f
-                            val midY = (baseY + tipY) * 0.5f + stemH * 0.12f
-                            rotate(degrees = 35f * bed.leaf[i], pivot = Offset(midX, midY)) {
-                                drawOval(
-                                    Color(0xFF6E9448),
-                                    topLeft = Offset(midX - (if (bed.leaf[i] > 0f) 0f else leafLen), midY - leafLen * 0.28f),
-                                    size = Size(leafLen, leafLen * 0.56f)
-                                )
-                            }
-                            val pr = petalBase * bed.bloom[i]
-                            val petalColor = GardenPetals[bed.color[i]]
-                            val k = bed.petals[i]
-                            for (q in 0 until k) {
-                                val a = q * (6.2831855f / k) + bed.tilt[i] * 0.05f
-                                drawCircle(petalColor, radius = pr, center = Offset(tipX + cos(a) * pr * 0.95f, tipY + sin(a) * pr * 0.95f))
-                            }
-                            drawCircle(Color(0xFF8A5A1E), radius = pr * 0.62f, center = Offset(tipX, tipY))
-                            drawCircle(Color(0xFFF7D77A), radius = pr * 0.28f, center = Offset(tipX - pr * 0.15f, tipY - pr * 0.15f), alpha = 0.8f)
+                        // Back half of the bed: smaller, a little hazy.
+                        for (k in 0 until bed.frontFrom) {
+                            val i = bed.order[k]
+                            val img = flowers[bed.kind[i]] ?: continue
+                            val d = bed.depth[i]
+                            val baseY = groundTop + bedDepth * (0.08f + 0.9f * d)
+                            val fh = (backH + (frontH - backH) * d) * bed.size[i]
+                            drawGardenFlower(img, w * bed.x[i], baseY, fh, bed.tilt[i], bed.flip[i], 0.78f + 0.22f * d)
+                        }
+                        drawRect(brush = haze)
+                        // Past the sixtieth flower: small blooms of the same flowers, close to the earth.
+                        for (j in 0 until bed.extra) {
+                            val img = flowers[bed.ek[j]] ?: continue
+                            val baseY = groundTop + bedDepth * (0.25f + 0.75f * bed.ey[j])
+                            drawGardenFlower(img, w * bed.ex[j], baseY, budH * bed.es[j] * (0.8f + 0.4f * bed.ey[j]), 0f, bed.eflip[j], 0.95f)
+                        }
+                        for (k in bed.frontFrom until bed.order.size) {
+                            val i = bed.order[k]
+                            val img = flowers[bed.kind[i]] ?: continue
+                            val d = bed.depth[i]
+                            val baseY = groundTop + bedDepth * (0.08f + 0.9f * d)
+                            val fh = (backH + (frontH - backH) * d) * bed.size[i]
+                            drawGardenFlower(img, w * bed.x[i], baseY, fh, bed.tilt[i], bed.flip[i], 1f)
                         }
                     }
                 }

@@ -51,12 +51,22 @@ If the workflow is missing, check step 9 of the upload guide. If your branch is 
 
 This APK is debug-signed for personal testing, not a Play Store release. GitHub debug keys may change across runs. If updating fails, **export a local JSON backup before uninstalling**, reinstall, then restore. Never upload signing keys, passwords or tokens.
 
+## New in v3.2
+
+- **Lamp-lit aisle opening:** on a cold start you arrive in a quiet library aisle at dusk. A brass lamp at the far end glows, the view drifts slowly down the aisle, one book lights up and slides out toward you, and "Leafwhirl · Books that know you" fades in. About 3.8 seconds, tap to skip. The paintings are prepared before it starts and heavy start-up work waits for it, so it stays smooth. With **Calm motion**, it is a short cross-fade.
+- **Room view:** triple-tap an empty part of any painted room. Everything in front fades away, the camera drifts slowly across the whole painting, the room comes alive, and then storybook magic blooms in: floating books, pages flying like birds, glowing paper cranes, koi of light and more, different in every room. Double-tap (or Back) to return to exactly where you were.
+- **Hand-painted Pharmacy:** the feelings are hand-painted glass bottles with readable parchment tags, on a sunlit window shelf by day and in a walnut apothecary cabinet at night. The "Lighter days" garden and the secret prescription's leaves are hand-painted too.
+- **Full painting first:** a Pharmacy story now opens with its whole painting on screen, uncropped, before the story begins. Tap the header to see it again.
+- **More natural read-aloud:** Leafwhirl picks the best voice on your phone (including Google's natural online voices when you're connected), with a voice picker and natural pauses.
+- **Classier starlight** in the lamp-chain Easter egg.
+- **Backup:** finding the secret room is now kept in your backup file.
+- **Removed:** quiet rain and fireplace sounds.
+
 ## New in v3.1
 
-- **Leaf-swirl opening:** on a cold start, a ring of small gold and green leaves swirls in around the Leafwhirl wordmark on parchment, with "Books that know you" beneath, then fades into the app (about 1.4 seconds; tap to skip). The app loads underneath at the same time, so nothing waits for it. It does not replay on rotation or when you come back to the app. With **Calm motion**, it is a short fade. On Android 12 and later, the system splash uses the same parchment colour, so there is no white flash.
 - **"Today's dose" widget:** long-press your home screen → Widgets → Leafwhirl → **Today's dose**. A parchment slip with a wax seal shows one Book Pharmacy pocket dose a day: the feeling, the title and its one-line takeaway. It changes shortly after midnight (and when you open the app on a new day). Tap it to open the Pharmacy tab.
 - **Predictive back:** on Android 13 and later (with predictive back on; standard on Android 15+), the book sheet on the Bookshelf and the Reading Desk shrink and round slightly as you drag the back gesture, so you can see where you are going. Let go to close, or drag back to cancel. Calm motion uses a simple fade.
-- Also in v3.1: an online dictionary fallback, read aloud, quiet rain and fireplace sounds, and four new painted rooms (Mountain Cabin, Seaside Reading Porch, Kyoto Tea Room and Night Train Cabin).
+- Also in v3.1: an online dictionary fallback, read aloud and four new painted rooms (Mountain Cabin, Seaside Reading Porch, Kyoto Tea Room and Night Train Cabin).
 
 ## Included V2 features
 

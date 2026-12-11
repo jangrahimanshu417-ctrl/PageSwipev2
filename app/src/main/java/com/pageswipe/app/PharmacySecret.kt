@@ -4,7 +4,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +29,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -53,6 +52,7 @@ import kotlin.math.sin
 // v3.1.0 Easter egg "Secret prescription": typing "leafwhirl" in the Pharmacy's "Type how you feel" box unrolls a
 // parchment slip, "Rx: one leaf swirl, taken whenever needed", then a short gold-leaf storm (32 leaves, precomputed,
 // one Canvas, ~2.2 s) swirls out of it and fades. Tap anywhere to close. calmMotion: the slip fades in, no storm.
+// v3.2.0: the leaves are hand-painted gold leaf (lw_leaf_1..5: maple, willow, oak, birch, ginkgo) in a soft glow.
 // ---------------------------------------------------------------------------------------------------------------
 
 internal const val SECRET_PRESCRIPTION_TEXT = "Rx: one leaf swirl, taken whenever needed"
@@ -70,11 +70,9 @@ private val SecretGold = Color(0xFFC9A253)
 private const val STORM_LEAVES = 32
 private const val STORM_MS = 2200
 
-private val StormColors: Array<Color> = arrayOf(
-    Color(0xFFE2C27A), Color(0xFFC9A253), Color(0xFFF3D98B), Color(0xFFB8862F), Color(0xFFEBC66B)
-)
+private const val STORM_KINDS = 5
 
-/** The storm's leaves, made once: direction, reach, swirl, spin, size, colour and a small start delay. */
+/** The storm's leaves, made once: direction, reach, swirl, spin, size and a small start delay (leaf i is kind i % 5). */
 private class LeafStorm {
     val angle = FloatArray(STORM_LEAVES)
     val reach = FloatArray(STORM_LEAVES)
@@ -83,7 +81,7 @@ private class LeafStorm {
     val spin = FloatArray(STORM_LEAVES)
     val start = FloatArray(STORM_LEAVES)
     val size = FloatArray(STORM_LEAVES)
-    val color = IntArray(STORM_LEAVES)
+    val kind = IntArray(STORM_LEAVES)
     val delayAt = FloatArray(STORM_LEAVES)
 
     init {
@@ -96,7 +94,7 @@ private class LeafStorm {
             spin[i] = (if (rnd.nextBoolean()) 1f else -1f) * (220f + 360f * rnd.nextFloat())
             start[i] = rnd.nextFloat() * 360f
             size[i] = 0.7f + 0.6f * rnd.nextFloat()
-            color[i] = rnd.nextInt(StormColors.size)
+            kind[i] = i % STORM_KINDS
             delayAt[i] = rnd.nextFloat() * 0.22f
         }
     }
@@ -117,15 +115,12 @@ internal fun SecretPrescriptionOverlay(calmMotion: Boolean, onDismiss: () -> Uni
     val storm = remember { Animatable(0f) }
     val paperH = remember { mutableIntStateOf(0) }
     val leaves = remember { LeafStorm() }
-    val leaf = remember {
-        // A unit leaf pointing up (length 2, width ~0.9), drawn scaled.
-        val p = Path()
-        p.moveTo(0f, -1f)
-        p.cubicTo(0.55f, -0.55f, 0.5f, 0.45f, 0f, 1f)
-        p.cubicTo(-0.5f, 0.45f, -0.55f, -0.55f, 0f, -1f)
-        p.close()
-        p
-    }
+    val leaf1 = rememberPharmSprite(R.drawable.lw_leaf_1, enabled = !calmMotion)
+    val leaf2 = rememberPharmSprite(R.drawable.lw_leaf_2, enabled = !calmMotion)
+    val leaf3 = rememberPharmSprite(R.drawable.lw_leaf_3, enabled = !calmMotion)
+    val leaf4 = rememberPharmSprite(R.drawable.lw_leaf_4, enabled = !calmMotion)
+    val leaf5 = rememberPharmSprite(R.drawable.lw_leaf_5, enabled = !calmMotion)
+    val leafArt: Array<ImageBitmap?> = remember(leaf1, leaf2, leaf3, leaf4, leaf5) { arrayOf(leaf1, leaf2, leaf3, leaf4, leaf5) }
 
     LaunchedEffect(Unit) {
         if (calmMotion) {
@@ -205,39 +200,66 @@ internal fun SecretPrescriptionOverlay(calmMotion: Boolean, onDismiss: () -> Uni
                 )
             }
             if (!calmMotion) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val t = storm.value
-                    if (t <= 0f || t >= 1f) return@Canvas
-                    val w = size.width
-                    val h = size.height
-                    val cx = w * 0.5f
-                    val cy = h * 0.5f
-                    val span = if (w < h) w else h
-                    val leafPx = 7.dp.toPx()
-                    val fadeAll = 1f - secretClamp((t - 0.72f) / 0.28f)
-                    for (i in 0 until STORM_LEAVES) {
-                        val u = secretClamp((t - leaves.delayAt[i]) / (1f - leaves.delayAt[i]))
-                        if (u <= 0f) continue
-                        val e = secretEaseOut(u)
-                        val a = leaves.angle[i] + u * 1.6f
-                        val r = span * leaves.reach[i] * e
-                        val sway = sin(u * 9f + leaves.swirlPhase[i]) * span * leaves.swirl[i]
-                        val x = cx + cos(a) * r + sway
-                        val y = cy + sin(a) * r * 0.8f + u * u * h * 0.22f
-                        val alpha = secretClamp(u / 0.08f) * fadeAll
-                        if (alpha <= 0.01f) continue
-                        val s = leafPx * leaves.size[i]
-                        val tone = StormColors[leaves.color[i]]
-                        withTransform({
-                            translate(x, y)
-                            rotate(leaves.start[i] + leaves.spin[i] * u, Offset.Zero)
-                            scale(s * 0.62f, s, Offset.Zero)
-                        }) {
-                            drawPath(leaf, tone, alpha = alpha)
-                            drawLine(SecretRod, Offset(0f, -0.8f), Offset(0f, 0.9f), strokeWidth = 0.08f, alpha = alpha * 0.55f)
+                Spacer(
+                    Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val w = size.width
+                            val h = size.height
+                            val cx = w * 0.5f
+                            val cy = h * 0.5f
+                            val span = if (w < h) w else h
+                            val glowR = span * 0.62f
+                            val glow = Brush.radialGradient(
+                                0f to Color(0x8CF3D98B),
+                                0.45f to Color(0x33E2B95A),
+                                1f to Color(0x00E2B95A),
+                                center = Offset(cx, cy),
+                                radius = glowR
+                            )
+                            // Each painted leaf is drawn about its centre, 26 dp tall at size 1.
+                            val leafH = 26.dp.toPx()
+                            val scales = FloatArray(STORM_KINDS)
+                            val corners = arrayOfNulls<Offset>(STORM_KINDS)
+                            for (k in 0 until STORM_KINDS) {
+                                val img = leafArt[k]
+                                if (img != null && img.height > 0) {
+                                    scales[k] = leafH / img.height.toFloat()
+                                    corners[k] = Offset(-img.width / 2f, -img.height / 2f)
+                                }
+                            }
+                            onDrawBehind { // kt_check:ignore (CacheDrawScope member)
+                                val t = storm.value
+                                if (t <= 0f || t >= 1f) return@onDrawBehind
+                                val fadeAll = 1f - secretClamp((t - 0.72f) / 0.28f)
+                                val glowA = secretClamp(t / 0.12f) * fadeAll
+                                if (glowA > 0.01f) drawCircle(glow, radius = glowR, center = Offset(cx, cy), alpha = glowA)
+                                for (i in 0 until STORM_LEAVES) {
+                                    val k = leaves.kind[i]
+                                    val img = leafArt[k] ?: continue
+                                    val corner = corners[k] ?: continue
+                                    val u = secretClamp((t - leaves.delayAt[i]) / (1f - leaves.delayAt[i]))
+                                    if (u <= 0f) continue
+                                    val e = secretEaseOut(u)
+                                    val a = leaves.angle[i] + u * 1.6f
+                                    val r = span * leaves.reach[i] * e
+                                    val sway = sin(u * 9f + leaves.swirlPhase[i]) * span * leaves.swirl[i]
+                                    val x = cx + cos(a) * r + sway
+                                    val y = cy + sin(a) * r * 0.8f + u * u * h * 0.22f
+                                    val alpha = secretClamp(u / 0.08f) * fadeAll
+                                    if (alpha <= 0.01f) continue
+                                    val sc = scales[k] * leaves.size[i]
+                                    withTransform({
+                                        translate(x, y)
+                                        rotate(leaves.start[i] + leaves.spin[i] * u, Offset.Zero)
+                                        scale(sc, sc, Offset.Zero)
+                                    }) {
+                                        drawImage(img, topLeft = corner, alpha = alpha)
+                                    }
+                                }
+                            }
                         }
-                    }
-                }
+                )
             }
         }
     }
