@@ -408,8 +408,8 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
                         role = Role.Button
                     ) { onTap() }
                     .drawWithCache {
-                        val line = Stroke(width = 1.1f * density)
-                        val mouth = Stroke(width = 0.9f * density, cap = StrokeCap.Round)
+                        val line = Stroke(width = 1.1f * this@drawWithCache.density)
+                        val mouth = Stroke(width = 0.9f * this@drawWithCache.density, cap = StrokeCap.Round)
                         onDrawBehind { // kt_check:ignore (CacheDrawScope member)
                             val land = landAt.floatValue
                             val wave = when {
