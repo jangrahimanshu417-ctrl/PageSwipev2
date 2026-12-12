@@ -675,7 +675,8 @@ private fun ShelfBottle(
     }
     val tagTop = bottleTop + hb * shelfNeckFor(shapeNo) - 4f * geom.tagU * TAG_LOOP_SCALE
     val tagTextW = geom.tagTextW[feeling.key] ?: (geom.slot - 2f * geom.tagInsetX)
-    val stateText = if (readCount <= 0) "New" else "$readCount read"
+    // v3.2.1: never announce how often a feeling was opened.
+    val stateText = if (readCount <= 0) "New" else ""
     val hitTop = (bottleTop - lift - with(localDensity) { 6.dp.toPx() }).coerceIn(0f, (cellH - 1f).coerceAtLeast(0f))
     val hitHDp = with(localDensity) { (cellH - hitTop).coerceAtLeast(1f).toDp() }
 
@@ -837,7 +838,7 @@ private fun ShelfBottle(
                 .height(hitHDp)
                 .semantics {
                     contentDescription = feeling.label
-                    stateDescription = stateText
+                    if (stateText.isNotEmpty()) stateDescription = stateText
                 }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },

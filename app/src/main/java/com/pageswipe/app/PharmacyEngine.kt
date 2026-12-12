@@ -114,7 +114,18 @@ internal object PharmacyEngine {
                 val story = PharmacyLibrary.parseStory(s, k, i) ?: continue
                 if (story.id.startsWith("fresh-")) continue
                 if (!seenIds.add(story.id)) continue
-                list.add(story)
+                list.add(
+                    PharmacyStory(
+                        id = story.id,
+                        title = story.title,
+                        source = story.source,
+                        paragraphs = story.paragraphs,
+                        takeaway = story.takeaway,
+                        tryThis = story.tryThis,
+                        isDose = story.isDose,
+                        isArrival = true,
+                    )
+                )
             }
             val label = o.optString("label").trim()
             if (label.isNotEmpty()) labels[k] = label
@@ -194,6 +205,17 @@ internal object PharmacyEngine {
         PharmacyLibrary.noteRecent(context, story.id)
     }
 
+    // v3.2.1: ids of pack stories handed over while still unread in this app session ("New arrival" line).
+    private val newArrivals: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /** True while a downloaded-pack story is being read for the first time (this session). */
+    fun isNewArrival(id: String): Boolean = id in newArrivals
+
+    private fun arrivalPlan(story: PharmacyStory): PharmacyPlan {
+        if (story.isArrival) newArrivals.add(story.id)
+        return PharmacyPlan(story, false)
+    }
+
     /**
      * The plan for the next tap on [feeling]:
      * - unread items first (never a repeat until every library and pack item of the feeling was read);
@@ -207,7 +229,11 @@ internal object PharmacyEngine {
         val seen: Set<String> = prefs.getStringSet(SEEN_PREFIX + feeling.key, null) ?: emptySet()
         val last = prefs.getString(LAST_PREFIX + feeling.key, null)
         val unread = feeling.stories.filter { it.id !in seen && it.id != avoidId && it.id != last }
+        // v3.2.1: unread stories from downloaded packs come first, so a new month's stories are met straight away.
+        val arrivals = unread.filter { it.isArrival }
         if (doseOnly) {
+            val arrivalDoses = arrivals.filter { it.isDose }
+            if (arrivalDoses.isNotEmpty()) return arrivalPlan(arrivalDoses[kotlin.random.Random.nextInt(arrivalDoses.size)])
             val doses = unread.filter { it.isDose }
             if (doses.isNotEmpty()) return PharmacyPlan(doses[kotlin.random.Random.nextInt(doses.size)], false)
             val lruDose = leastRecent(context, feeling, feeling.stories.filter { it.isDose }, avoidId)
@@ -217,8 +243,13 @@ internal object PharmacyEngine {
             return if (freshAvailable) PharmacyPlan(null, true) else PharmacyPlan(leastRecent(context, feeling, feeling.stories, avoidId), false)
         }
         val slot = taps % 3
-        if (freshAvailable && slot == 1 && !doseOnly) return PharmacyPlan(null, true)
         val wantDose = slot == 2
+        if (arrivals.isNotEmpty()) {
+            var fresh = arrivals.filter { it.isDose == wantDose }
+            if (fresh.isEmpty()) fresh = arrivals
+            return arrivalPlan(fresh[kotlin.random.Random.nextInt(fresh.size)])
+        }
+        if (freshAvailable && slot == 1 && !doseOnly) return PharmacyPlan(null, true)
         var pool = unread.filter { it.isDose == wantDose }
         if (pool.isEmpty()) pool = unread
         return PharmacyPlan(pool[kotlin.random.Random.nextInt(pool.size)], false)

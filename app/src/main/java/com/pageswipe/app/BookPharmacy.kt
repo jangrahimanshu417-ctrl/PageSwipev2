@@ -91,6 +91,8 @@ internal class PharmacyStory(
     val isDose: Boolean = false,
     /** v3.0.0: written on the phone by FreshStories (id "fresh-<feeling>-<timestamp>"). */
     val isFresh: Boolean = false,
+    /** v3.2.1: arrived in a downloaded story pack (StoryPacks); unread arrivals are handed over first. */
+    val isArrival: Boolean = false,
 ) {
     val words: Int = paragraphs.sumOf { morningWordCount(it) } + morningWordCount(takeaway) + morningWordCount(tryThis)
 }
@@ -515,6 +517,9 @@ internal fun PharmacyStoryReader(
     val closed = remember { booleanArrayOf(false) }
     val switching = remember { booleanArrayOf(false) }
     var celebrating by remember { mutableStateOf(false) }
+    // v3.3.0: after the celebration the reader hands over to the garden, where the new flower is planted.
+    var planting by remember { mutableStateOf(false) }
+    var gardenShown by remember { mutableStateOf(false) }
     var readerHidden by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     // v3.2.0: a story with a painting (the Pharmacy tab) opens with the whole painting (PharmacyGrow.kt): it grows
@@ -556,7 +561,8 @@ internal fun PharmacyStoryReader(
         while (true) {
             delay(1000L)
             val now = SystemClock.elapsedRealtime()
-            if (resumed) activeMs[0] += (now - last).coerceIn(0L, 2_000L)
+            // v3.3.0: time spent in the celebration / the garden afterwards is not reading time.
+            if (resumed && !celebrating && !planting) activeMs[0] += (now - last).coerceIn(0L, 2_000L)
             last = now
         }
     }
@@ -609,7 +615,7 @@ internal fun PharmacyStoryReader(
     fun celebrate() {
         if (closed[0] || celebrating) return
         // v3.1.0: one more flower in the "Lighter days" garden (PharmacyGarden.kt).
-        LighterDays.record(context, moodKey)
+        LighterDays.record(context, moodKey, story.title)
         logTimed()
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         celebrating = true
@@ -905,12 +911,32 @@ internal fun PharmacyStoryReader(
                     onDismiss = { sharing = false }
                 )
             }
+            // v3.3.0: the garden is composed under the celebration once it covers the reader (held still while the
+            // celebration plays), so the celebration's fade-out reveals the hillside and the new flower grows there.
+            // Closing the garden closes the reader.
+            if (readerHidden && (celebrating || planting)) {
+                GardenScene(
+                    calmMotion = calmMotion,
+                    plant = true,
+                    hold = !planting,
+                    hidden = !(gardenShown || planting),
+                    onClose = { close() }
+                )
+            }
             if (celebrating) {
                 PharmacyCelebration(
                     moodKey = moodKey,
                     calmMotion = calmMotion,
                     onCovered = { readerHidden = true },
-                    onFinished = { close() }
+                    onFading = { gardenShown = true },
+                    onFinished = {
+                        if (readerHidden && !closed[0]) {
+                            planting = true
+                            celebrating = false
+                        } else {
+                            close()
+                        }
+                    }
                 )
             }
         }
@@ -936,11 +962,13 @@ private fun PharmacyStoryBody(
     )
     Spacer(Modifier.height(8.dp))
     val minutes = morningMinutes(story.words)
-    val sourceLine = (if (story.isDose) "Pocket dose  ·  " else "") +
+    val newArrival = PharmacyEngine.isNewArrival(story.id)
+    val sourceLine = (if (newArrival) "New arrival  ·  " else "") +
+        (if (story.isDose) "Pocket dose  ·  " else "") +
         (if (story.source.isNotBlank()) story.source + "  ·  " + minutes + " min" else "$minutes min")
     Text(
         text = sourceLine,
-        color = if (story.isFresh) palette.accentGold else palette.secondaryText,
+        color = if (story.isFresh || newArrival) palette.accentGold else palette.secondaryText,
         fontFamily = FontFamily.Serif,
         fontStyle = FontStyle.Italic,
         fontSize = (textSize - 3f).coerceAtLeast(13f).sp

@@ -51,6 +51,20 @@ If the workflow is missing, check step 9 of the upload guide. If your branch is 
 
 This APK is debug-signed for personal testing, not a Play Store release. GitHub debug keys may change across runs. If updating fails, **export a local JSON backup before uninstalling**, reinstall, then restore. Never upload signing keys, passwords or tokens.
 
+## New in v3.3
+
+- **Your Lighter days garden, to visit:** tap the "Lighter days" card in the Book Pharmacy to step into a hand-painted hillside meadow. Every time a story left you a little lighter, one flower grows there, in its own place for good. The hillside follows the real time of day: misty morning, bright midday, golden afternoon and a moonlit night with fireflies.
+- **Each flower remembers:** tap a flower to see it pressed on a little keepsake card with the day it bloomed and the story you were reading (flowers from before this version remember their day only). It never mentions how you were feeling.
+- **Wander and touch:** drag to walk along the hillside (it drifts slowly by itself when you rest), brush your finger through the flowers and they sway, tap the brass watering can to water them, and look out for butterflies, a sparrow and a bunny who start to visit as the garden grows.
+- **It grows with you:** a stepping-stone path appears at 7 flowers, a lantern at 21, a bench under a cherry tree at 50 and a birdbath at 100.
+- **Planted in front of you:** after "Yes, thanks", the celebration now opens onto the garden and your new flower grows right there. Close it to return to the Pharmacy.
+- **Calm motion** keeps the garden still: no drifting or swaying, and things simply fade in. The garden is part of your backup file.
+
+## New in v3.2.1
+
+- **Kinder Book Pharmacy wording:** the "Your usual" card is gone. The app never tells you which feeling you pick most, the screen reader no longer counts how often a feeling was opened, and the Lighter days garden no longer names the feeling behind a flower.
+- **New stories every month, no app update needed:** stories from the monthly packs (docs/pharmacy/packs) are handed over before anything else, marked "New arrival" in gold the first time you read them. The first pack, pack-2026-12-a, adds 120 new stories (5 for every feeling).
+
 ## New in v3.2
 
 - **Lamp-lit aisle opening:** on a cold start you arrive in a quiet library aisle at dusk. A brass lamp at the far end glows, the view drifts slowly down the aisle, one book lights up and slides out toward you, and "Leafwhirl · Books that know you" fades in. About 3.8 seconds, tap to skip. The paintings are prepared before it starts and heavy start-up work waits for it, so it stays smooth. With **Calm motion**, it is a short cross-fade.

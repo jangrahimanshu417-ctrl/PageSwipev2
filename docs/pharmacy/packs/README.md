@@ -56,3 +56,11 @@ A pack has the same shape as `app/src/main/assets/pharmacy/pharmacy.json` (the `
   publish a new pack with a new `id`.
 - To withdraw a pack, remove its line from `index.json`. Phones delete it at their next check.
 - Keep each pack under 8 MB. Use UTF-8 and check that the JSON is valid before you upload it.
+
+## Monthly packs
+
+- One pack per month, named `pack-YYYY-MM-a` (a second pack in the same month is `-b`). Story ids start with
+  `pYYMMa-<feeling>-` (for example `p2612a-angry-01`).
+- Append each new pack as a new line at the END of `packs` in `index.json`; never remove the older ones unless
+  you want those stories withdrawn from phones.
+- Since v3.2.1 the app hands over unread pack stories before anything else and marks them "New arrival".

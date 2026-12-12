@@ -154,6 +154,7 @@ fun PharmacyTabScreen(
     val shelfY = remember { HashMap<String, Int>() }
     var shelvesY by remember { mutableIntStateOf(0) }
     var garden by remember { mutableStateOf(LighterGarden.EMPTY) }
+    var gardenOpen by rememberSaveable { mutableStateOf(false) }
     var secretOpen by remember { mutableStateOf(false) }
     val busy = remember { booleanArrayOf(false) }
     val writeJob = remember { arrayOfNulls<Job>(1) }
@@ -441,11 +442,11 @@ fun PharmacyTabScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                 } else {
-                    val rightNow: List<Pair<String, String>> = remember(hour, byKey, stats.mostChosen) {
+                    // v3.2.1: no habit labels ("Your usual" was removed). The app never tells a reader which
+                    // feeling they pick most; "Right now" is chosen by the hour alone.
+                    val rightNow: List<Pair<String, String>> = remember(hour, byKey) {
                         val out = ArrayList<Pair<String, String>>()
                         for (k in PharmacyGuide.suggestionsForHour(hour)) if (k in byKey) out.add(Pair(k, ""))
-                        val usual = stats.mostChosen
-                        if (usual != null && usual in byKey && out.none { it.first == usual }) out.add(Pair(usual, "Your usual"))
                         out
                     }
                     if (rightNow.isNotEmpty()) {
@@ -580,10 +581,14 @@ fun PharmacyTabScreen(
 
                     Spacer(Modifier.height(20.dp))
                     // v3.1.0: "Lighter days", one flower per "Yes, thanks" (PharmacyGarden.kt).
+                    // v3.3.0: a still view of the hillside garden; a tap opens it (GardenScene.kt).
                     LighterDaysGarden(
                         palette = palette,
                         garden = garden,
-                        lastFeelingLabel = byKey[garden.lastFeeling]?.label,
+                        onOpen = {
+                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            gardenOpen = true
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(24.dp))
@@ -664,6 +669,16 @@ fun PharmacyTabScreen(
             onToggleFavourite = { toggleFavourite(open.feeling.key, open.story.id) },
             shareFeelingLabel = open.feeling.label,
             originRect = open.origin
+        )
+    }
+
+    if (gardenOpen) {
+        LighterGardenDialog(
+            calmMotion = calmMotion,
+            onClose = {
+                gardenOpen = false
+                statsVersion++
+            }
         )
     }
 

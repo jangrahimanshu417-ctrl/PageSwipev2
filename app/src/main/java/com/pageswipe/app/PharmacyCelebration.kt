@@ -280,6 +280,7 @@ internal fun PharmacyCelebration(
     calmMotion: Boolean,
     onCovered: () -> Unit,
     onFinished: () -> Unit,
+    onFading: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -290,12 +291,14 @@ internal fun PharmacyCelebration(
     val finished = remember { booleanArrayOf(false) }
     val latestCovered by rememberUpdatedState(onCovered)
     val latestFinished by rememberUpdatedState(onFinished)
+    val latestFading by rememberUpdatedState(onFading)
     val rise = with(LocalDensity.current) { 16.dp.toPx() }
 
     LaunchedEffect(Unit) {
         launch { SoftChime.play(context) }
         var start = -1L
         var covered = false
+        var fading = false
         while (true) {
             val now = withFrameNanos { it }
             if (start < 0L) start = now
@@ -306,6 +309,11 @@ internal fun PharmacyCelebration(
                 // The scene is opaque now: drop the dialog's dim so the fade-out reveals the app as it is.
                 runCatching { (view.parent as? DialogWindowProvider)?.window?.setDimAmount(0f) }
                 latestCovered()
+            }
+            // v3.3.0: the fade-out is starting (the Pharmacy reader shows the garden underneath from here).
+            if (!fading && sec >= fadeAt[0]) {
+                fading = true
+                latestFading()
             }
             if (finished[0] || sec >= fadeAt[0] + CEL_FADE) break
         }
