@@ -31,6 +31,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -100,6 +101,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -325,11 +327,13 @@ fun RateBookVibeDialog(
             VerdictBokeh(palette = palette, modifier = Modifier.fillMaxSize())
 
             val cardShape = RoundedCornerShape(28.dp)
+            // v3.4: a phone held sideways lays the verdict out in two columns (book on the left, seals on the right).
+            val twoColumns = LocalScreenShape.current.isShortLandscape
             Column(
                 modifier = Modifier
-                    .widthIn(max = 520.dp)
+                    .widthIn(max = if (twoColumns) 780.dp else 520.dp)
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 18.dp)
+                    .padding(horizontal = 14.dp, vertical = if (twoColumns) 8.dp else 18.dp)
                     .graphicsLayer {
                         val a = appear.value
                         translationY = (1f - a) * 46.dp.toPx()
@@ -356,150 +360,173 @@ fun RateBookVibeDialog(
                     .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    SectionLabel("The verdict / Rate this read", palette, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { if (!sealing) onDismiss() }, modifier = Modifier.size(44.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close without rating", tint = palette.secondaryText)
-                    }
-                }
-
-                VerdictCoverStage(
-                    palette = palette,
-                    book = book,
-                    selected = selected,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (book != null) 196.dp else 120.dp)
-                )
-
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    headline,
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 22.sp,
-                    lineHeight = 27.sp,
-                    color = palette.primaryText,
-                    textAlign = TextAlign.Center,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    subtitle,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = palette.secondaryText,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(18.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    VERDICT_SEALS.forEachIndexed { index, seal ->
-                        WaxSealButton(
-                            seal = seal,
-                            palette = palette,
-                            index = index,
-                            selected = selected == seal.vibe,
-                            dimmed = selected != null && selected != seal.vibe,
-                            onClick = {
-                                if (!sealing) {
-                                    selected = if (selected == seal.vibe) null else seal.vibe
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                val chosen = VERDICT_SEALS.firstOrNull { it.vibe == selected }
-                Box(modifier = Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
-                    if (chosen == null) {
-                        Text(
-                            "Tap a seal to press your verdict.",
-                            fontSize = 12.sp,
-                            color = palette.secondaryText,
-                            textAlign = TextAlign.Center
-                        )
-                    } else {
-                        key(chosen.vibe) {
-                            val reveal = remember { Animatable(0f) }
-                            LaunchedEffect(Unit) {
-                                delay(160L)
-                                reveal.animateTo(1f, tween(420, easing = LinearOutSlowInEasing))
-                            }
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.graphicsLayer {
-                                    alpha = reveal.value
-                                    translationY = (1f - reveal.value) * 10.dp.toPx()
-                                }
-                            ) {
-                                Text(
-                                    chosen.line,
-                                    fontFamily = FontFamily.Serif,
-                                    fontStyle = FontStyle.Italic,
-                                    fontSize = 18.sp,
-                                    color = verdictInkColor(chosen.vibe, palette),
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    "Tap the seal again to undo, or choose another.",
-                                    fontSize = 10.sp,
-                                    color = palette.secondaryText,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1
-                                )
-                            }
+                val header: @Composable () -> Unit = {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        SectionLabel("The verdict / Rate this read", palette, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { if (!sealing) onDismiss() }, modifier = Modifier.size(44.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close without rating", tint = palette.secondaryText)
                         }
                     }
                 }
-
-                AnimatedVisibility(
-                    visible = selected == ShelfVibe.DNF,
-                    enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                    exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
-                ) {
-                    DnfRibbonSlider(
-                        percent = dnfPercent,
-                        onPercentChange = { dnfPercent = it.coerceIn(5, 85) },
-                        pages = book?.pages,
+                val intro: @Composable ColumnScope.(Dp) -> Unit = { stageHeight ->
+                    VerdictCoverStage(
                         palette = palette,
-                        ribbonColor = verdictWaxColor(ShelfVibe.DNF, palette),
+                        book = book,
+                        selected = selected,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 10.dp)
+                            .height(if (book != null) stageHeight else 120.dp)
+                    )
+
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        headline,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 22.sp,
+                        lineHeight = 27.sp,
+                        color = palette.primaryText,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        subtitle,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = palette.secondaryText,
+                        textAlign = TextAlign.Center
                     )
                 }
+                val verdict: @Composable ColumnScope.() -> Unit = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        VERDICT_SEALS.forEachIndexed { index, seal ->
+                            WaxSealButton(
+                                seal = seal,
+                                palette = palette,
+                                index = index,
+                                selected = selected == seal.vibe,
+                                dimmed = selected != null && selected != seal.vibe,
+                                onClick = {
+                                    if (!sealing) {
+                                        selected = if (selected == seal.vibe) null else seal.vibe
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
 
-                Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
 
-                val ready = selected != null
-                val buttonAlpha by animateFloatAsState(if (ready) 1f else 0.4f, tween(250), label = "sealButtonAlpha")
-                GoldButton(
-                    text = when {
-                        sealing -> "Sealed"
-                        selected == ShelfVibe.DNF -> "Seal the verdict · stopped at $dnfPercent%"
-                        else -> "Seal the verdict"
-                    },
-                    onClick = { confirm() },
-                    palette = palette,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { alpha = buttonAlpha }
-                        .semantics { stateDescription = if (ready) "Ready" else "Choose a seal first" },
-                    height = 52.dp,
-                    fontSize = 14
-                )
-                TextButton(onClick = { if (!sealing) onDismiss() }) {
-                    Text("Not now", color = palette.secondaryText, fontSize = 13.sp)
+                    val chosen = VERDICT_SEALS.firstOrNull { it.vibe == selected }
+                    Box(modifier = Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
+                        if (chosen == null) {
+                            Text(
+                                "Tap a seal to press your verdict.",
+                                fontSize = 12.sp,
+                                color = palette.secondaryText,
+                                textAlign = TextAlign.Center
+                            )
+                        } else {
+                            key(chosen.vibe) {
+                                val reveal = remember { Animatable(0f) }
+                                LaunchedEffect(Unit) {
+                                    delay(160L)
+                                    reveal.animateTo(1f, tween(420, easing = LinearOutSlowInEasing))
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.graphicsLayer {
+                                        alpha = reveal.value
+                                        translationY = (1f - reveal.value) * 10.dp.toPx()
+                                    }
+                                ) {
+                                    Text(
+                                        chosen.line,
+                                        fontFamily = FontFamily.Serif,
+                                        fontStyle = FontStyle.Italic,
+                                        fontSize = 18.sp,
+                                        color = verdictInkColor(chosen.vibe, palette),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "Tap the seal again to undo, or choose another.",
+                                        fontSize = 10.sp,
+                                        color = palette.secondaryText,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = selected == ShelfVibe.DNF,
+                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+                    ) {
+                        DnfRibbonSlider(
+                            percent = dnfPercent,
+                            onPercentChange = { dnfPercent = it.coerceIn(5, 85) },
+                            pages = book?.pages,
+                            palette = palette,
+                            ribbonColor = verdictWaxColor(ShelfVibe.DNF, palette),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp)
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    val ready = selected != null
+                    val buttonAlpha by animateFloatAsState(if (ready) 1f else 0.4f, tween(250), label = "sealButtonAlpha")
+                    GoldButton(
+                        text = when {
+                            sealing -> "Sealed"
+                            selected == ShelfVibe.DNF -> "Seal the verdict · stopped at $dnfPercent%"
+                            else -> "Seal the verdict"
+                        },
+                        onClick = { confirm() },
+                        palette = palette,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = buttonAlpha }
+                            .semantics { stateDescription = if (ready) "Ready" else "Choose a seal first" },
+                        height = 52.dp,
+                        fontSize = 14
+                    )
+                    TextButton(onClick = { if (!sealing) onDismiss() }) {
+                        Text("Not now", color = palette.secondaryText, fontSize = 13.sp)
+                    }
+                }
+
+                header()
+                if (twoColumns) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(0.42f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            intro(150.dp)
+                        }
+                        Column(modifier = Modifier.weight(0.58f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            verdict()
+                        }
+                    }
+                } else {
+                    intro(196.dp)
+                    Spacer(Modifier.height(18.dp))
+                    verdict()
                 }
             }
         }

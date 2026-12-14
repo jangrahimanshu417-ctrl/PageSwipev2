@@ -1,6 +1,7 @@
 package com.pageswipe.app
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -36,11 +37,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -142,9 +146,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -153,6 +159,7 @@ import androidx.window.layout.WindowInfoTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -213,6 +220,9 @@ class MainActivity : ComponentActivity() {
         // v3.1/v3.2: the Leafwhirl opening plays on a cold start only (not on rotation, restore or a warm return);
         // the "3 min read" tile goes straight to its passage.
         val showOpening = freshOpen && quickReadSignal.intValue == 0 && LeafwhirlOpening.claimColdStart()
+        // v3.4: light bar icons over the dark opening from the very first frame (no dark-icon flash before Android 12).
+        lastNightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        applySystemBarIcons()
         // v3.1: a new day's "Today's dose" for any home-screen widget (background thread, only when stale).
         TodaysDoseWidget.refreshIfStale(applicationContext)
         setContent {
@@ -229,15 +239,44 @@ class MainActivity : ComponentActivity() {
                 config.screenWidthDp >= 600 ||
                 foldingFeature?.isSeparating == true
 
-            PageSwipeV14App(
-                isUnfolded = isUnfolded,
-                quoteOfTheOpen = quoteOfTheOpen,
-                firstOpenToday = firstOpenToday,
-                morningSignal = morningSignal.intValue,
-                quickReadSignal = quickReadSignal.intValue,
-                pharmacySignal = pharmacySignal.intValue,
-                showOpening = showOpening
-            )
+            // v3.4: one shared description of the window (AdaptiveLayout.kt); rotation and folding re-lay out in place.
+            val screenShape = rememberScreenShape()
+            CompositionLocalProvider(LocalScreenShape provides screenShape) {
+                PageSwipeV14App(
+                    isUnfolded = isUnfolded,
+                    quoteOfTheOpen = quoteOfTheOpen,
+                    firstOpenToday = firstOpenToday,
+                    morningSignal = morningSignal.intValue,
+                    quickReadSignal = quickReadSignal.intValue,
+                    pharmacySignal = pharmacySignal.intValue,
+                    showOpening = showOpening
+                )
+            }
+        }
+    }
+
+    // v3.4: rotation, folding and dark-mode changes no longer recreate the activity (manifest configChanges).
+    // The system-bar icon colour followed the system's dark mode through recreation; keep it in step here.
+    private var lastNightMode = 0
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val night = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (night != lastNightMode) {
+            lastNightMode = night
+            enableEdgeToEdge()
+            applySystemBarIcons()
+        }
+    }
+
+    /** Remembers the resting bar-icon colours and, while the opening plays, shows light icons over it. */
+    private fun applySystemBarIcons() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        LeafwhirlOpening.restingLightStatusBars = controller.isAppearanceLightStatusBars
+        LeafwhirlOpening.restingLightNavigationBars = controller.isAppearanceLightNavigationBars
+        if (LeafwhirlOpening.isPlaying) {
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
         }
     }
 
@@ -363,13 +402,15 @@ fun PageSwipeV14App(
     }
     var tasteOverrides by remember { mutableStateOf(initialBundle.tasteOverrides) }
     // Taste Engine v2: learned once per change of the shelf (likes, skips, DNFs) or of the reader's unmutes.
-    // v3.1: built once synchronously at launch, then rebuilt off the main thread (Dispatchers.Default).
-    var tasteProfile by remember { mutableStateOf(TasteEngine.buildProfile(initialBundle.books, initialBundle.tasteOverrides)) }
+    // v3.4: always built off the main thread (Dispatchers.Default), the first build included: the UI shows at once
+    // with an empty "no signals yet" profile and the deck waits (tasteReady) for the real one, so results are unchanged.
+    var tasteProfile by remember { mutableStateOf(TasteEngine.buildProfile(emptyList(), initialBundle.tasteOverrides)) }
+    var tasteReady by remember { mutableStateOf(false) }
     LaunchedEffect(books, tasteOverrides) {
         val shelf = books
         val chosen = tasteOverrides
-        if (shelf === initialBundle.books && chosen === initialBundle.tasteOverrides) return@LaunchedEffect
         tasteProfile = withContext(Dispatchers.Default) { TasteEngine.buildProfile(shelf, chosen) }
+        tasteReady = true
     }
 
     var activeTab by remember { mutableIntStateOf(0) }
@@ -932,6 +973,8 @@ fun PageSwipeV14App(
     LaunchedEffect(Unit) {
         // The local deck appears instantly; after the first frame a fresh batch is dealt and the pool topped up.
         delay(1200L)
+        // v3.4: dealing ranks by the taste profile: wait for the first off-main-thread build.
+        snapshotFlow { tasteReady }.first { ready -> ready }
         // v3.2: dealing reshapes the shelf (re-rank, save, recomposition): not while the opening plays.
         LeafwhirlOpening.awaitFinished()
         revealFreshBatch(userAsked = false)
@@ -1043,6 +1086,8 @@ fun PageSwipeV14App(
     }
 
     val colorScheme = remember(palette) { colorSchemeFor(palette) }
+    // v3.4 (AdaptiveLayout.kt): a phone held sideways gets a side rail and one-line header instead of top + bottom bars.
+    val shortLandscape = LocalScreenShape.current.isShortLandscape
     val containerBrush = remember(palette, visualTheme) {
         if (visualTheme.isRoomTheme) {
             // Translucent over the living painted room; cards keep their own opaque surfaces.
@@ -1087,14 +1132,18 @@ fun PageSwipeV14App(
                 tour = roomTour
             )
 
+            // v3.4: a phone held sideways has very little height: a slimmer frame margin there.
             val frameShape = RoundedCornerShape(if (isUnfolded) 26.dp else 22.dp)
+            val frameMargin = if (shortLandscape) 6.dp else if (isUnfolded) 12.dp else 6.dp
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .roomTourFade(roomTour)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(if (isUnfolded) 12.dp else 6.dp)
+                    // v3.4: while the room view shows, the faded UI leaves the accessibility tree (TalkBack).
+                    .roomTourHiddenFromAccessibility(roomTour)
+                    // v3.4: system bars plus a display cutout on the left or right in landscape.
+                    .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+                    .padding(frameMargin)
                     .clip(frameShape)
                     .then(if (visualTheme.isRoomTheme) Modifier.roomPageScrim(palette, visualTheme, roomView) else Modifier.background(containerBrush))
                     .border(1.dp, palette.hairline(0.38f), frameShape)
@@ -1110,25 +1159,13 @@ fun PageSwipeV14App(
                     AppPhase.MAIN_STUDIO -> {
                         // v3.1: the deck is ranked once synchronously, then re-ranked off the main thread; until a new
                         // ranking lands, books already swiped or rated are filtered out of the previous one.
+                        // v3.4: the first ranking runs off the main thread too, once the taste profile is ready
+                        // (null until then: the deck shows a quiet loader instead of an empty state).
                         var rankedRecommendations by remember {
-                            mutableStateOf(
-                                ReadingDnaEngine.rankRecommendations(
-                                    allBooks = books,
-                                    preferredStyles = selectedStyles,
-                                    pacingFilter = pacingFilter,
-                                    moodFilter = moodFilter,
-                                    baselineDna = baselineDna,
-                                    discoverySeed = discoveryCycle,
-                                    tasteProfile = tasteProfile
-                                )
-                            )
+                            mutableStateOf<List<ReadingDnaEngine.RankedBook>?>(null)
                         }
-                        val rankSkipFirst = remember { booleanArrayOf(true) }
-                        LaunchedEffect(books, selectedStyles, pacingFilter, moodFilter, baselineDna, discoveryCycle, tasteProfile) {
-                            if (rankSkipFirst[0]) {
-                                rankSkipFirst[0] = false
-                                return@LaunchedEffect
-                            }
+                        LaunchedEffect(books, selectedStyles, pacingFilter, moodFilter, baselineDna, discoveryCycle, tasteProfile, tasteReady) {
+                            if (!tasteReady) return@LaunchedEffect
                             val shelf = books
                             val styles = selectedStyles
                             val pace = pacingFilter
@@ -1148,10 +1185,11 @@ fun PageSwipeV14App(
                                 )
                             }
                         }
+                        val deckLoading = rankedRecommendations == null
                         val recommendations = remember(rankedRecommendations, books) {
                             val current = HashMap<String, BookVolume>(books.size * 2)
                             for (b in books) current[b.id] = b
-                            rankedRecommendations.mapNotNull { r ->
+                            (rankedRecommendations ?: emptyList()).mapNotNull { r ->
                                 val latest = current[r.book.id] ?: return@mapNotNull null
                                 when {
                                     latest.vibe != ShelfVibe.UNRATED || latest.isDismissed -> null
@@ -1331,17 +1369,30 @@ fun PageSwipeV14App(
                                         }
                                     }
                                 ),
-                                lamp = if (visualTheme.isRoomTheme) brassLamp else null
+                                lamp = if (visualTheme.isRoomTheme) brassLamp else null,
+                                compact = shortLandscape
                             )
 
+                            // v3.4: phone held sideways: the tabs move to a slim rail on the left, the page keeps the height.
+                            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            if (shortLandscape) {
+                                StudioNavRail(
+                                    palette = palette,
+                                    activeTab = activeTab,
+                                    onSelectTab = { activeTab = it },
+                                    forYouCount = recommendations.size,
+                                    shelfCount = wantList.size
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .fillMaxWidth()
+                                    .fillMaxHeight()
                                     .nestedScroll(roomScroll.connection)
                             ) {
                                 when (activeTab) {
                                     0 -> ForYouRecommendationsTab(
+                                        loading = deckLoading,
                                         calmMotion = calmMotion,
                                         palette = palette,
                                         isUnfolded = isUnfolded,
@@ -1687,8 +1738,9 @@ fun PageSwipeV14App(
                                     modifier = Modifier.align(Alignment.BottomStart)
                                 )
                             }
+                            }
 
-                            StudioBottomBar(
+                            if (!shortLandscape) StudioBottomBar(
                                 palette = palette,
                                 isUnfolded = isUnfolded,
                                 activeTab = activeTab,
@@ -1710,7 +1762,8 @@ fun PageSwipeV14App(
                                 books = books,
                                 onSaveFriend = { friend -> extras = extras.withFriend(friend) },
                                 onRemoveFriend = { code -> extras = extras.withoutFriend(code) },
-                                onDismiss = { tasteMatchOpen = false }
+                                onDismiss = { tasteMatchOpen = false },
+                                learningNote = TasteEngine.confidenceNote(tasteProfile)
                             )
                         }
                     }
@@ -1927,7 +1980,9 @@ fun StudioTopBar(
     onLoadBackup: () -> Unit,
     roomMenu: ReadingRoomMenu? = null,
     lamp: (@Composable () -> Unit)? = null,
-    calmMotion: Boolean = false
+    calmMotion: Boolean = false,
+    // v3.4: phone held sideways: one slim line (no strap line), so the page keeps its height.
+    compact: Boolean = false
 ) {
     // v3.0 Easter egg: five taps (or a long press) on the wordmark, or the menu signature, open the ex-libris.
     var signatureOpen by remember { mutableStateOf(false) }
@@ -1938,24 +1993,31 @@ fun StudioTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 12.dp),
+                .padding(
+                    start = 18.dp,
+                    end = 14.dp,
+                    top = if (compact) 5.dp else 14.dp,
+                    bottom = if (compact) 5.dp else 12.dp
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 PageSwipeWordmark(
                     palette = palette,
-                    fontSize = if (isUnfolded) 26.sp else 24.sp,
+                    fontSize = if (compact) 22.sp else if (isUnfolded) 26.sp else 24.sp,
                     onSecret = { signatureOpen = true }
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "YOUR PERSONAL READING ROOM",
-                    fontSize = 9.sp,
-                    letterSpacing = 2.sp,
-                    color = palette.accentGold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (!compact) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "YOUR PERSONAL READING ROOM",
+                        fontSize = 9.sp,
+                        letterSpacing = 2.sp,
+                        color = palette.accentGold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (isUnfolded) {
@@ -1966,19 +2028,21 @@ fun StudioTopBar(
                     Text(
                         "The next chapter is yours.",
                         fontFamily = FontFamily.Serif,
-                        fontSize = 21.sp,
+                        fontSize = if (compact) 17.sp else 21.sp,
                         color = palette.primaryText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "DISCOVER / COLLECT / GET LOST",
-                        fontSize = 9.sp,
-                        letterSpacing = 2.sp,
-                        color = palette.accentGold,
-                        maxLines = 1
-                    )
+                    if (!compact) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "DISCOVER / COLLECT / GET LOST",
+                            fontSize = 9.sp,
+                            letterSpacing = 2.sp,
+                            color = palette.accentGold,
+                            maxLines = 1
+                        )
+                    }
                 }
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                     TopBarActions(
@@ -2595,6 +2659,83 @@ private fun FloatingNavPill(
     }
 }
 
+/**
+ * v3.4: the same five tabs as [FloatingNavPill], stacked in a slim rail on the left for a phone held sideways
+ * (the page keeps all of its little height). Each item is at least 56 dp tall and the full rail wide.
+ */
+@Composable
+private fun StudioNavRail(
+    palette: ThemePalette,
+    activeTab: Int,
+    onSelectTab: (Int) -> Unit,
+    forYouCount: Int,
+    shelfCount: Int,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(88.dp)
+            .padding(start = 6.dp, end = 2.dp, top = 4.dp, bottom = 6.dp)
+            .background(palette.elevatedSurface, shape)
+            .border(1.dp, palette.hairline(0.42f), shape)
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        val cell = Modifier
+            .fillMaxWidth()
+            .height(58.dp)
+        NavPillItem(
+            palette = palette,
+            label = "For You",
+            icon = Icons.Outlined.AutoStories,
+            selected = activeTab == 0,
+            badgeCount = forYouCount,
+            onClick = { onSelectTab(0) },
+            modifier = cell
+        )
+        PharmacyNavItem(
+            palette = palette,
+            selected = activeTab == AppTabs.PHARMACY,
+            onClick = { onSelectTab(AppTabs.PHARMACY) },
+            modifier = cell
+        )
+        MatchmakerNavItem(
+            palette = palette,
+            selected = activeTab == AppTabs.MATCHMAKER,
+            onClick = { onSelectTab(AppTabs.MATCHMAKER) },
+            raised = false,
+            modifier = cell
+        )
+        NavPillItem(
+            palette = palette,
+            label = "Reading DNA",
+            icon = Icons.Outlined.Psychology,
+            selected = activeTab == AppTabs.READING_DNA,
+            badgeCount = 0,
+            onClick = { onSelectTab(AppTabs.READING_DNA) },
+            modifier = cell
+        )
+        ShelfLandingSlot(
+            state = LocalSwipeLanding.current,
+            accent = navSelectedColor(palette),
+            modifier = cell
+        ) {
+            NavPillItem(
+                palette = palette,
+                label = "Bookshelf",
+                icon = Icons.Outlined.FavoriteBorder,
+                selected = activeTab == AppTabs.BOOKSHELF || activeTab == AppTabs.ADD_BOOKS,
+                badgeCount = shelfCount,
+                onClick = { onSelectTab(4) },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
 private fun navSelectedColor(palette: ThemePalette): Color =
     if (palette.isDarkTheme) palette.accentHighlight else palette.accentGold
 
@@ -2665,7 +2806,9 @@ private fun MatchmakerNavItem(
     palette: ThemePalette,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // v3.4: false in the side rail, where the gold square sits in line instead of rising above the bar.
+    raised: Boolean = true
 ) {
     val squareShape = RoundedCornerShape(13.dp)
     val brush = remember(palette) {
@@ -2681,8 +2824,8 @@ private fun MatchmakerNavItem(
     ) {
         Box(
             modifier = Modifier
-                .offset(y = (-12).dp)
-                .size(44.dp)
+                .offset(y = if (raised) (-12).dp else 0.dp)
+                .size(if (raised) 44.dp else 36.dp)
                 .shadow(8.dp, squareShape)
                 .clip(squareShape)
                 .background(brush)
@@ -2702,7 +2845,7 @@ private fun MatchmakerNavItem(
         }
         Text(
             "Matchmaker",
-            modifier = Modifier.offset(y = (-8).dp),
+            modifier = Modifier.offset(y = if (raised) (-8).dp else 2.dp),
             fontSize = 10.sp,
             lineHeight = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -2798,7 +2941,30 @@ fun MatchmakerTab(
     var genre by remember { mutableStateOf<BookThemeStyle?>(null) }
     var shuffleSeed by remember { mutableIntStateOf(0) }
 
-    val pool = remember(books, pace, genre, tasteProfile) { OnePickMatchmaker.eligible(books, pace, genre, tasteProfile) }
+    // v3.4: the pool is scored off the main thread (it runs the Taste Engine over every unrated book). Until a new
+    // pool lands, books swiped or rated since are dropped from the previous one.
+    var scoredPool by remember { mutableStateOf<List<BookVolume>?>(null) }
+    LaunchedEffect(books, pace, genre, tasteProfile) {
+        val shelf = books
+        val p = pace
+        val g = genre
+        val profile = tasteProfile
+        scoredPool = withContext(Dispatchers.Default) { OnePickMatchmaker.eligible(shelf, p, g, profile) }
+    }
+    val pool: List<BookVolume> = remember(scoredPool, books) {
+        val scored = scoredPool
+        if (scored == null) {
+            emptyList<BookVolume>()
+        } else {
+            val current = HashMap<String, BookVolume>(books.size * 2)
+            for (b in books) current[b.id] = b
+            scored.mapNotNull { b ->
+                val latest = current[b.id] ?: return@mapNotNull null
+                if (latest.vibe != ShelfVibe.UNRATED || latest.isDismissed) null else latest
+            }
+        }
+    }
+    val poolReady = scoredPool != null
     val freshFirst: List<BookVolume> = remember(pool, freshIds) {
         if (freshIds.isEmpty()) {
             emptyList<BookVolume>()
@@ -2808,16 +2974,30 @@ fun MatchmakerTab(
             pool.filter { it.id in order }.sortedBy { order[it.id] ?: 0 }
         }
     }
+    // v3.4: the pick on screen stays while it is still in the (re-scored) pool; "another pick" or a rating moves on.
+    val pickMemoId = remember { arrayOfNulls<String>(1) }
+    val pickMemoSeed = remember { intArrayOf(-1) }
     val pick = remember(pool, freshFirst, shuffleSeed) {
-        if (freshFirst.isNotEmpty()) freshFirst[shuffleSeed % freshFirst.size] else OnePickMatchmaker.choose(pool, tasteProfile)
+        val keptId = if (pickMemoSeed[0] == shuffleSeed) pickMemoId[0] else null
+        val kept = if (keptId != null) pool.firstOrNull { it.id == keptId } else null
+        val chosen = kept
+            ?: if (freshFirst.isNotEmpty()) freshFirst[shuffleSeed % freshFirst.size] else OnePickMatchmaker.choose(pool, tasteProfile)
+        pickMemoId[0] = chosen?.id
+        pickMemoSeed[0] = shuffleSeed
+        chosen
     }
     // A thin pace + genre fetches new books for it on its own (once per combination).
-    val poolThin = pool.size < 4
+    val poolThin = poolReady && pool.size < 4
     LaunchedEffect(pace, genre, poolThin) {
         if (poolThin && onFindMore != null) onFindMore(genre, pace, false)
     }
 
-    if (pick == null) {
+    if (!poolReady) {
+        // The first scoring takes a moment: a quiet flipbook instead of an empty "nothing fits" card.
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            FlipbookLoader(palette = palette, size = 40.dp)
+        }
+    } else if (pick == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
                 modifier = Modifier
@@ -3000,7 +3180,9 @@ fun ForYouRecommendationsTab(
     freshRows: List<FreshCard> = emptyList(),
     mixControl: (@Composable () -> Unit)? = null,
     // v3.0: the Book Pharmacy card of the Today strip.
-    onOpenPharmacy: (() -> Unit)? = null
+    onOpenPharmacy: (() -> Unit)? = null,
+    // v3.4: the first ranking is still on its way (a quiet loader, never the "nothing matches" card).
+    loading: Boolean = false
 ) {
     val top = recommendations.firstOrNull()
     val next = recommendations.getOrNull(1)
@@ -3059,8 +3241,10 @@ fun ForYouRecommendationsTab(
             modifier = m
         )
     }
+    // v3.4: a phone held sideways keeps the strip in the scrolling column, never above the card.
+    val todayOnTop = isUnfolded && !LocalScreenShape.current.isShortLandscape
     val header: @Composable ColumnScope.() -> Unit = {
-        if (!isUnfolded) today(Modifier)
+        if (!todayOnTop) today(Modifier)
         // v2.6.1: Blind Date is a masquerade-mask toggle in the Filters row (the big card took too much room).
         // v3.0: Comfort ↔ Adventure leads that same tidy row.
         DiscoveryFilterPanel(
@@ -3111,9 +3295,13 @@ fun ForYouRecommendationsTab(
         }
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (isUnfolded) today(Modifier.padding(start = 22.dp, end = 22.dp, top = 12.dp, bottom = 2.dp))
+            if (todayOnTop) today(Modifier.padding(start = 22.dp, end = 22.dp, top = 12.dp, bottom = 2.dp))
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if (top == null) {
+                if (top == null && loading) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        FlipbookLoader(palette = palette, size = 40.dp)
+                    }
+                } else if (top == null) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                         Column(
                             modifier = Modifier
@@ -3317,7 +3505,82 @@ fun BookDiscoveryLayout(
     val shownReason = if (isWrapped) BlindDate.wrappedReason(matchLabel.substringBefore(" · ").let { if (it.endsWith("match")) it else "$it match" }) else reason
     // v3.1 Reading DNA: how long this card is on top, so a left swipe can be weighed without extra taps.
     LaunchedEffect(book.id) { SwipeDwell.shown(book.id) }
-    if (isUnfolded) {
+    val shortLandscape = LocalScreenShape.current.isShortLandscape
+    if (shortLandscape) {
+        // v3.4 phone held sideways: the compact card and its three actions on the left half, always in view
+        // (they scroll only with very large text); filters, the dossier and the rows scroll on the right half.
+        val leftScroll = rememberScrollState()
+        val rightScroll = rememberScrollState()
+        LaunchedEffect(book.id) {
+            rightScroll.scrollTo(0)
+            SwipeDwell.watchDetails(book.id) { rightScroll.value }
+        }
+        Row(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .weight(0.5f)
+                    .fillMaxHeight()
+                    .verticalScroll(leftScroll)
+                    .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SwipeableBookHero(
+                    palette = palette,
+                    isUnfolded = false,
+                    book = book,
+                    nextBook = nextBook,
+                    matchLabel = matchLabel,
+                    isNextInSeries = isNextInSeries,
+                    onSwipeRight = onWantToRead,
+                    onSwipeLeft = onNotInterested,
+                    blind = blind,
+                    onUnwrapped = onUnwrapped,
+                    hideNextTitle = hideNextTitle,
+                    pageCurl = pageCurl,
+                    calmMotion = calmMotion,
+                    compact = true
+                )
+                ThreeOptionActionButtons(
+                    palette = palette,
+                    onNotInterested = onNotInterested,
+                    onAlreadyRead = onAlreadyRead,
+                    onWantToRead = onWantToRead,
+                    height = 48.dp
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(0.5f)
+                    .fillMaxHeight()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rightScroll)
+                        .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    topContent()
+                    belowActions()
+                    DossierHeading(palette = palette, compact = true)
+                    StoryCard(palette = palette, book = book, modifier = Modifier.fillMaxWidth())
+                    ReadingFitCard(palette = palette, book = book, reason = shownReason, modifier = Modifier.fillMaxWidth())
+                    RatingsDeskCard(palette = palette, book = book, stacked = true, modifier = Modifier.fillMaxWidth())
+                    if (!isWrapped) {
+                        FindOnPlayBooksButton(book = book, palette = palette, modifier = Modifier.fillMaxWidth())
+                    }
+                    extraContent()
+                }
+                ScrollRail(
+                    state = rightScroll,
+                    palette = palette,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 6.dp, top = 10.dp, bottom = 10.dp)
+                )
+            }
+        }
+    } else if (isUnfolded) {
         val leftScroll = rememberScrollState()
         val rightScroll = rememberScrollState()
         LaunchedEffect(book.id) {
@@ -3533,7 +3796,9 @@ fun SwipeableBookHero(
     onUnwrapped: () -> Unit = {},
     hideNextTitle: Boolean = false,
     pageCurl: Boolean = false,
-    calmMotion: Boolean = false
+    calmMotion: Boolean = false,
+    // v3.4: phone held sideways: a smaller cover beside the title block, so card and actions fit without scrolling.
+    compact: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -3575,8 +3840,8 @@ fun SwipeableBookHero(
     val isWrapped = blind?.wrapped == true
     val showPaper = blind != null && blind.paperVisible
     val showCover = blind == null || blind.tear.value > 0f
-    val coverWidth = if (isUnfolded) 168.dp else 150.dp
-    val coverHeight = if (isUnfolded) 248.dp else 222.dp
+    val coverWidth = if (compact) 100.dp else if (isUnfolded) 168.dp else 150.dp
+    val coverHeight = if (compact) 148.dp else if (isUnfolded) 248.dp else 222.dp
 
     fun unwrapNow() {
         val wrap = blind ?: return
@@ -3730,7 +3995,7 @@ fun SwipeableBookHero(
         }
     }
 
-    val haloSize = if (isUnfolded) 300.dp else 272.dp
+    val haloSize = if (compact) 164.dp else if (isUnfolded) 300.dp else 272.dp
     val pacingText = book.pacing.ifBlank { book.pacingCategory().label }
     val pitch = remember(book.id) { pitchLineFor(book) }
 
@@ -3932,9 +4197,11 @@ fun SwipeableBookHero(
                 PillChip(label = matchLabel, palette = palette)
             }
 
+            // v3.4: the cover on its halo, and the title block, are shared by the stacked card and the compact
+            // side-by-side card (phone held sideways).
+            val coverStage: @Composable (Modifier) -> Unit = { stageModifier ->
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
+                modifier = stageModifier
                     .height(haloSize),
                 contentAlignment = Alignment.Center
             ) {
@@ -3985,7 +4252,81 @@ fun SwipeableBookHero(
                     )
                 }
             }
+            }
 
+            val detailsBlock: @Composable () -> Unit = {
+            if (isWrapped) {
+                BlindDateTag(book = book, palette = palette)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        book.title,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = if (compact) 22.sp else 30.sp,
+                        lineHeight = if (compact) 27.sp else 36.sp,
+                        color = palette.primaryText,
+                        maxLines = if (compact) 2 else 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(book.author, fontSize = 13.sp, color = palette.secondaryText, maxLines = 2)
+                }
+
+                WrapRow {
+                    PillChip(label = book.style.label, palette = palette)
+                    if (book.pages > 0) PillChip(label = "${book.pages} pages", palette = palette)
+                    PillChip(label = pacingText, palette = palette)
+                    if (isNextInSeries) {
+                        PillChip(label = "Next in series", palette = palette, selected = true)
+                    }
+                }
+                // v2.7 Your Time on Cards: this reader's own estimate.
+                TimeForYouLine(book = book, palette = palette)
+
+                if (pitch.isNotBlank() && !compact) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.dp)
+                                .fillMaxHeight()
+                                .background(palette.accentGold)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            pitch,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            color = palette.primaryText.copy(alpha = 0.92f),
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            }
+
+            if (compact) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    coverStage(Modifier.width(haloSize))
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (isWrapped) {
+                            OutlineButton(
+                                text = "Unwrap",
+                                onClick = { unwrapNow() },
+                                palette = palette,
+                                icon = Icons.Rounded.CardGiftcard,
+                                height = 48.dp,
+                                fontSize = 12
+                            )
+                        }
+                        detailsBlock()
+                    }
+                }
+            } else {
+                coverStage(Modifier.fillMaxWidth())
             if (isWrapped) {
                 OutlineButton(
                     text = "Unwrap",
@@ -4023,55 +4364,7 @@ fun SwipeableBookHero(
                 }
             }
 
-            if (isWrapped) {
-                BlindDateTag(book = book, palette = palette)
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        book.title,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 30.sp,
-                        lineHeight = 36.sp,
-                        color = palette.primaryText,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(book.author, fontSize = 13.sp, color = palette.secondaryText, maxLines = 2)
-                }
-
-                WrapRow {
-                    PillChip(label = book.style.label, palette = palette)
-                    if (book.pages > 0) PillChip(label = "${book.pages} pages", palette = palette)
-                    PillChip(label = pacingText, palette = palette)
-                    if (isNextInSeries) {
-                        PillChip(label = "Next in series", palette = palette, selected = true)
-                    }
-                }
-                // v2.7 Your Time on Cards: this reader's own estimate.
-                TimeForYouLine(book = book, palette = palette)
-
-                if (pitch.isNotBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(2.dp)
-                                .fillMaxHeight()
-                                .background(palette.accentGold)
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            pitch,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
-                            color = palette.primaryText.copy(alpha = 0.92f),
-                            modifier = Modifier.padding(vertical = 2.dp)
-                        )
-                    }
-                }
+                detailsBlock()
             }
         }
     }
@@ -4339,7 +4632,8 @@ fun ThreeOptionActionButtons(
     palette: ThemePalette,
     onNotInterested: () -> Unit,
     onAlreadyRead: () -> Unit,
-    onWantToRead: () -> Unit
+    onWantToRead: () -> Unit,
+    height: Dp = 52.dp
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -4350,7 +4644,7 @@ fun ThreeOptionActionButtons(
             onClick = onNotInterested,
             palette = palette,
             modifier = Modifier.weight(1f),
-            height = 52.dp,
+            height = height,
             fontSize = 12,
             maxLines = 2
         )
@@ -4359,7 +4653,7 @@ fun ThreeOptionActionButtons(
             onClick = onAlreadyRead,
             palette = palette,
             modifier = Modifier.weight(1f),
-            height = 52.dp,
+            height = height,
             fontSize = 12,
             maxLines = 2
         )
@@ -4368,7 +4662,7 @@ fun ThreeOptionActionButtons(
             onClick = onWantToRead,
             palette = palette,
             modifier = Modifier.weight(1f),
-            height = 52.dp,
+            height = height,
             fontSize = 12,
             maxLines = 2
         )
@@ -4399,9 +4693,10 @@ fun ReadingDnaAndPersonalityTab(
             .sortedByDescending { TasteEngine.isFavourite(it) }
     }
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        // v3.4: a comfortable reading column on tablets and unfolded screens (lines stay well under ~80 characters).
         LazyColumn(
             modifier = Modifier
-                .widthIn(max = 760.dp)
+                .widthIn(max = 660.dp)
                 .fillMaxWidth()
                 .fillMaxHeight(),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
@@ -4936,14 +5231,16 @@ fun PostCalibrationSearchAndAddTab(
         out
     }
 
+    // v3.4: a phone held sideways keeps the search header to one short block so results have room.
+    val shortLandscape = LocalScreenShape.current.isShortLandscape
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
                 .widthIn(max = 760.dp)
                 .fillMaxWidth()
                 .fillMaxHeight()
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 18.dp, vertical = if (shortLandscape) 8.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(if (shortLandscape) 8.dp else 14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -4951,13 +5248,15 @@ fun PostCalibrationSearchAndAddTab(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SectionLabel("Add books / Multi-source search", palette)
-                    SerifHeading("Search any book", palette, fontSize = 24)
-                    Text(
-                        "Searches Google Books & Open Library in parallel with spoiler-free synopses.",
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = palette.secondaryText
-                    )
+                    SerifHeading("Search any book", palette, fontSize = if (shortLandscape) 20 else 24)
+                    if (!shortLandscape) {
+                        Text(
+                            "Searches Google Books & Open Library in parallel with spoiler-free synopses.",
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = palette.secondaryText
+                        )
+                    }
                 }
                 Spacer(Modifier.width(10.dp))
                 OutlineButton(
@@ -4965,7 +5264,7 @@ fun PostCalibrationSearchAndAddTab(
                     onClick = onImportCsvOrList,
                     palette = palette,
                     icon = Icons.Rounded.UploadFile,
-                    height = 38.dp,
+                    height = 48.dp,
                     fontSize = 11
                 )
             }

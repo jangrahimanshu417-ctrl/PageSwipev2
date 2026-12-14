@@ -79,6 +79,56 @@ class GardenMathTest {
     }
 
     @Test
+    fun phoneLandscapeCoversTheWidthAndCropsTheSkyFirst() {
+        // Portrait and tablets: the plate fills the height, no vertical pan.
+        assertEquals(2400f, GardenMath.plateH(1080f, 2400f), 0.01f)
+        assertEquals(0f, GardenMath.windowTopMax(2400f, 2400f), 0f)
+        val tab = GardenMath.plateH(2560f, 1600f)
+        assertEquals(GardenMath.windowTopMin(1600f, tab), GardenMath.windowTopMax(1600f, tab), 0f)
+        assertEquals(1f, GardenMath.plateZoom(2560f, 1600f), 0f)
+        assertEquals(1f, GardenMath.plateZoom(1600f, 2560f), 0f)
+        // Phone landscape: closer than cover-fit; the window moves between the sky cut and the bottom edge.
+        val zoom = GardenMath.plateZoom(2400f, 1080f)
+        assertTrue("zoom $zoom", zoom >= 1.35f && zoom <= 1.5f)
+        val ph = GardenMath.plateH(2400f, 1080f)
+        assertEquals(1600f * zoom, ph, 0.01f)
+        assertTrue(GardenMath.isZoomed(1080f, ph))
+        assertEquals(GardenMath.SKY_CUT, GardenMath.windowTopMin(1080f, ph), 0.0001f)
+        assertEquals(1f - 1080f / ph, GardenMath.windowTopMax(1080f, ph), 0.0001f)
+        val open = GardenMath.openTop(1080f, ph, -1f)
+        assertEquals(GardenMath.OPEN_TOP_ZOOMED, open, 0.0001f)
+        assertTrue(open >= GardenMath.windowTopMin(1080f, ph) && open <= GardenMath.windowTopMax(1080f, ph))
+        // Gliding to the can (the can chip) brings it into the window.
+        val withCan = GardenMath.openTop(1080f, ph, GardenMath.CAN_Y)
+        assertTrue(GardenMath.CAN_Y <= withCan + 1080f / ph)
+    }
+
+    @Test
+    fun theCanStaysOnTheMeadowAndItsSpotRoundTrips() {
+        assertTrue(GardenMath.canOnMeadow(GardenMath.CAN_X, GardenMath.CAN_Y))
+        // Let go in the sky, the stream or off the plate: it lands back on the meadow.
+        val tries = floatArrayOf(0.5f, 0.05f, 0.95f, 0.7f, 0.0f, 1.2f, 0.4f, 0.99f, 0.72f, 0.45f)
+        var k = 0
+        while (k < tries.size) {
+            val x = GardenMath.canClampX(tries[k], tries[k + 1])
+            val y = GardenMath.canClampY(x, tries[k + 1])
+            assertTrue("($x, $y) off the meadow", GardenMath.canOnMeadow(x, y))
+            assertTrue(x <= 0.80f && y < 1f)
+            k += 2
+        }
+        val raw = GardenMath.formatCanPos(0.61234f, 0.88f)
+        assertEquals("0.6123,0.88", raw)
+        val back = GardenMath.parseCanPos(raw)!!
+        assertEquals(0.6123f, back[0], 0.0001f)
+        assertEquals(0.88f, back[1], 0.0001f)
+        assertNull(GardenMath.parseCanPos(null))
+        assertNull(GardenMath.parseCanPos("garden"))
+        assertNull(GardenMath.parseCanPos("0.5"))
+        val fixed = GardenMath.parseCanPos("0.95,0.10")!!
+        assertTrue(GardenMath.canOnMeadow(fixed[0], fixed[1]))
+    }
+
+    @Test
     fun timeOfDayMilestonesAndVisitors() {
         assertEquals(GardenMath.BAND_NIGHT, GardenMath.band(4))
         assertEquals(GardenMath.BAND_MORNING, GardenMath.band(5))

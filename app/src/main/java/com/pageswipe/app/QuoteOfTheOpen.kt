@@ -345,10 +345,12 @@ fun QuoteCardDialog(quote: BookQuote, palette: ThemePalette, onDismiss: () -> Un
             // v2.6: hand-torn deckled paper edges and fine grain.
             val shape: Shape = remember { DeckledEdgeShape(seed = 23, depth = 2.5.dp, step = 5.dp) }
             val paperTop = lerp(palette.elevatedSurface, palette.accentGold, if (palette.isDarkTheme) 0.08f else 0.05f)
+            // v3.4: a phone held sideways: a wider, shorter card (it still scrolls if the quote is long).
+            val short = LocalScreenShape.current.isShortLandscape
             Column(
                 modifier = Modifier
-                    .padding(22.dp)
-                    .widthIn(max = 520.dp)
+                    .padding(horizontal = 22.dp, vertical = if (short) 10.dp else 22.dp)
+                    .widthIn(max = if (short) 640.dp else 520.dp)
                     .fillMaxWidth()
                     .heightIn(max = 620.dp)
                     .shadow(24.dp, shape)
@@ -363,8 +365,8 @@ fun QuoteCardDialog(quote: BookQuote, palette: ThemePalette, onDismiss: () -> Un
                         onClick = {}
                     )
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 26.dp, vertical = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = 26.dp, vertical = if (short) 16.dp else 24.dp),
+                verticalArrangement = Arrangement.spacedBy(if (short) 10.dp else 14.dp)
             ) {
                 SectionLabel("Quote of the open", palette)
                 Text(
@@ -421,7 +423,7 @@ fun QuoteCardDialog(quote: BookQuote, palette: ThemePalette, onDismiss: () -> Un
                         palette = palette,
                         icon = Icons.Rounded.Close,
                         modifier = Modifier.weight(1f),
-                        height = 44.dp,
+                        height = 48.dp,
                         fontSize = 12
                     )
                     GoldButton(
@@ -430,7 +432,7 @@ fun QuoteCardDialog(quote: BookQuote, palette: ThemePalette, onDismiss: () -> Un
                         palette = palette,
                         icon = Icons.Rounded.Share,
                         modifier = Modifier.weight(1f),
-                        height = 44.dp,
+                        height = 48.dp,
                         fontSize = 12
                     )
                 }

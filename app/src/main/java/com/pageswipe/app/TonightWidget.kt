@@ -6,6 +6,9 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.util.SizeF
 import android.view.View
 import android.widget.RemoteViews
 
@@ -17,8 +20,12 @@ import android.widget.RemoteViews
 
 class TonightPickWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        val views = TonightWidget.buildViews(context)
-        appWidgetIds.forEach { id -> appWidgetManager.updateAppWidget(id, views) }
+        appWidgetIds.forEach { id -> runCatching { appWidgetManager.updateAppWidget(id, TonightWidget.viewsFor(context, appWidgetManager, id)) } }
+    }
+
+    override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        runCatching { appWidgetManager.updateAppWidget(appWidgetId, TonightWidget.viewsFor(context, appWidgetManager, appWidgetId)) }
     }
 }
 
@@ -61,28 +68,55 @@ object TonightWidget {
         runCatching {
             val manager = AppWidgetManager.getInstance(context) ?: return
             val ids = manager.getAppWidgetIds(ComponentName(context, TonightPickWidget::class.java))
-            if (ids != null && ids.isNotEmpty()) manager.updateAppWidget(ids, buildViews(context))
+            ids?.forEach { id -> runCatching { manager.updateAppWidget(id, viewsFor(context, manager, id)) } }
         }
     }
 
-    fun buildViews(context: Context): RemoteViews {
+    /** v3.4 size-aware views (see WidgetSizing): responsive on Android 12+, chosen from the widget's options before. */
+    fun viewsFor(context: Context, manager: AppWidgetManager, appWidgetId: Int): RemoteViews {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val map = LinkedHashMap<SizeF, RemoteViews>()
+            for (size in WidgetSizing.TONIGHT_BUCKETS) {
+                map[SizeF(size[0], size[1])] = buildViews(context, size[0], size[1])
+            }
+            return RemoteViews(map)
+        }
+        val wh = TodaysDose.optionSize(manager, appWidgetId)
+        return buildViews(context, wh[0], wh[1])
+    }
+
+    fun buildViews(context: Context): RemoteViews = buildViews(context, WidgetSizing.FALLBACK_W, WidgetSizing.FALLBACK_H)
+
+    fun buildViews(context: Context, widthDp: Float, heightDp: Float): RemoteViews {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val title = prefs.getString(KEY_TITLE, null)
         val author = prefs.getString(KEY_AUTHOR, null).orEmpty()
         val why = prefs.getString(KEY_WHY, null).orEmpty()
-        val views = RemoteViews(context.packageName, R.layout.widget_tonight)
+        val plan = WidgetSizing.tonightPlan(widthDp, heightDp)
+        val layout = when (plan.form) {
+            WidgetForm.SHORT -> R.layout.widget_tonight_short
+            WidgetForm.WIDE -> R.layout.widget_tonight_wide
+            WidgetForm.STANDARD -> R.layout.widget_tonight
+        }
+        val views = RemoteViews(context.packageName, layout)
+        views.setInt(R.id.widget_title, "setMaxLines", plan.titleLines)
+        if (plan.bodyLines > 0) views.setInt(R.id.widget_why, "setMaxLines", plan.bodyLines)
+        if (plan.form != WidgetForm.SHORT) {
+            views.setViewVisibility(R.id.widget_label, if (plan.showLabel) View.VISIBLE else View.GONE)
+        }
+        val whyRoom = plan.bodyLines > 0
         if (title.isNullOrBlank()) {
             views.setTextViewText(R.id.widget_title, "Your next book is waiting")
             views.setTextViewText(R.id.widget_author, "")
             views.setViewVisibility(R.id.widget_author, View.GONE)
             views.setTextViewText(R.id.widget_why, "Open Leafwhirl and tonight's pick will appear here.")
-            views.setViewVisibility(R.id.widget_why, View.VISIBLE)
+            views.setViewVisibility(R.id.widget_why, if (whyRoom) View.VISIBLE else View.GONE)
         } else {
             views.setTextViewText(R.id.widget_title, title)
             views.setTextViewText(R.id.widget_author, if (author.isBlank()) "" else "by $author")
-            views.setViewVisibility(R.id.widget_author, if (author.isBlank()) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_author, if (author.isBlank() || !plan.showSubtitle) View.GONE else View.VISIBLE)
             views.setTextViewText(R.id.widget_why, why)
-            views.setViewVisibility(R.id.widget_why, if (why.isBlank()) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_why, if (why.isBlank() || !whyRoom) View.GONE else View.VISIBLE)
         }
         val open = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP

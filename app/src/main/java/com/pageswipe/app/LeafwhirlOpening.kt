@@ -41,13 +41,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -69,7 +72,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -110,6 +112,13 @@ object LeafwhirlOpening {
 
     /** Start-up work never waits longer than this after the cold start was claimed, however often it restarts. */
     private const val MAX_TOTAL_WAIT_MS = 9_000L
+
+    /**
+     * v3.4: the window's resting bar-icon appearance (set by MainActivity before the first frame, while it already
+     * shows light icons over the opening), restored when the opening leaves. Null: use what was there.
+     */
+    var restingLightStatusBars: Boolean? = null
+    var restingLightNavigationBars: Boolean? = null
 
     /** True while the opening covers the app; other moments (dialogs, little surprises, start-up work) can wait for it. */
     var isPlaying by mutableStateOf(false)
@@ -171,8 +180,19 @@ private const val AISLE_PUSH = 0.10f
 private const val AISLE_CAMERA_END = 2300f
 private const val BOOK_SETTLE = 0.08f
 
+/**
+ * v3.4 landscape / wide windows: the 2:3 paintings are not cover-cropped to a thin slice. The painting stands in
+ * the centre at full height (only [FRAMED_VISIBLE_H] of it shown, so it still fills top to bottom), its left and
+ * right edges feathered into a soft, darkened, enlarged copy of itself that fills the rest of the screen.
+ */
+private const val FRAMED_MIN_ASPECT = 1.0f
+private const val FRAMED_VISIBLE_H = 0.86f
+private const val FRAMED_FEATHER = 0.16f
+private const val FRAMED_BACKDROP_ALPHA = 0.36f
+
 /** The title sits in the calm upper part of the book shot. */
 private const val TITLE_BAND = 0.36f
+private const val TITLE_BAND_SHORT = 0.44f
 private const val WORD_RISE_DP = 8f
 
 /** A tap / Back: quick fade. A missing painting (never expected): the same quick fade. */
@@ -290,8 +310,8 @@ fun LeafwhirlOpeningOverlay(calmMotion: Boolean, onFinished: () -> Unit, modifie
         controller?.isAppearanceLightStatusBars = false
         controller?.isAppearanceLightNavigationBars = false
         onDispose {
-            controller?.isAppearanceLightStatusBars = lightStatus
-            controller?.isAppearanceLightNavigationBars = lightNav
+            controller?.isAppearanceLightStatusBars = LeafwhirlOpening.restingLightStatusBars ?: lightStatus
+            controller?.isAppearanceLightNavigationBars = LeafwhirlOpening.restingLightNavigationBars ?: lightNav
         }
     }
 
@@ -315,7 +335,12 @@ fun LeafwhirlOpeningOverlay(calmMotion: Boolean, onFinished: () -> Unit, modifie
         val loaded = art
         if (loaded != null) {
             OpeningScene(art = loaded, clock = clock, timeline = timeline)
-            OpeningTitle(clock = clock, timeline = timeline, modifier = Modifier.align(Alignment.TopCenter))
+            OpeningTitle(
+                clock = clock,
+                timeline = timeline,
+                band = if (LocalScreenShape.current.height == HeightClass.COMPACT) TITLE_BAND_SHORT else TITLE_BAND,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
     }
 }
@@ -340,8 +365,11 @@ private class OpeningArt(
     val mote: ImageBitmap
 )
 
-/** A painting cover-cropped to the screen (fixed for one size); maps painting fractions to screen pixels. */
-private class CoverRect(imageW: Int, imageH: Int, w: Float, h: Float, focusY: Float) {
+/**
+ * A painting cover-cropped to the screen (fixed for one size); maps painting fractions to screen pixels.
+ * [framed]: fitted to the height instead (see FRAMED_*), centred, when that is narrower than the screen.
+ */
+private class CoverRect(imageW: Int, imageH: Int, w: Float, h: Float, focusY: Float, framed: Boolean = false) {
     val drawnW: Float
     val drawnH: Float
     val left: Float
@@ -352,7 +380,9 @@ private class CoverRect(imageW: Int, imageH: Int, w: Float, h: Float, focusY: Fl
     init {
         val iw = imageW.coerceAtLeast(1).toFloat()
         val ih = imageH.coerceAtLeast(1).toFloat()
-        val k = maxOf(w / iw, h / ih)
+        val cover = maxOf(w / iw, h / ih)
+        val fit = h / (ih * FRAMED_VISIBLE_H)
+        val k = if (framed && iw * fit < w) fit else cover
         drawnW = iw * k
         drawnH = ih * k
         left = (w - drawnW) * 0.5f
@@ -391,8 +421,27 @@ private fun OpeningScene(art: OpeningArt, clock: Animatable<Float, AnimationVect
                 val h = size.height
                 // A collapsed window: only the dusk ground (gradients need a real radius).
                 if (w < 2f || h < 2f) return@drawWithCache this.onDrawBehind { drawRect(LeafwhirlOpening.Dusk) }
-                val aisle = CoverRect(art.dim.width, art.dim.height, w, h, AISLE_FOCUS_Y)
-                val shot = CoverRect(art.book.width, art.book.height, w, h, BOOK_FOCUS_Y)
+                val framed = w > h * FRAMED_MIN_ASPECT
+                val aisle = CoverRect(art.dim.width, art.dim.height, w, h, AISLE_FOCUS_Y, framed)
+                val shot = CoverRect(art.book.width, art.book.height, w, h, BOOK_FOCUS_Y, framed)
+                // Framed only when the fitted painting really is narrower than the window.
+                val inFrame = framed && aisle.drawnW < w - 1f
+                val aisleBack = if (inFrame) CoverRect(art.dim.width, art.dim.height, w, h, AISLE_FOCUS_Y) else null
+                val shotBack = if (inFrame) CoverRect(art.book.width, art.book.height, w, h, BOOK_FOCUS_Y) else null
+                val frameMask = if (inFrame) {
+                    Brush.horizontalGradient(
+                        0f to Color.Transparent,
+                        FRAMED_FEATHER to Color.Black,
+                        1f - FRAMED_FEATHER to Color.Black,
+                        1f to Color.Transparent,
+                        startX = aisle.left,
+                        endX = aisle.left + aisle.drawnW
+                    )
+                } else {
+                    null
+                }
+                val frameBounds = Rect(0f, 0f, w, h)
+                val layerPaint = Paint()
                 val lampCenter = Offset(aisle.x(LAMP_X), aisle.y(LAMP_Y))
                 val bookCenter = Offset(shot.x(BOOK_X), shot.y(BOOK_Y))
                 val pxPerDp = 1.dp.toPx()
@@ -404,7 +453,7 @@ private fun OpeningScene(art: OpeningArt, clock: Animatable<Float, AnimationVect
                 // The book shot rises a touch as it settles (within the margin its extra scale gives).
                 val bookDrift = min(14.dp.toPx(), 0.3f * BOOK_SETTLE * min(bookCenter.y, h - bookCenter.y).coerceAtLeast(0f))
 
-                val bloomRadius = w * 0.48f
+                val bloomRadius = if (inFrame) aisle.drawnW * 0.56f else w * 0.48f
                 val bloom = Brush.radialGradient(
                     colors = listOf(Color(0x60FFDCA4), Color(0x2AF2B865), Color(0x00F2B865)),
                     center = lampCenter,
@@ -447,6 +496,22 @@ private fun OpeningScene(art: OpeningArt, clock: Animatable<Float, AnimationVect
                     drawImage(art.book, dstOffset = IntOffset.Zero, dstSize = prime)
                     drawImage(art.mote, dstOffset = IntOffset.Zero, dstSize = prime)
                     drawRect(LeafwhirlOpening.Dusk)
+
+                    // Wide window: the soft, dim, enlarged copy behind the framed painting, following its cross-fades.
+                    if (aisleBack != null && shotBack != null && frameMask != null) {
+                        if (bookA < 1f && fadeIn > 0f) {
+                            if (lit < 1f) {
+                                drawImage(art.dim, dstOffset = aisleBack.dstOffset, dstSize = aisleBack.dstSize, alpha = fadeIn * FRAMED_BACKDROP_ALPHA)
+                            }
+                            if (lit > 0f) {
+                                drawImage(art.lit, dstOffset = aisleBack.dstOffset, dstSize = aisleBack.dstSize, alpha = fadeIn * lit * FRAMED_BACKDROP_ALPHA)
+                            }
+                        }
+                        if (bookA > 0f) {
+                            drawImage(art.book, dstOffset = shotBack.dstOffset, dstSize = shotBack.dstSize, alpha = bookA * FRAMED_BACKDROP_ALPHA)
+                        }
+                        drawIntoCanvas { c -> c.saveLayer(frameBounds, layerPaint) }
+                    }
 
                     if (bookA < 1f && fadeIn > 0f) {
                         val camE = if (moving) easeSine(span(t, 0f, AISLE_CAMERA_END)) else 0f
@@ -504,6 +569,15 @@ private fun OpeningScene(art: OpeningArt, clock: Animatable<Float, AnimationVect
                                 drawOpeningMotes(bookMotes, art.mote, sec, shot, pxPerDp, bookA)
                             }
                         }
+                    }
+
+                    // Wide window: feather the framed painting's left and right edges into the backdrop.
+                    if (aisleBack != null && shotBack != null && frameMask != null) {
+                        drawRect(frameMask, blendMode = BlendMode.DstIn)
+                        drawIntoCanvas { c -> c.restore() }
+                    }
+
+                    if (bookA > 0f) {
                         // Calm, dark sky above the book for the title.
                         drawRect(titleScrim, alpha = bookA)
                     }
@@ -516,7 +590,12 @@ private fun OpeningScene(art: OpeningArt, clock: Animatable<Float, AnimationVect
 
 /** "Leafwhirl", a thin gold rule and "BOOKS THAT KNOW YOU", centred in the calm upper part of the screen. */
 @Composable
-private fun OpeningTitle(clock: Animatable<Float, AnimationVector1D>, timeline: OpeningTimeline, modifier: Modifier = Modifier) {
+private fun OpeningTitle(
+    clock: Animatable<Float, AnimationVector1D>,
+    timeline: OpeningTimeline,
+    band: Float = TITLE_BAND,
+    modifier: Modifier = Modifier
+) {
     val wordmark = remember {
         buildAnnotatedString {
             withStyle(SpanStyle(color = WordmarkPale)) { append("Leaf") }
@@ -527,7 +606,7 @@ private fun OpeningTitle(clock: Animatable<Float, AnimationVector1D>, timeline: 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .fillMaxHeight(TITLE_BAND),
+            .fillMaxHeight(band),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -703,143 +782,4 @@ private fun decodeOpeningBitmap(res: Resources, id: Int, needW: Int, needH: Int)
     bmp
 } catch (_: Throwable) {
     null
-}
-
-// ---------------------------------------------------------------------------
-// Leaf whirl burst (for little moments elsewhere): hand-painted gold leaves (lw_leaf_1..5).
-// ---------------------------------------------------------------------------
-
-private const val LEAF_COUNT = 24
-private const val BURST_SWIRL_END = 950f
-private const val BURST_OUT_START = 1050f
-private const val BURST_END = 1600f
-
-/**
- * A one-shot whirl of painted gold leaves over transparent ground (no backdrop, no wordmark), for little
- * moments elsewhere in the app. Leaves swirl in to a ring around the centre, then drift outward and fade.
- * Calls [onFinished] once. Calm motion: nothing is drawn; it finishes at once.
- */
-@Composable
-fun LeafWhirlBurst(calmMotion: Boolean, onFinished: () -> Unit, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val clock = remember { Animatable(0f) }
-    val latestFinished = rememberUpdatedState(onFinished)
-    val calm = remember { calmMotion }
-    var sprites by remember { mutableStateOf<List<ImageBitmap>?>(null) }
-    LaunchedEffect(Unit) {
-        if (!calm) {
-            val res = context.resources
-            val loaded = withContext(Dispatchers.IO) { loadLeafSprites(res) }
-            if (loaded != null) {
-                sprites = loaded
-                withFrameNanos { }
-                clock.animateTo(BURST_END, tween(durationMillis = BURST_END.toInt(), easing = LinearEasing))
-            }
-        }
-        latestFinished.value()
-    }
-    if (calm) return
-    val leaves = remember { BurstLeaves.create(LEAF_COUNT, seed = 4242) }
-    val loaded = sprites ?: return
-    Spacer(
-        modifier = modifier
-            .fillMaxSize()
-            .drawBehind {
-                val ms = clock.value
-                val t = (ms / BURST_SWIRL_END).coerceIn(0f, 1f)
-                val out = ((ms - BURST_OUT_START) / (BURST_END - BURST_OUT_START)).coerceIn(0f, 1f)
-                val fade = 1f - easeSine(out)
-                if (fade > 0f) {
-                    val cx = size.width * 0.5f
-                    val cy = size.height * 0.46f
-                    val baseR = min(size.width * 0.40f, 210.dp.toPx())
-                    val grow = 1f + 0.9f * FastOutSlowInEasing.transform(out)
-                    val leafH = (baseR * 0.16f).coerceIn(18.dp.toPx(), 30.dp.toPx())
-                    drawBurstLeaves(leaves, loaded, t, cx, cy, baseR * grow, baseR * grow * 0.64f, leafH, fade)
-                }
-            }
-    )
-}
-
-private fun loadLeafSprites(res: Resources): List<ImageBitmap>? {
-    val ids = intArrayOf(R.drawable.lw_leaf_1, R.drawable.lw_leaf_2, R.drawable.lw_leaf_3, R.drawable.lw_leaf_4, R.drawable.lw_leaf_5)
-    val out = ArrayList<ImageBitmap>(ids.size)
-    for (id in ids) {
-        val bmp = decodeOpeningBitmap(res, id, 96, 96) ?: return null
-        out.add(bmp.asImageBitmap())
-    }
-    return out
-}
-
-/** Precomputed per-leaf numbers (parallel arrays: no per-frame allocation). */
-private class BurstLeaves(
-    val count: Int,
-    val angle: FloatArray,
-    val radius: FloatArray,
-    val spin: FloatArray,
-    val delay: FloatArray,
-    val size: FloatArray,
-    val tilt: FloatArray
-) {
-    companion object {
-        fun create(count: Int, seed: Int): BurstLeaves {
-            val rnd = Random(seed)
-            val angle = FloatArray(count)
-            val radius = FloatArray(count)
-            val spin = FloatArray(count)
-            val delay = FloatArray(count)
-            val size = FloatArray(count)
-            val tilt = FloatArray(count)
-            for (i in 0 until count) {
-                angle[i] = TWO_PI_F * i / count + (rnd.nextFloat() - 0.5f) * 0.16f
-                radius[i] = 0.92f + rnd.nextFloat() * 0.16f
-                spin[i] = 1.2f * PI_F + rnd.nextFloat() * PI_F * 0.8f
-                delay[i] = rnd.nextFloat() * 0.22f
-                size[i] = 0.72f + rnd.nextFloat() * 0.46f
-                tilt[i] = (rnd.nextFloat() - 0.5f) * 50f
-            }
-            return BurstLeaves(count, angle, radius, spin, delay, size, tilt)
-        }
-    }
-}
-
-private fun DrawScope.drawBurstLeaves(
-    leaves: BurstLeaves,
-    sprites: List<ImageBitmap>,
-    t: Float,
-    cx: Float,
-    cy: Float,
-    rx: Float,
-    ry: Float,
-    leafH: Float,
-    fade: Float
-) {
-    if (sprites.isEmpty()) return
-    for (i in 0 until leaves.count) {
-        val d = leaves.delay[i]
-        val p = ((t - d) / (1f - d)).coerceIn(0f, 1f)
-        if (p <= 0f) continue
-        val e = FastOutSlowInEasing.transform(p)
-        val rest = 1f - e
-        val a = leaves.angle[i] - leaves.spin[i] * rest
-        val spread = 1f + 1.9f * rest * rest + 0.35f * rest
-        val r = leaves.radius[i] * spread
-        val x = cx + cos(a) * rx * r
-        val y = cy + sin(a) * ry * r
-        // Settled: lying along the ring like a wreath; in flight: tumbling.
-        val rot = a * (180f / PI_F) + leaves.tilt[i] - rest * 420f
-        val sprite = sprites[i % sprites.size]
-        val sw = sprite.width.toFloat()
-        val sh = sprite.height.coerceAtLeast(1).toFloat()
-        val k = leafH * leaves.size[i] * (0.7f + 0.3f * e) / sh
-        val alpha = ((p * 5f).coerceAtMost(1f) * fade).coerceIn(0f, 1f)
-        withTransform({
-            translate(left = x, top = y)
-            rotate(degrees = rot, pivot = Offset.Zero)
-            scale(scaleX = k, scaleY = k, pivot = Offset.Zero)
-            translate(left = -sw * 0.5f, top = -sh * 0.5f)
-        }) {
-            drawImage(sprite, topLeft = Offset.Zero, alpha = alpha)
-        }
-    }
 }

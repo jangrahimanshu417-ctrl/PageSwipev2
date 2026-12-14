@@ -2,30 +2,35 @@ package com.pageswipe.app
 
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -92,11 +97,6 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -109,6 +109,11 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------------------------------------------------------
 // v3.3.0 "Lighter days" becomes a living hillside garden. One hand-painted flower per lighter moment, standing in
@@ -129,9 +134,26 @@ private const val G_BUTTERFLIES = 4
 private const val G_FIREFLIES = GardenMath.MAX_FIREFLIES
 private const val G_SEASON = 7
 private const val G_PETALS = 10
-private const val G_DROPS = 16
-private const val G_GLINTS = 24
+private const val G_POUR = 36
+private const val G_POUR_LIFE = 0.7f
+private const val G_GLINT_GROUPS = 12
+private const val G_GLINT_PER = 3
 private const val G_SPARKLES = 6
+
+// The watering can sprite (lw_g_can, 314 x 245, spout left): where its base stands, the handle it tips about, the
+// rose the water leaves from (fractions of the sprite).
+private const val CAN_ASPECT = 314f / 245f
+private const val CAN_AX = 0.62f
+private const val CAN_AY = 0.965f
+private const val CAN_PIVOT_X = 0.86f
+private const val CAN_PIVOT_Y = 0.22f
+private const val CAN_TIP_X = 0.05f
+private const val CAN_TIP_Y = 0.30f
+/** How high the carried can floats above its shadow on the meadow (fraction of its height, at full lift). */
+private const val CAN_HOVER = 0.85f
+/** The lift of a tap pour in place (a little off the ground, tipped). */
+private const val CAN_TAP_LIFT = 0.3f
+private const val CAN_POUR_TILT = -35f
 
 private val GardenCream = Color(0xFFFFF4DE)
 private val GardenInk = Color(0xFF2A1C10)
@@ -171,16 +193,19 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
     var lastNanos = -1L
 
     // Viewport: the plate is drawn [ph] tall and [pw] = 1.5 × [ph] wide, [top] (<= 0) from the top, panned by [pan].
+    // v3.4: in a window wider than the plate (phone landscape) the plate covers the width and is taller than the
+    // screen: [top] then moves between [topMin] (window on the plate's bottom edge) and [topMax] (sky cropped first).
     var sized = false
     var w = 0f
     var h = 0f
     var pw = 0f
     var ph = 0f
     var top = 0f
+    var topMin = 0f
+    var topMax = 0f
     var pan = 0f
     var panMin = 0f
     var panMax = 0f
-    var insetBottom = 0f
     var placed = false
 
     // The garden.
@@ -207,12 +232,15 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
     // Wandering.
     var dragging = false
     var vel = 0f
+    var velY = 0f
     var lastTouch = 0f
     var driftVel = 0f
     var driftDir = 1f
     var animating = false
     var animFrom = 0f
     var animTo = 0f
+    var animTopFrom = 0f
+    var animTopTo = 0f
     var animAt = 0f
     var animDur = 1f
     var cardOpen = false
@@ -235,18 +263,54 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
     var captionAt = -1f
     var captionDur = 3.5f
 
-    // Watering.
+    // Watering (v3.4): the can stands where he left it (plate coords, [canX], [canY]); picked up it follows the finger
+    // with a soft lag (scene px, [canSx], [canSy]), tips when its spout is over flowers and pours.
     var waterAt = -100f
     var perked = true
-    val dropVx = FloatArray(G_DROPS)
-    val dropVy = FloatArray(G_DROPS)
-    val dropS = FloatArray(G_DROPS)
-    var glintAt = -100f
-    var glints = 0
-    val glintFlower = IntArray(G_GLINTS)
-    val glintDx = FloatArray(G_GLINTS)
-    val glintDy = FloatArray(G_GLINTS)
-    val glintS = FloatArray(G_GLINTS)
+    var canX = GardenMath.CAN_X
+    var canY = GardenMath.CAN_Y
+    /** Carried (finger down on it). */
+    var canHeld = false
+    /** Carried or still settling after being let go: drawn above the meadow at ([canSx], [canSy]). */
+    var canFree = false
+    var canSx = 0f
+    var canSy = 0f
+    var canVx = 0f
+    var canTx = 0f
+    var canTy = 0f
+    var grabDx = 0f
+    var grabDy = 0f
+    var fingerX = 0f
+    var fingerY = 0f
+    var canLift = 0f
+    var tilt = 0f
+    var swing = 0f
+    var pourUntil = -100f
+    var canToWrite = false
+    var canAway = false
+    var canAwayLeft = false
+    var nextWetAt = 0f
+    var lastWetAt = -100f
+    var wetAt = FloatArray(0)
+    val tip = FloatArray(4)
+    // The stream: pooled drops (scene px), born at the rose, flying on a short arc.
+    val pdAt = FloatArray(G_POUR) { -100f }
+    val pdX = FloatArray(G_POUR)
+    val pdY = FloatArray(G_POUR)
+    val pdVx = FloatArray(G_POUR)
+    val pdVy = FloatArray(G_POUR)
+    val pdG = FloatArray(G_POUR)
+    val pdS = FloatArray(G_POUR)
+    var pdNext = 0
+    var emitAcc = 0f
+    // Glistening: a ring of small groups of drops, each on one flower ([glintOf] points a flower at its group).
+    val ggFlower = IntArray(G_GLINT_GROUPS) { -1 }
+    val ggAt = FloatArray(G_GLINT_GROUPS) { -100f }
+    val ggN = IntArray(G_GLINT_GROUPS)
+    val ggDx = FloatArray(G_GLINT_GROUPS * G_GLINT_PER)
+    val ggDy = FloatArray(G_GLINT_GROUPS * G_GLINT_PER)
+    val ggS = FloatArray(G_GLINT_GROUPS * G_GLINT_PER)
+    var ggNext = 0
 
     // Butterflies: 0 wander, 1 approach, 2 settled, 3 leave.
     var butterflies = 0
@@ -329,11 +393,6 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
     val moon: Array<ColorFilter?> = Array(8) { k -> if (k == 0) null else gardenNightFilter(k / 7f, 0f) }
 
     init {
-        for (i in 0 until G_DROPS) {
-            dropVx[i] = -(110f + 90f * rnd.nextFloat())
-            dropVy[i] = -(60f + 70f * rnd.nextFloat())
-            dropS[i] = 0.8f + 0.5f * rnd.nextFloat()
-        }
         for (i in 0 until G_FIREFLIES) {
             fU[i] = rnd.nextFloat()
             fV[i] = rnd.nextFloat()
@@ -363,22 +422,51 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
     fun resize(width: Float, height: Float) {
         if (width <= 0f || height <= 0f) return
         val oldPw = pw
+        val oldPh = ph
+        val oldY0 = if (oldPh > 0f) -top / oldPh else 0f
+        val oldCenter = if (oldPw > 0f) (pan + w / 2f) / oldPw else GardenMath.HEART_X
         w = width
         h = height
-        ph = max(height, width / 1.5f)
-        pw = ph * 1.5f
-        top = height - ph
+        ph = GardenMath.plateH(width, height)
+        pw = ph * GardenMath.PLATE_ASPECT
+        // Short, wide windows: the plate covers the width; the sky is cropped first and a little vertical pan
+        // reaches the rest. Otherwise the plate fills the height exactly (topMin == topMax).
+        topMin = -GardenMath.windowTopMax(height, ph) * ph
+        topMax = -GardenMath.windowTopMin(height, ph) * ph
         // A modest wander: only the part of the hillside around the heart (GardenMath.VIEW_LO … VIEW_HI).
         panMin = GardenMath.VIEW_LO * pw
         panMax = GardenMath.VIEW_HI * pw - width
-        if (panMax < panMin) {
+        if (panMax < panMin && GardenMath.plateZoom(width, height) > 1.001f) {
+            // Phone landscape (zoomed): a gentle wander, from the heart at the plate's right edge (the stream) up to
+            // a quarter screen to the left.
+            panMax = min(pw - width, max(GardenMath.VIEW_HI * pw - width, GardenMath.HEART_X * pw - width / 2f)).coerceAtLeast(0f)
+            panMin = max(0f, min(GardenMath.VIEW_LO * pw, panMax - 0.25f * width))
+        } else if (panMax < panMin) {
             val c = (GardenMath.HEART_X * pw - width / 2f).coerceIn(0f, max(0f, pw - width))
             panMin = c
             panMax = c
         }
-        if (sized && oldPw > 0f) pan = (pan / oldPw * pw).coerceIn(panMin, panMax)
+        if (sized && oldPw > 0f) {
+            // Rotation / fold: keep the same part of the hillside in the middle of the screen.
+            pan = (oldCenter * pw - width / 2f).coerceIn(panMin, panMax)
+            top = (-oldY0 * ph).coerceIn(topMin, topMax)
+            if (canFree) {
+                canSx = canSx / oldPw * pw
+                canSy = canSy / oldPh * ph
+                canTx = canTx / oldPw * pw
+                canTy = canTy / oldPh * ph
+            }
+        } else {
+            top = topMin
+        }
         sized = true
         ensurePlaced()
+    }
+
+    /** Puts the can where he left it last time (plate coords, already on the meadow). */
+    fun setCan(x: Float, y: Float) {
+        canX = GardenMath.canClampX(x, y)
+        canY = GardenMath.canClampY(canX, y)
     }
 
     fun setGarden(garden: LighterGarden, lay: GardenLayout, milestoneSeen: Int, monthOfYear: Int) {
@@ -388,6 +476,7 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         ang = FloatArray(lay.n)
         angV = FloatArray(lay.n)
         perkAt = FloatArray(lay.n) { -100f }
+        wetAt = FloatArray(lay.n) { -100f }
         glintOf = IntArray(lay.n) { -1 }
         level = GardenMath.level(count)
         seen = milestoneSeen
@@ -414,11 +503,32 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         ensurePlaced()
     }
 
-    /** Always opens on the heart of the garden (the path, bench, lantern and the first flowers; concept 1). */
+    /**
+     * Always opens on the heart of the garden (the path, bench, lantern and the first flowers; concept 1), nudged
+     * (by at most a quarter screen) so the watering can is in view when it stands near; otherwise the can chip
+     * shows the way. A short landscape window opens with the horizon near the top.
+     */
     fun ensurePlaced() {
         if (placed || !sized || !loaded) return
         if (layout == null) return
         pan = (GardenMath.HEART_X * pw - w / 2f).coerceIn(panMin, panMax)
+        val ch = GardenMath.canH(canY) * ph
+        val cw = ch * CAN_ASPECT
+        val m = 12f * dpx
+        val lo = canX * pw + (1f - CAN_AX) * cw + m - w
+        val hi = canX * pw - CAN_AX * cw - m
+        var canInView = true
+        if (lo <= hi) {
+            val want = pan.coerceIn(lo, hi)
+            val moved = (want - pan).coerceIn(-0.25f * w, 0.25f * w)
+            pan = (pan + moved).coerceIn(panMin, panMax)
+            if (pan < lo - 1f || pan > hi + 1f) canInView = false
+        }
+        // Zoomed phone landscape keeps its framing (horizon sliver, flowers mid-low) when the can stands below it;
+        // the can chip shows the way.
+        if (canInView && GardenMath.isZoomed(h, ph) && canY > GardenMath.openTop(h, ph, -1f) + h / ph - 0.012f) canInView = false
+        top = -GardenMath.openTop(h, ph, if (canInView) canY else -1f) * ph
+        top = top.coerceIn(topMin, topMax)
         anchorX = pan + w / 2f
         driftDir = -1f
         placed = true
@@ -434,8 +544,10 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
 
     fun wantsFrames(): Boolean {
         if (!calm) return true
-        if (dragging || abs(vel) > 0f || animating || plantPending || revealPending) return true
-        if (pan < panMin || pan > panMax) return true
+        if (dragging || abs(vel) > 0f || abs(velY) > 0f || animating || plantPending || revealPending) return true
+        if (pan < panMin || pan > panMax || top < topMin || top > topMax) return true
+        if (canHeld || canFree || canLift > 0.001f || abs(tilt) > 0.01f || canToWrite) return true
+        if (t - lastWetAt < 3.2f) return true
         if (plateB != null || (plateAt >= 0f && t - plateAt < 0.6f) || (artAt >= 0f && t - artAt < 0.6f)) return true
         if (growAt >= 0f && t < growAt + 1.6f) return true
         if (revealStart >= 0f && t < revealStart + 3.4f) return true
@@ -443,6 +555,9 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         if (t - waterAt < 3.6f) return true
         return false
     }
+
+    /** Water is running: the can is tipped far enough (calmMotion: it does not tip; the spout is simply over flowers). */
+    fun pouring(): Boolean = if (calm) t < pourUntil else tilt < CAN_POUR_TILT * 0.72f
 
     fun captionAlpha(): Float {
         if (captionAt < 0f) return 0f
@@ -464,35 +579,43 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         return gSmooth((t - revealStart - 1.1f) / 1.6f)
     }
 
-    /** Screen-space rectangle of the watering can (left, top, width, height). */
-    fun canW(): Float = min(96f * dpx, w * 0.24f)
-    fun canH(): Float = canW() * 245f / 314f
-    fun canLeft(): Float = w - 14f * dpx - canW()
-    fun canTop(): Float = h - insetBottom - 18f * dpx - canH()
+    // ---- the watering can (scene px = plate px; screen = scene - pan, + top) -------------------------------
 
-    fun canTilt(p: Float): Float {
-        if (calm || p < 0f) return 0f
-        return when {
-            p < 0.45f -> -35f * gSmooth(p / 0.45f)
-            p < 2.1f -> -35f + 1.5f * sin((p - 0.45f) * 7f)
-            p < 2.7f -> -35f * (1f - gSmooth((p - 2.1f) / 0.6f))
-            else -> 0f
-        }
+    /** The can's base point now (scene px): where he left it, or where it is being carried / settling. */
+    fun canBaseX(): Float = if (canFree) canSx else canX * pw
+
+    fun canBaseY(): Float = if (canFree) canSy else canY * ph
+
+    /** Its height (px) before the lift's 1.08: perspective from the meadow point under it. */
+    fun canGroundH(): Float {
+        val y = if (ph > 0f) (canBaseY() / ph).coerceIn(0.42f, 0.99f) else GardenMath.CAN_Y
+        return GardenMath.canH(y) * ph
     }
 
-    /** Where the spout's tip is on screen at can time [p] (written into [out] as x, y). */
-    fun spout(p: Float, out: FloatArray) {
-        val cw = canW()
-        val chh = canH()
-        val px = canLeft() + 0.86f * cw
-        val py = canTop() + 0.22f * chh
-        val vx = -0.83f * cw
-        val vy = 0.08f * chh
-        val a = canTilt(p) * G_RAD
+    /**
+     * The rose (spout tip) in scene px for tilt [deg], written to [tip] 0, 1; the pour direction (unit) to 2, 3.
+     * Mirrors [drawGardenCan]'s transform.
+     */
+    fun canTip(deg: Float) {
+        val ch0 = canGroundH()
+        val ch = ch0 * (1f + 0.08f * canLift)
+        val cw = ch * CAN_ASPECT
+        val dx = canBaseX()
+        val dy = canBaseY() - canLift * CAN_HOVER * ch0
+        val px = dx + (CAN_PIVOT_X - CAN_AX) * cw
+        val py = dy + (CAN_PIVOT_Y - CAN_AY) * ch
+        val vx = (CAN_TIP_X - CAN_PIVOT_X) * cw
+        val vy = (CAN_TIP_Y - CAN_PIVOT_Y) * ch
+        val a = deg * G_RAD
         val c = cos(a)
         val s = sin(a)
-        out[0] = px + vx * c - vy * s
-        out[1] = py + vx * s + vy * c
+        val rx = vx * c - vy * s
+        val ry = vx * s + vy * c
+        tip[0] = px + rx
+        tip[1] = py + ry
+        val len = sqrt(rx * rx + ry * ry)
+        tip[2] = if (len > 0f) rx / len else -1f
+        tip[3] = if (len > 0f) ry / len else 0f
     }
 
     fun headX(lay: GardenLayout, i: Int, fh: Float, a: Float): Float {
@@ -534,23 +657,31 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
     fun dragStart() {
         dragging = true
         vel = 0f
+        velY = 0f
         animating = false
         driftVel = 0f
         lastTouch = t
     }
 
-    fun dragBy(dx: Float, fx: Float, fy: Float) {
+    fun dragBy(dx: Float, dy: Float, fx: Float, fy: Float) {
         val out = (pan <= panMin && dx > 0f) || (pan >= panMax && dx < 0f)
         pan = (pan - if (out) dx * 0.35f else dx).coerceIn(panMin - 0.22f * w, panMax + 0.22f * w)
+        if (topMax > topMin) {
+            // A little vertical pan when the plate is taller than the window (phone landscape).
+            val outY = (top >= topMax && dy > 0f) || (top <= topMin && dy < 0f)
+            top = (top + if (outY) dy * 0.35f else dy).coerceIn(topMin - 0.12f * h, topMax + 0.12f * h)
+        }
         lastTouch = t
         if (!calm) brush(fx, fy, dx)
     }
 
-    fun dragEnd(vx: Float) {
+    fun dragEnd(vx: Float, vy: Float) {
         dragging = false
         val cap = 5200f * dpx / 2.625f
         vel = (-vx).coerceIn(-cap, cap)
         if (abs(vel) < 30f) vel = 0f
+        velY = if (topMax > topMin) vy.coerceIn(-cap, cap) else 0f
+        if (abs(velY) < 30f) velY = 0f
         lastTouch = t
         driftDir = if (pan < (panMin + panMax) / 2f) 1f else -1f
     }
@@ -605,16 +736,85 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         bAt[b] = t
     }
 
+    /** A short pour from where the can stands (a tap on it, or TalkBack's "Water the garden"). */
     fun water(): Boolean {
-        if (t - waterAt < 4.8f) return false
+        if (t - waterAt < 3.2f || canHeld) return false
         waterAt = t
         perked = false
+        lastTouch = t
         return true
     }
 
+    /** Is screen point ([x], [y]) on the can (a generous, at least 56 dp, target)? */
     fun canHit(x: Float, y: Float): Boolean {
-        val m = 10f * dpx
-        return x > canLeft() - m && x < canLeft() + canW() + m && y > canTop() - m && y < canTop() + canH() + m
+        if (!placed || lArt == null) return false
+        val ch = canGroundH()
+        val cw = ch * CAN_ASPECT
+        val bx = canBaseX() - pan
+        val by = canBaseY() + top - canLift * CAN_HOVER * ch
+        val cx = bx + (0.5f - CAN_AX) * cw
+        val cy = by - 0.5f * ch
+        val hw = max(0.5f * cw + 8f * dpx, 28f * dpx)
+        val hh = max(0.5f * ch + 8f * dpx, 28f * dpx)
+        return abs(x - cx) < hw && abs(y - cy) < hh
+    }
+
+    /** The finger came down on the can and moved (or held still): it is lifted and follows the finger. */
+    fun pickUp(fx: Float, fy: Float) {
+        if (!canFree) {
+            canSx = canX * pw
+            canSy = canY * ph
+        }
+        canFree = true
+        canHeld = true
+        canVx = 0f
+        // The finger keeps its hold on the can's body; its shadow (the ground point) drops away below as it lifts.
+        grabDx = (canSx - pan) - fx
+        grabDy = (canSy - canLift * CAN_HOVER * canGroundH() + top) - fy
+        fingerX = fx
+        fingerY = fy
+        canTx = canSx
+        canTy = canSy
+        waterAt = -100f
+        perked = true
+        animating = false
+        vel = 0f
+        velY = 0f
+        driftVel = 0f
+        lastTouch = t
+    }
+
+    fun carryTo(fx: Float, fy: Float) {
+        fingerX = fx
+        fingerY = fy
+        lastTouch = t
+    }
+
+    /** Let go: the can settles on the nearest meadow spot under it, and stays there (persisted by the screen). */
+    fun letGo() {
+        if (!canHeld) return
+        canHeld = false
+        val x = if (pw > 0f) canTx / pw else canX
+        val y = if (ph > 0f) canTy / ph else canY
+        canX = GardenMath.canClampX(x, y)
+        canY = GardenMath.canClampY(canX, y)
+        canTx = canX * pw
+        canTy = canY * ph
+        if (calm) {
+            canFree = false
+            canLift = 0f
+        }
+        canToWrite = true
+        lastTouch = t
+    }
+
+    /** The can chip: glide the meadow to where the can stands. */
+    fun bringCan() {
+        val ch = GardenMath.canH(canY) * ph
+        val tx = canX * pw + (0.5f - CAN_AX) * ch * CAN_ASPECT - w / 2f
+        val ty = -GardenMath.openTop(h, ph, canY) * ph
+        animatePan(tx, ty, 1.1f)
+        lastTouch = t
     }
 
     /** The flower whose head is nearest a tap (front flowers preferred), or -1. */
@@ -654,6 +854,7 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         sequences()
         stepPan(dt)
         stepFlowers(dt)
+        stepCan(dt)
         stepWater()
         if (!calm) {
             stepButterflies(dt)
@@ -668,19 +869,36 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         }
     }
 
-    private fun animatePan(target: Float, seconds: Float) {
+    /** Glides to pan [target] and, in a short landscape window, window top [targetTop] (px, <= 0). */
+    private fun animatePan(target: Float, targetTop: Float, seconds: Float) {
         val to = target.coerceIn(panMin, panMax)
+        val toTop = targetTop.coerceIn(topMin, topMax)
         if (calm || seconds <= 0f) {
             pan = to
+            top = toTop
             animating = false
             return
         }
         animFrom = pan
         animTo = to
+        animTopFrom = top
+        animTopTo = toTop
         animAt = t
         animDur = seconds
         animating = true
         vel = 0f
+        velY = 0f
+    }
+
+    /** The window top (px) that shows plate y [y] (a base point, with the flower or piece above it) comfortably. */
+    private fun topToShow(y: Float, above: Float): Float {
+        if (topMax <= topMin) return top
+        val by = y * ph + top
+        val hy = (y - above) * ph + top
+        var to = top
+        if (by > h - 0.06f * h) to = top - (by - 0.94f * h)
+        if (hy < 0.22f * h) to = top + (0.22f * h - hy)
+        return to.coerceIn(topMin, topMax)
     }
 
     private fun caption(text: String, at: Float, seconds: Float) {
@@ -697,8 +915,9 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
             if (i in 0 until lay.n) {
                 plantIndex = i
                 val fx = lay.x[i] * pw
-                val inView = fx > pan + 0.14f * w && fx < pan + 0.86f * w
-                if (!inView) animatePan(fx - w / 2f, 1.4f)
+                val wantTop = topToShow(lay.y[i], lay.h[i])
+                val inView = fx > pan + 0.14f * w && fx < pan + 0.86f * w && abs(wantTop - top) < 1f
+                if (!inView) animatePan(fx - w / 2f, wantTop, 1.4f)
                 growAt = t + if (calm) 0.3f else if (inView) 0.6f else 1.25f
             } else {
                 growAt = t
@@ -716,7 +935,19 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
                 GardenMath.LEVEL_TREE -> GardenMath.BENCH_X
                 else -> GardenMath.BIRDBATH_X
             }
-            animatePan(fx * pw - w / 2f, 1.3f)
+            val fy = when (level) {
+                GardenMath.LEVEL_PATH -> GardenMath.STONE_Y[5]
+                GardenMath.LEVEL_LANTERN -> GardenMath.LANTERN_Y
+                GardenMath.LEVEL_TREE -> GardenMath.BENCH_Y
+                else -> GardenMath.BIRDBATH_Y
+            }
+            val above = when (level) {
+                GardenMath.LEVEL_LANTERN -> GardenMath.lanternH()
+                GardenMath.LEVEL_TREE -> 0.3f
+                GardenMath.LEVEL_BIRDBATH -> GardenMath.birdbathH()
+                else -> 0.05f
+            }
+            animatePan(fx * pw - w / 2f, topToShow(fy, above), 1.3f)
             caption(GardenMath.milestoneCaption(level), t + 1.3f, 3.5f)
             seenToWrite = level
         }
@@ -727,14 +958,25 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
             val p = (t - animAt) / animDur
             if (p >= 1f) {
                 pan = animTo
+                top = animTopTo
                 animating = false
             } else {
                 pan = gLerp(animFrom, animTo, gSmooth(p))
+                top = gLerp(animTopFrom, animTopTo, gSmooth(p))
             }
             lastTouch = t
             return
         }
+        if (canHeld) {
+            // Carrying the can to the screen's edge walks the meadow along with it.
+            val edge = 44f * dpx
+            var dir = 0f
+            if (fingerX < edge) dir = -(1f - fingerX / edge) else if (fingerX > w - edge) dir = (fingerX - (w - edge)) / edge
+            if (dir != 0f) pan = (pan + dir * 0.4f * w * dt).coerceIn(panMin, panMax)
+            return
+        }
         if (dragging) return
+        stepPanY(dt)
         if (pan < panMin || pan > panMax) {
             val bound = pan.coerceIn(panMin, panMax)
             vel *= exp(-dt * 18f)
@@ -765,6 +1007,181 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         }
     }
 
+    /** The vertical part of a fling / edge spring (only when the plate is taller than the window). */
+    private fun stepPanY(dt: Float) {
+        if (topMax <= topMin) {
+            top = topMin
+            velY = 0f
+            return
+        }
+        if (top < topMin || top > topMax) {
+            val bound = top.coerceIn(topMin, topMax)
+            velY *= exp(-dt * 18f)
+            top += velY * dt
+            top += (bound - top) * (1f - exp(-dt * 11f))
+            if (abs(bound - top) < 0.5f && abs(velY) < 20f) {
+                top = bound
+                velY = 0f
+            }
+            return
+        }
+        if (velY != 0f) {
+            top += velY * dt
+            velY *= exp(-dt * 3.4f)
+            if (abs(velY) < 6f) velY = 0f
+        }
+    }
+
+    // ---- the can: carried with a soft lag, tipped over flowers, settling where it is left ---------------------
+
+    private fun stepCan(dt: Float) {
+        val lay = layout
+        // Lift and follow.
+        if (canHeld) {
+            canTx = fingerX + grabDx + pan
+            canTy = fingerY + grabDy - top + canLift * CAN_HOVER * canGroundH()
+        }
+        if (canFree) {
+            if (calm) {
+                canVx = 0f
+                canSx = canTx
+                canSy = canTy
+            } else {
+                val f = 1f - exp(-dt * 13f)
+                val nx = canSx + (canTx - canSx) * f
+                val ny = canSy + (canTy - canSy) * f
+                val v = if (dt > 0f) (nx - canSx) / dt else 0f
+                canVx += (v - canVx) * (1f - exp(-dt * 10f))
+                canSx = nx
+                canSy = ny
+            }
+        }
+        val tapP = t - waterAt
+        val tapPour = tapP >= 0f && tapP < 2.6f
+        val liftTarget = if (canHeld) 1f else if (tapPour && !calm) CAN_TAP_LIFT else 0f
+        canLift = if (calm) liftTarget else canLift + (liftTarget - canLift) * (1f - exp(-dt * 12f))
+        if (abs(canLift - liftTarget) < 0.002f) canLift = liftTarget
+        if (canFree && !canHeld && canLift <= 0.002f &&
+            abs(canSx - canTx) < 0.6f && abs(canSy - canTy) < 0.6f
+        ) {
+            canFree = false
+            canVx = 0f
+        }
+        // Over flowers? (the untipped spout, so tipping never flickers it on and off)
+        if (canHeld && lay != null && streamScan(lay, false)) pourUntil = t + 0.25f
+        val wantPour = if (canHeld) t < pourUntil else tapP >= 0.2f && tapP < 2.1f
+        if (calm && !canHeld && tapPour) pourUntil = t + 0.1f
+        // Tip (and the gentle swing of a can carried by its handle).
+        val target = if (wantPour) CAN_POUR_TILT + 1.5f * sin(t * 7f) else 0f
+        if (calm) {
+            tilt = 0f
+            swing = 0f
+        } else {
+            tilt += (target - tilt) * (1f - exp(-dt * 7f))
+            if (abs(tilt) < 0.01f && target == 0f) tilt = 0f
+            val sw = if (canHeld) (canVx / (dpx * 60f)).coerceIn(-9f, 9f) else 0f
+            swing += (sw - swing) * (1f - exp(-dt * 6f))
+            if (abs(swing) < 0.01f && sw == 0f) swing = 0f
+        }
+        // Water: the stream's drops, and the flowers under it perk up and glisten, a few at a time.
+        if (lay != null && pouring()) streamScan(lay, true)
+        if (!calm && tilt < CAN_POUR_TILT * 0.72f) {
+            emitAcc += dt * 40f
+            while (emitAcc >= 1f) {
+                emitAcc -= 1f
+                emitDrop()
+            }
+        } else {
+            emitAcc = 0f
+        }
+        // The chip shows when the can is off screen.
+        val ch = canGroundH()
+        val cw = ch * CAN_ASPECT
+        val sx = canBaseX() - pan
+        val sy = canBaseY() + top
+        canAway = !canFree && (sx + (1f - CAN_AX) * cw < 0f || sx - CAN_AX * cw > w || sy < 0.12f * h || sy - ch > h)
+        canAwayLeft = sx < w / 2f
+    }
+
+    /**
+     * Flowers under the stream. With [wet] false: is any flower head near the spout? With [wet] true: they perk
+     * up and glisten (each at most every 1.6 s, one every 0.12 s, so a few at a time).
+     */
+    private fun streamScan(lay: GardenLayout, wet: Boolean): Boolean {
+        canTip(if (wet) tilt + swing else 0f)
+        val ch = canGroundH()
+        val cw = ch * CAN_ASPECT
+        val zx = tip[0] - (if (wet) 0.12f else 0.3f) * cw
+        val zr = (if (wet) 0.42f else 0.6f) * cw
+        val y0 = tip[1] - 0.25f * ch
+        val y1 = tip[1] + 3.2f * ch
+        var found = false
+        for (i in 0 until shown) {
+            val fhApprox = lay.h[i] * ph
+            if (abs(lay.x[i] * pw - zx) > zr + 0.3f * fhApprox) continue
+            if (!flowerVisible(lay, i)) continue
+            val a = flowerAngle(lay, i)
+            val hx = headX(lay, i, fhApprox, a)
+            if (abs(hx - zx) > zr + 0.12f * fhApprox) continue
+            val hy = headY(lay, i, fhApprox, a)
+            if (hy < y0 || hy > y1) continue
+            found = true
+            if (!wet) return true
+            if (t < nextWetAt) return true
+            if (i < wetAt.size && t - wetAt[i] > 1.6f) {
+                wetAt[i] = t
+                if (!calm && i < perkAt.size) perkAt[i] = t
+                glisten(i)
+                nextWetAt = t + 0.12f
+                // A butterfly resting there lifts off from the shower.
+                if (!calm) for (b in 0 until butterflies) if (bFlower[b] == i && (bMode[b] == 1 || bMode[b] == 2)) liftOff(b)
+            }
+        }
+        return found
+    }
+
+    private fun glisten(i: Int) {
+        if (i < 0 || i >= glintOf.size) return
+        val g = ggNext
+        ggNext = (ggNext + 1) % G_GLINT_GROUPS
+        val old = ggFlower[g]
+        if (old >= 0 && old < glintOf.size && glintOf[old] == g) glintOf[old] = -1
+        ggFlower[g] = i
+        ggAt[g] = t
+        ggN[g] = if (rnd.nextFloat() < 0.4f) 3 else 2
+        for (d in 0 until G_GLINT_PER) {
+            val k = g * G_GLINT_PER + d
+            ggDx[k] = (rnd.nextFloat() - 0.5f) * 0.5f
+            ggDy[k] = (rnd.nextFloat() - 0.5f) * 0.35f
+            ggS[k] = 0.7f + 0.6f * rnd.nextFloat()
+        }
+        glintOf[i] = g
+        lastWetAt = t
+    }
+
+    /** One drop from the rose, along the spout with a little spread, on a short arc (pooled, nothing allocated). */
+    private fun emitDrop() {
+        canTip(tilt + swing)
+        val k = pdNext
+        pdNext = (pdNext + 1) % G_POUR
+        val ch = canGroundH()
+        val s = (ch / (80f * dpx)).coerceIn(0.45f, 1.6f)
+        val spread = (rnd.nextFloat() - 0.5f) * 0.45f
+        val c = cos(spread)
+        val sn = sin(spread)
+        val dx = tip[2] * c - tip[3] * sn
+        val dy = tip[2] * sn + tip[3] * c
+        val speed = (70f + 60f * rnd.nextFloat()) * dpx * s
+        val across = (rnd.nextFloat() - 0.5f) * 0.07f * ch
+        pdAt[k] = t
+        pdX[k] = tip[0] - tip[3] * across
+        pdY[k] = tip[1] + tip[2] * across
+        pdVx[k] = dx * speed
+        pdVy[k] = dy * speed
+        pdG[k] = 620f * dpx * s
+        pdS[k] = (0.75f + 0.5f * rnd.nextFloat()) * s
+    }
+
     private fun stepFlowers(dt: Float) {
         if (calm) return
         val lay = layout ?: return
@@ -790,43 +1207,48 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         }
     }
 
+    /** After a tap pour: the visible flowers perk up in a wave from the can; the ~10 nearest it glisten. */
     private fun stepWater() {
         if (perked) return
         val p = t - waterAt
         if (p < (if (calm) 0.15f else 1.6f)) return
         perked = true
         val lay = layout ?: return
-        for (i in 0 until glintOf.size) glintOf[i] = -1
-        glints = 0
-        glintAt = t
-        // The visible flowers perk up left to right; about ten of them glisten.
+        val cx = canX * pw
+        val cy = canY * ph
         var visible = 0
         for (i in 0 until shown) {
             val sx = lay.x[i] * pw - pan
-            if (sx < -20f * dpx || sx > w + 20f * dpx || !flowerVisible(lay, i)) continue
+            val sy = lay.y[i] * ph + top
+            if (sx < -20f * dpx || sx > w + 20f * dpx || sy < 0f || sy - lay.h[i] * ph > h || !flowerVisible(lay, i)) continue
             visible++
-            if (!calm) perkAt[i] = t + 0.5f * gClamp(sx / w)
-        }
-        if (visible == 0) return
-        var picked = 0
-        var guard = 0
-        while (picked < 10 && guard < 400 && glints + 2 <= G_GLINTS) {
-            guard++
-            val i = rnd.nextInt(shown)
-            val sx = lay.x[i] * pw - pan
-            if (sx < 0f || sx > w || glintOf[i] >= 0 || !flowerVisible(lay, i)) continue
-            glintOf[i] = glints
-            val drops = if (rnd.nextFloat() < 0.4f) 3 else 2
-            for (d in 0 until drops) {
-                if (glints >= G_GLINTS) break
-                glintFlower[glints] = i
-                glintDx[glints] = (rnd.nextFloat() - 0.5f) * 0.5f
-                glintDy[glints] = (rnd.nextFloat() - 0.5f) * 0.35f
-                glintS[glints] = 0.7f + 0.6f * rnd.nextFloat()
-                glints++
+            if (!calm) {
+                val ex = lay.x[i] * pw - cx
+                val ey = lay.y[i] * ph - cy
+                perkAt[i] = t + 0.6f * gClamp(sqrt(ex * ex + ey * ey) / w)
             }
-            picked++
-            if (picked >= visible) break
+        }
+        val n = min(visible, 10)
+        for (k in 0 until n) {
+            var best = -1
+            var bestD = Float.MAX_VALUE
+            for (i in 0 until shown) {
+                val sx = lay.x[i] * pw - pan
+                val sy = lay.y[i] * ph + top
+                if (sx < 0f || sx > w || sy < 0f || sy - lay.h[i] * ph > h || !flowerVisible(lay, i)) continue
+                val g = glintOf[i]
+                if (g >= 0 && ggFlower[g] == i && ggAt[g] >= t) continue
+                val ex = lay.x[i] * pw - cx
+                val ey = lay.y[i] * ph - cy
+                val d = ex * ex + ey * ey
+                if (d < bestD) {
+                    bestD = d
+                    best = i
+                }
+            }
+            if (best < 0) break
+            if (best < wetAt.size) wetAt[best] = t
+            glisten(best)
         }
     }
 
@@ -1073,7 +1495,7 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
 // Drawing (draw phase only; every value comes from the sim, nothing is allocated)
 // ---------------------------------------------------------------------------------------------------------------
 
-private fun DrawScope.drawGardenFrame(s: GardenSim, scrim: Brush, scratch: FloatArray) {
+private fun DrawScope.drawGardenFrame(s: GardenSim, scrim: Brush) {
     if (!s.sized) return
     s.prepare()
     val pwI = s.pw.roundToInt()
@@ -1108,7 +1530,7 @@ private fun DrawScope.drawGardenFrame(s: GardenSim, scrim: Brush, scratch: Float
         if (art != null && lay != null && s.placed) drawGardenItems(s, art, s.lArt, lay)
     }
     val life = s.lArt
-    if (life != null && s.placed) drawGardenScreenLife(s, life, scratch)
+    if (life != null && s.placed) drawGardenScreenLife(s, life)
     drawRect(brush = scrim, size = Size(size.width, size.height * 0.3f))
 }
 
@@ -1154,9 +1576,18 @@ private fun DrawScope.drawGardenItems(s: GardenSim, art: GardenStaticArt, life: 
         else -> 0
     }
 
+    // The resting watering can stands in the meadow in depth order (flowers in front of it overlap it).
+    var canDone = life == null || s.canFree
     val order = lay.order
     for (k in order.indices) {
         val id = order[k]
+        if (!canDone) {
+            val ky = if (id >= 0) lay.y[id] else GardenLayout.extraY(-1 - id)
+            if (ky > s.canY && life != null) {
+                drawGardenCan(s, art, life, aa)
+                canDone = true
+            }
+        }
         if (id >= 0) {
             if (id >= s.shown) continue
             val bx = lay.x[id] * pw
@@ -1166,6 +1597,11 @@ private fun DrawScope.drawGardenItems(s: GardenSim, art: GardenStaticArt, life: 
             drawGardenExtra(s, art, life, -1 - id, aa, day)
         }
         if (bunnyNight && id == sleepAfter && life != null) drawSleepingBunny(s, life, lay, aa)
+    }
+    // Carried (or settling) it is lifted above everything; then the stream.
+    if (life != null) {
+        if (!canDone) drawGardenCan(s, art, life, aa)
+        drawGardenStream(s, life, aa)
     }
 
     // Visitors that fly over everything.
@@ -1253,15 +1689,14 @@ private fun DrawScope.drawGardenFlower(s: GardenSim, art: GardenStaticArt, life:
         drawGardenSprite(life.drop, hx + 0.12f * fh * (if (lay.flip[i]) -1f else 1f), hy + 0.03f * fh, d, 0.5f, 0.5f, 0f, false, 1f, 1f, s.morning * tw * aa, null)
     }
     val g = if (i < s.glintOf.size) s.glintOf[i] else -1
-    if (g >= 0) {
-        val age = s.t - s.glintAt
+    if (g >= 0 && s.ggFlower[g] == i) {
+        val age = s.t - s.ggAt[g]
         val ga = gSmooth(age / 0.25f) * gSmooth((3f - age) / 1.2f)
         if (ga > 0.004f) {
-            var k = g
-            while (k < s.glints && s.glintFlower[k] == i) {
-                val d = max(3f * s.dpx, 0.05f * fh * s.glintS[k])
-                drawGardenSprite(life.drop, hx + s.glintDx[k] * fh * 0.45f, hy + s.glintDy[k] * fh * 0.45f, d, 0.5f, 0.5f, 0f, false, 1f, 1.1f, ga * aa, s.filterAt(hx, hy))
-                k++
+            for (d in 0 until s.ggN[g]) {
+                val k = g * G_GLINT_PER + d
+                val ds = max(3f * s.dpx, 0.05f * fh * s.ggS[k])
+                drawGardenSprite(life.drop, hx + s.ggDx[k] * fh * 0.45f, hy + s.ggDy[k] * fh * 0.45f, ds, 0.5f, 0.5f, 0f, false, 1f, 1.1f, ga * aa, s.filterAt(hx, hy))
             }
         }
     }
@@ -1394,6 +1829,100 @@ private fun DrawScope.drawGardenExtra(s: GardenSim, art: GardenStaticArt, life: 
     }
 }
 
+/**
+ * The brass watering can on the meadow (scene px): perspective-sized at the point under it, tinted like the flowers
+ * at night, a soft shade beneath; lifted (1.08, floating over a softer, wider shadow) while carried, tipped about
+ * its handle to pour. Mirrors [GardenSim.canTip].
+ */
+private fun DrawScope.drawGardenCan(s: GardenSim, art: GardenStaticArt, life: GardenLifeArt, aa: Float) {
+    val img = life.can
+    val bx = s.canBaseX()
+    val by = s.canBaseY()
+    val lift = s.canLift
+    val ch0 = s.canGroundH()
+    val cw0 = ch0 * CAN_ASPECT
+    val ch = ch0 * (1f + 0.08f * lift)
+    val cw = ch * CAN_ASPECT
+    val night = s.night > 0.5f
+    drawGardenEllipse(
+        art.shade,
+        bx + (0.5f - CAN_AX) * 0.55f * cw0,
+        by - 0.01f * ch0,
+        0.42f * cw0 * (1f + 0.3f * lift),
+        0.075f * cw0 * (1f + 0.4f * lift),
+        (if (night) 0.24f else 0.34f) * (1f - 0.45f * lift) * aa,
+        false
+    )
+    val dy = by - lift * CAN_HOVER * ch0
+    val left = bx - CAN_AX * cw
+    val topY = dy - CAN_AY * ch
+    val px = left + CAN_PIVOT_X * cw
+    val py = topY + CAN_PIVOT_Y * ch
+    val rot = s.tilt + s.swing
+    val filter = s.filterAt(bx, by - 0.5f * ch0)
+    drawGardenCanImage(img, left, topY, cw, ch, px, py, rot, filter, aa)
+    // Resting, it stands IN the grass: a painted tuft in front of its foot (fades as it is lifted).
+    val ta = (1f - lift * 2.5f) * aa
+    if (ta > 0.004f && !s.canFree) {
+        val tuft = art.tufts[0]
+        val tw = 0.78f * cw0
+        drawGardenSprite(tuft, bx + (0.5f - CAN_AX) * 0.4f * cw0, by + 0.03f * ch0, tw * tuft.height / tuft.width, 0.5f, 0.88f, 0f, false, 1f, 1f, ta, s.tuftFilterAt(bx, by))
+    }
+}
+
+private fun DrawScope.drawGardenCanImage(
+    img: ImageBitmap,
+    left: Float,
+    topY: Float,
+    cw: Float,
+    ch: Float,
+    px: Float,
+    py: Float,
+    rot: Float,
+    filter: ColorFilter?,
+    aa: Float,
+) {
+    if (rot == 0f) {
+        drawImage(
+            image = img,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(img.width, img.height),
+            dstOffset = IntOffset(left.roundToInt(), topY.roundToInt()),
+            dstSize = IntSize(cw.roundToInt().coerceAtLeast(1), ch.roundToInt().coerceAtLeast(1)),
+            alpha = aa,
+            colorFilter = filter,
+            filterQuality = FilterQuality.Medium
+        )
+    } else {
+        withTransform({ rotate(rot, Offset(px, py)) }) {
+            drawImage(
+                image = img,
+                srcOffset = IntOffset.Zero,
+                srcSize = IntSize(img.width, img.height),
+                dstOffset = IntOffset(left.roundToInt(), topY.roundToInt()),
+                dstSize = IntSize(cw.roundToInt().coerceAtLeast(1), ch.roundToInt().coerceAtLeast(1)),
+                alpha = aa,
+                colorFilter = filter,
+                filterQuality = FilterQuality.Medium
+            )
+        }
+    }
+}
+
+/** The pour: pooled drops arcing from the rose (scene px), stretched a little along their fall. */
+private fun DrawScope.drawGardenStream(s: GardenSim, life: GardenLifeArt, aa: Float) {
+    if (s.calm) return
+    for (k in 0 until G_POUR) {
+        val age = s.t - s.pdAt[k]
+        if (age < 0f || age > G_POUR_LIFE) continue
+        val x = s.pdX[k] + s.pdVx[k] * age
+        val y = s.pdY[k] + s.pdVy[k] * age + 0.5f * s.pdG[k] * age * age
+        val d = 6.5f * s.dpx * s.pdS[k]
+        val a = gSmooth(age / 0.06f) * gSmooth((G_POUR_LIFE - age) / 0.22f) * 0.92f * aa
+        drawGardenSprite(life.drop, x, y, d, 0.5f, 0.5f, 0f, false, 0.8f, 1.3f, a, s.filterAt(x, y))
+    }
+}
+
 private fun DrawScope.drawSleepingBunny(s: GardenSim, life: GardenLifeArt, lay: GardenLayout, aa: Float) {
     var x: Float
     var y: Float
@@ -1446,7 +1975,7 @@ private fun DrawScope.drawWanderingSparrow(s: GardenSim, life: GardenLifeArt, al
 }
 
 /** Fireflies, drifting petals / leaves, brushed-off petals, the watering can and its drops (screen space). */
-private fun DrawScope.drawGardenScreenLife(s: GardenSim, life: GardenLifeArt, scratch: FloatArray) {
+private fun DrawScope.drawGardenScreenLife(s: GardenSim, life: GardenLifeArt) {
     val w = s.w
     val h = s.h
     val aa = s.artAlpha()
@@ -1486,40 +2015,6 @@ private fun DrawScope.drawGardenScreenLife(s: GardenSim, life: GardenLifeArt, sc
         val flip = cos(age * 5f + k)
         drawGardenSprite(life.petal, s.pX[k], s.pY[k], 12f * s.dpx, 0.5f, 0.5f, s.pR[k], false, max(0.25f, abs(flip)), 1f, gSmooth((3f - age) / 1f) * aa, s.filterAt(s.pX[k] + s.pan, s.pY[k] - s.top))
     }
-    // The watering can, resting in the corner; tapped, it tips and pours.
-    val cw = s.canW()
-    val chh = s.canH()
-    val cl = s.canLeft()
-    val ct = s.canTop()
-    val p = s.t - s.waterAt
-    val tilt = s.canTilt(p)
-    val px = cl + 0.86f * cw
-    val py = ct + 0.22f * chh
-    withTransform({ rotate(tilt, Offset(px, py)) }) {
-        drawImage(
-            image = life.can,
-            srcOffset = IntOffset.Zero,
-            srcSize = IntSize(life.can.width, life.can.height),
-            dstOffset = IntOffset(cl.roundToInt(), ct.roundToInt()),
-            dstSize = IntSize(cw.roundToInt().coerceAtLeast(1), chh.roundToInt().coerceAtLeast(1)),
-            alpha = aa,
-            colorFilter = s.moon[(s.night * 7f).roundToInt().coerceIn(0, 7)],
-            filterQuality = FilterQuality.Medium
-        )
-    }
-    if (!s.calm && p > 0.35f && p < 3f) {
-        for (k in 0 until G_DROPS) {
-            val e = 0.42f + k * 0.075f
-            val tau = p - e
-            if (tau < 0f || tau > 1f) continue
-            s.spout(e, scratch)
-            val x = scratch[0] + s.dropVx[k] * s.dpx * tau
-            val y = scratch[1] + s.dropVy[k] * s.dpx * tau + 0.5f * 520f * s.dpx * tau * tau
-            if (y > h) continue
-            val d = 5f * s.dpx * s.dropS[k]
-            drawGardenSprite(life.drop, x, y, d, 0.5f, 0.5f, 0f, false, 0.8f, 1.25f, gSmooth((1f - tau) / 0.25f) * aa, s.moon[(s.night * 7f).roundToInt().coerceIn(0, 7)])
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1551,18 +2046,19 @@ internal fun GardenScene(calmMotion: Boolean, plant: Boolean, hold: Boolean, onC
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val densityValue = LocalDensity.current.density
-    val navBottom = WindowInsets.navigationBars.getBottom(LocalDensity.current).toFloat()
     val sim = remember { GardenSim(calmMotion, densityValue, plant) }
-    sim.insetBottom = navBottom
+    val screen = rememberScreenShape()
+    val short = screen.isShortLandscape
     val tick = remember { mutableLongStateOf(0L) }
     val wake = remember { Channel<Unit>(Channel.CONFLATED) }
-    val scratch = remember { FloatArray(2) }
     val latestClose by rememberUpdatedState(onClose)
 
     var garden by remember { mutableStateOf<LighterGarden?>(null) }
     var caption by remember { mutableStateOf("") }
     var cardIndex by remember { mutableIntStateOf(-1) }
     var closing by remember { mutableStateOf(false) }
+    var canAway by remember { mutableStateOf(false) }
+    var canAwayLeft by remember { mutableStateOf(false) }
     val rootAlpha = remember { Animatable(if (plant) 1f else 0f) }
 
     fun redraw() {
@@ -1597,6 +2093,8 @@ internal fun GardenScene(calmMotion: Boolean, plant: Boolean, hold: Boolean, onC
     LaunchedEffect(Unit) {
         val g: LighterGarden = withContext(Dispatchers.IO) { LighterDays.read(context) }
         val seen: Int = withContext(Dispatchers.IO) { LighterDays.milestoneSeen(context) }
+        val canPos: FloatArray? = withContext(Dispatchers.IO) { LighterDays.canSpot(context) }
+        if (canPos != null) sim.setCan(canPos[0], canPos[1])
         val lay: GardenLayout = GardenLayouts.peek(g.count) ?: withContext(Dispatchers.Default) { GardenLayouts.get(g.count) }
         sim.setGarden(g, lay, seen, LocalDate.now().monthValue)
         garden = g
@@ -1676,10 +2174,17 @@ internal fun GardenScene(calmMotion: Boolean, plant: Boolean, hold: Boolean, onC
             }
             withFrameNanos(onFrame)
             if (sim.captionText != caption) caption = sim.captionText
+            val away = sim.canAway && sim.lArt != null && sim.placed
+            if (away != canAway) canAway = away
+            if (sim.canAwayLeft != canAwayLeft) canAwayLeft = sim.canAwayLeft
             val write = sim.seenToWrite
             if (write != 0) {
                 sim.seenToWrite = 0
                 LighterDays.setMilestoneSeen(context, if (write < 0) sim.level else write)
+            }
+            if (sim.canToWrite) {
+                sim.canToWrite = false
+                LighterDays.setCanSpot(context, sim.canX, sim.canY)
             }
         }
     }
@@ -1712,39 +2217,97 @@ internal fun GardenScene(calmMotion: Boolean, plant: Boolean, hold: Boolean, onC
                     redraw()
                 }
                 .pointerInput(Unit) {
+                    // One gesture loop: a press-and-drag (or a press held still) on the watering can picks it up and
+                    // carries it; a drag anywhere else wanders the meadow; a tap pours from the can or opens a flower.
                     val tracker = VelocityTracker()
-                    detectDragGestures(
-                        onDragStart = {
-                            tracker.resetTracking()
-                            sim.dragStart()
-                            wake.trySend(Unit)
-                        },
-                        onDragEnd = {
-                            val v = tracker.calculateVelocity()
-                            sim.dragEnd(v.x)
-                            wake.trySend(Unit)
-                        },
-                        onDragCancel = {
-                            sim.dragEnd(0f)
-                            wake.trySend(Unit)
-                        },
-                        onDrag = { change, amount ->
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            change.consume()
-                            sim.dragBy(amount.x, change.position.x, change.position.y)
-                            wake.trySend(Unit)
+                    val slop = viewConfiguration.touchSlop
+                    val holdMs = viewConfiguration.longPressTimeoutMillis
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val onCan = sim.canHit(down.position.x, down.position.y)
+                        tracker.resetTracking()
+                        tracker.addPosition(down.uptimeMillis, down.position)
+                        // 0: still a tap, 1: wandering the meadow, 2: carrying the can.
+                        var mode = 0
+                        var lastX = down.position.x
+                        var lastY = down.position.y
+                        var lastTime = down.uptimeMillis
+                        var finished = false
+                        try {
+                            while (true) {
+                                val remain = holdMs - (lastTime - down.uptimeMillis)
+                                val event = if (mode == 0 && onCan) {
+                                    if (remain <= 0L) null else withTimeoutOrNull(remain) { awaitPointerEvent() } // kt_check:ignore (AwaitPointerEventScope member)
+                                } else {
+                                    awaitPointerEvent() // kt_check:ignore (AwaitPointerEventScope member)
+                                }
+                                if (event == null) {
+                                    // Held still on the can: it lifts into his hand.
+                                    mode = 2
+                                    sim.pickUp(lastX, lastY)
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    wake.trySend(Unit)
+                                    continue
+                                }
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    when (mode) {
+                                        0 -> {
+                                            val px = change.position.x
+                                            val py = change.position.y
+                                            if (onCan) {
+                                                water()
+                                            } else {
+                                                val i = sim.flowerAt(px, py)
+                                                if (i >= 0) openCard(i)
+                                            }
+                                        }
+                                        1 -> {
+                                            val v = tracker.calculateVelocity()
+                                            sim.dragEnd(v.x, v.y)
+                                        }
+                                        else -> sim.letGo()
+                                    }
+                                    finished = true
+                                    wake.trySend(Unit)
+                                    break
+                                }
+                                val px = change.position.x
+                                val py = change.position.y
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                                lastTime = change.uptimeMillis
+                                if (mode == 0) {
+                                    val ex = px - down.position.x
+                                    val ey = py - down.position.y
+                                    if (ex * ex + ey * ey > slop * slop) {
+                                        if (onCan) {
+                                            mode = 2
+                                            sim.pickUp(lastX, lastY)
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        } else {
+                                            mode = 1
+                                            sim.dragStart()
+                                        }
+                                    }
+                                }
+                                if (mode == 1) {
+                                    change.consume()
+                                    sim.dragBy(px - lastX, py - lastY, px, py)
+                                } else if (mode == 2) {
+                                    change.consume()
+                                    sim.carryTo(px, py)
+                                }
+                                lastX = px
+                                lastY = py
+                                wake.trySend(Unit)
+                            }
+                        } finally {
+                            if (!finished) {
+                                if (mode == 1) sim.dragEnd(0f, 0f) else if (mode == 2) sim.letGo()
+                                wake.trySend(Unit)
+                            }
                         }
-                    )
-                }
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = { pos ->
-                        if (sim.canHit(pos.x, pos.y)) {
-                            water()
-                        } else {
-                            val i = sim.flowerAt(pos.x, pos.y)
-                            if (i >= 0) openCard(i)
-                        }
-                    })
+                    }
                 }
                 .semantics {
                     contentDescription = if (count == 1) "Your garden, 1 flower" else "Your garden, $count flowers"
@@ -1769,36 +2332,69 @@ internal fun GardenScene(calmMotion: Boolean, plant: Boolean, hold: Boolean, onC
                     )
                     onDrawBehind { // kt_check:ignore (CacheDrawScope member)
                         tick.longValue
-                        drawGardenFrame(sim, scrim, scratch)
+                        drawGardenFrame(sim, scrim)
                     }
                 }
         )
 
-        // Header: crisp serif, no shadow (the scrim above keeps it readable).
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(top = 30.dp, start = 56.dp, end = 56.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = "Lighter days",
-                color = GardenCream,
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Light,
-                fontSize = 34.sp,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = countLine,
-                color = GardenCream.copy(alpha = 0.92f),
-                fontFamily = FontFamily.Serif,
-                fontStyle = FontStyle.Italic,
-                fontSize = 17.sp,
-                textAlign = TextAlign.Center
-            )
+        // Header: crisp serif, no shadow (the scrim above keeps it readable). Short landscape: one compact line beside
+        // the back arrow, so the middle of the view (the lantern, the path's top) stays clear.
+        if (short) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(top = 12.dp, start = 66.dp, end = 64.dp),
+                horizontalArrangement = Arrangement.Start
+            ) {
+                Text(
+                    text = "Lighter days",
+                    color = GardenCream,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Light,
+                    fontSize = 26.sp,
+                    maxLines = 1,
+                    modifier = Modifier.alignByBaseline()
+                )
+                Spacer(Modifier.width(14.dp))
+                Text(
+                    text = countLine,
+                    color = GardenCream.copy(alpha = 0.92f),
+                    fontFamily = FontFamily.Serif,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.alignByBaseline()
+                )
+            }
+        } else {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(top = if (screen.height == HeightClass.EXPANDED) 40.dp else 30.dp, start = 56.dp, end = 56.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Lighter days",
+                    color = GardenCream,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Light,
+                    fontSize = 34.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = countLine,
+                    color = GardenCream.copy(alpha = 0.92f),
+                    fontFamily = FontFamily.Serif,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 17.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
         if (g != null && count == 0) {
             Box(
@@ -1854,10 +2450,30 @@ internal fun GardenScene(calmMotion: Boolean, plant: Boolean, hold: Boolean, onC
             )
         }
 
+        // The can chip: when the watering can stands out of view, a small cream chip in the bottom corner on the
+        // can's side glides the meadow back to it.
+        AnimatedVisibility(
+            visible = canAway && cardIndex < 0,
+            enter = fadeIn(tween(durationMillis = 280)),
+            exit = fadeOut(tween(durationMillis = 200)),
+            modifier = Modifier
+                .align(if (canAwayLeft) Alignment.BottomStart else Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .displayCutoutPadding()
+                .padding(horizontal = 14.dp, vertical = if (short) 10.dp else 18.dp)
+        ) {
+            GardenCanChip(onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                sim.bringCan()
+                redraw()
+            })
+        }
+
         // Back arrow, top-left: a plain cream arrow (no disc) with a generous touch target.
         Box(
             Modifier
                 .statusBarsPadding()
+                .displayCutoutPadding()
                 .padding(start = 6.dp, top = 6.dp)
                 .size(56.dp)
                 .clip(CircleShape)
@@ -1894,6 +2510,44 @@ internal fun GardenScene(calmMotion: Boolean, plant: Boolean, hold: Boolean, onC
                 )
             }
         }
+    }
+}
+
+/** A small cream chip with the painted can: tapped, the meadow glides to where the can stands. */
+@Composable
+private fun GardenCanChip(onClick: () -> Unit) {
+    val can = rememberPharmSprite(R.drawable.lw_g_can)
+    Row(
+        Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(GardenCream.copy(alpha = 0.94f))
+            .clickable(role = Role.Button, onClickLabel = "Bring the watering can into view") { onClick() }
+            .padding(start = 12.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Canvas(Modifier.size(width = 34.dp, height = 27.dp)) {
+            val c = can
+            if (c != null) {
+                drawImage(
+                    image = c,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(c.width, c.height),
+                    dstOffset = IntOffset.Zero,
+                    dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
+                    filterQuality = FilterQuality.Medium
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "Watering can",
+            color = GardenSepia,
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            fontSize = 14.sp,
+            maxLines = 1
+        )
     }
 }
 
@@ -1961,125 +2615,184 @@ private fun GardenKeepsake(kind: Int, day: Long, title: String?, calmMotion: Boo
                 .graphicsLayer { alpha = gClamp(appear.value) }
                 .background(Color(0x4D0B0804))
         )
-        val cardWidth = minOf(maxWidth * 0.8f, 340.dp, maxHeight * 0.8f * (662f / 872f))
+        // Short landscape (a phone held sideways): the card lies on its side, the pressed flower on the left and the
+        // words beside it, so nothing has to shrink below a comfortable reading size.
+        val sideways = maxWidth > maxHeight && maxHeight < 520.dp
         val dropPx = with(LocalDensity.current) { maxHeight.toPx() } * 0.7f
+        val cardWidth = if (sideways) {
+            minOf(maxWidth * 0.86f, (maxHeight - 40.dp) * (872f / 662f), 560.dp)
+        } else {
+            minOf(maxWidth * 0.8f, if (maxHeight > 760.dp) 400.dp else 340.dp, maxHeight * 0.8f * (662f / 872f))
+        }
+        val cardHeight = if (sideways) cardWidth * (662f / 872f) else cardWidth * (872f / 662f)
         Box(
             Modifier
                 .align(Alignment.Center)
                 .width(cardWidth)
-                .aspectRatio(662f / 872f)
+                .height(cardHeight)
                 .graphicsLayer {
                     val a = appear.value
+                    val rest = if (sideways) -2f else -3f
                     if (calmMotion) {
                         alpha = gClamp(a)
-                        rotationZ = -3f
+                        rotationZ = rest
                     } else {
                         alpha = gClamp(a * 2.5f)
                         translationY = -(1f - a) * dropPx
-                        rotationZ = -3f - (1f - a) * 7f
+                        rotationZ = rest - (1f - a) * 7f
                     }
                 }
                 .semantics(mergeDescendants = true) {}
         ) {
             Canvas(Modifier.fillMaxSize()) {
-                val cw = size.width
-                val chh = size.height
-                val c = card
-                if (c != null) {
-                    drawImage(
-                        image = c,
-                        srcOffset = IntOffset.Zero,
-                        srcSize = IntSize(c.width, c.height),
-                        dstOffset = IntOffset.Zero,
-                        dstSize = IntSize(cw.roundToInt(), chh.roundToInt()),
-                        filterQuality = FilterQuality.Medium
-                    )
-                }
-                val pr = pressed
-                if (pr != null) {
-                    // The pressed flower fills the upper part of the card (round flowers ~70 % of its width).
-                    val areaTop = chh * 0.07f
-                    val areaH = chh * 0.585f
-                    var ph2 = areaH
-                    var pw2 = ph2 * pr.width / pr.height
-                    if (pw2 > cw * 0.72f) {
-                        pw2 = cw * 0.72f
-                        ph2 = pw2 * pr.height / pr.width
+                drawKeepsakePaper(card, pressed, tape, pressedIn.value, sideways)
+            }
+            if (sideways) {
+                // The words on the right, beside the flower, centred (scrolls rather than clips at large font sizes).
+                Box(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .fillMaxWidth(0.53f)
+                        .padding(start = 4.dp, end = 24.dp, top = 20.dp, bottom = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        KeepsakeWords(line1, line2, if (day >= 0L) title else null)
                     }
-                    drawImage(
-                        image = pr,
-                        srcOffset = IntOffset.Zero,
-                        srcSize = IntSize(pr.width, pr.height),
-                        dstOffset = IntOffset(((cw - pw2) / 2f).roundToInt(), (areaTop + (areaH - ph2) / 2f).roundToInt()),
-                        dstSize = IntSize(pw2.roundToInt().coerceAtLeast(1), ph2.roundToInt().coerceAtLeast(1)),
-                        alpha = pressedIn.value,
-                        filterQuality = FilterQuality.Medium
-                    )
                 }
-                val tp = tape
-                if (tp != null) {
-                    val tw = cw * 0.5f
-                    val th = tw * tp.height / tp.width
-                    val tx = (cw - tw) / 2f
-                    val ty = -th * 0.42f
-                    withTransform({ rotate(-2.5f, Offset(cw / 2f, ty + th / 2f)) }) {
-                        drawImage(
-                            image = tp,
-                            srcOffset = IntOffset.Zero,
-                            srcSize = IntSize(tp.width, tp.height),
-                            dstOffset = IntOffset(tx.roundToInt(), ty.roundToInt()),
-                            dstSize = IntSize(tw.roundToInt().coerceAtLeast(1), th.roundToInt().coerceAtLeast(1)),
-                            alpha = 0.92f,
-                            filterQuality = FilterQuality.Medium
-                        )
-                    }
+            } else {
+                // The words, balanced in the card's lower third (concept 3).
+                Column(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .heightIn(min = cardHeight * 0.33f)
+                        .padding(start = 22.dp, end = 22.dp, bottom = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    KeepsakeWords(line1, line2, if (day >= 0L) title else null)
                 }
             }
-            // The words, balanced in the card's lower third (concept 3).
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .heightIn(min = cardWidth * (872f / 662f) * 0.33f)
-                    .padding(start = 22.dp, end = 22.dp, bottom = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = line1,
-                    color = GardenSepia,
-                    fontFamily = FontFamily.Serif,
-                    fontStyle = FontStyle.Italic,
-                    fontSize = 17.sp,
-                    lineHeight = 22.sp,
-                    textAlign = TextAlign.Center
+        }
+    }
+}
+
+/** The keepsake's lines: the date (sepia italic), "after reading", and the story's title larger in deep ink. */
+@Composable
+private fun KeepsakeWords(line1: String, line2: String?, title: String?) {
+    Text(
+        text = line1,
+        color = GardenSepia,
+        fontFamily = FontFamily.Serif,
+        fontStyle = FontStyle.Italic,
+        fontSize = 17.sp,
+        lineHeight = 22.sp,
+        textAlign = TextAlign.Center
+    )
+    if (line2 != null) {
+        Text(
+            text = line2,
+            color = GardenSepia,
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            fontSize = 16.sp,
+            lineHeight = 21.sp,
+            textAlign = TextAlign.Center
+        )
+    }
+    if (title != null) {
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = title,
+            color = GardenInk,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Medium,
+            fontSize = 22.sp,
+            lineHeight = 27.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * The keepsake's paper, pressed flower and washi tape. Upright: the flower fills the upper part (concept 3).
+ * [sideways]: the same paper turned a quarter round, the flower on the left ~45 %, the tape across its top.
+ */
+private fun DrawScope.drawKeepsakePaper(card: ImageBitmap?, pressed: ImageBitmap?, tape: ImageBitmap?, pressedAlpha: Float, sideways: Boolean) {
+    val cw = size.width
+    val chh = size.height
+    if (card != null) {
+        if (sideways) {
+            // The portrait paper drawn chh x cw, turned 90 degrees about the centre to fill cw x chh.
+            val cx = cw / 2f
+            val cy = chh / 2f
+            withTransform({ rotate(90f, Offset(cx, cy)) }) {
+                drawImage(
+                    image = card,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(card.width, card.height),
+                    dstOffset = IntOffset((cx - chh / 2f).roundToInt(), (cy - cw / 2f).roundToInt()),
+                    dstSize = IntSize(chh.roundToInt().coerceAtLeast(1), cw.roundToInt().coerceAtLeast(1)),
+                    filterQuality = FilterQuality.Medium
                 )
-                if (line2 != null) {
-                    Text(
-                        text = line2,
-                        color = GardenSepia,
-                        fontFamily = FontFamily.Serif,
-                        fontStyle = FontStyle.Italic,
-                        fontSize = 16.sp,
-                        lineHeight = 21.sp,
-                        textAlign = TextAlign.Center
-                    )
-                }
-                if (title != null && day >= 0L) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = title,
-                        color = GardenInk,
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 22.sp,
-                        lineHeight = 27.sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
+        } else {
+            drawImage(
+                image = card,
+                srcOffset = IntOffset.Zero,
+                srcSize = IntSize(card.width, card.height),
+                dstOffset = IntOffset.Zero,
+                dstSize = IntSize(cw.roundToInt(), chh.roundToInt()),
+                filterQuality = FilterQuality.Medium
+            )
+        }
+    }
+    // The pressed flower (round flowers ~70 % of the area's width).
+    val areaLeft = if (sideways) cw * 0.05f else 0f
+    val areaW = if (sideways) cw * 0.42f else cw
+    val areaTop = if (sideways) chh * 0.1f else chh * 0.07f
+    val areaH = if (sideways) chh * 0.8f else chh * 0.585f
+    if (pressed != null) {
+        var ph2 = areaH
+        var pw2 = ph2 * pressed.width / pressed.height
+        val maxW = areaW * (if (sideways) 0.86f else 0.72f)
+        if (pw2 > maxW) {
+            pw2 = maxW
+            ph2 = pw2 * pressed.height / pressed.width
+        }
+        drawImage(
+            image = pressed,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(pressed.width, pressed.height),
+            dstOffset = IntOffset((areaLeft + (areaW - pw2) / 2f).roundToInt(), (areaTop + (areaH - ph2) / 2f).roundToInt()),
+            dstSize = IntSize(pw2.roundToInt().coerceAtLeast(1), ph2.roundToInt().coerceAtLeast(1)),
+            alpha = pressedAlpha,
+            filterQuality = FilterQuality.Medium
+        )
+    }
+    if (tape != null) {
+        val tw = if (sideways) cw * 0.3f else cw * 0.5f
+        val th = tw * tape.height / tape.width
+        val tcx = if (sideways) areaLeft + areaW * 0.5f else cw / 2f
+        val tx = tcx - tw / 2f
+        val ty = -th * 0.42f
+        withTransform({ rotate(-2.5f, Offset(tcx, ty + th / 2f)) }) {
+            drawImage(
+                image = tape,
+                srcOffset = IntOffset.Zero,
+                srcSize = IntSize(tape.width, tape.height),
+                dstOffset = IntOffset(tx.roundToInt(), ty.roundToInt()),
+                dstSize = IntSize(tw.roundToInt().coerceAtLeast(1), th.roundToInt().coerceAtLeast(1)),
+                alpha = 0.92f,
+                filterQuality = FilterQuality.Medium
+            )
         }
     }
 }

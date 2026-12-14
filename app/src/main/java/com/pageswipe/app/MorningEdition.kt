@@ -48,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -179,6 +180,7 @@ fun MorningEditionDialog(
     onOpenPharmacy: (() -> Unit)? = null
 ) {
     val dateLabel = remember { MorningEditionDay.dateLabel() }
+    val twoColumns = LocalConfiguration.current.screenWidthDp >= 840
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val entrance = remember { Animatable(if (calmMotion) 1f else 0f) }
         LaunchedEffect(Unit) {
@@ -203,7 +205,7 @@ fun MorningEditionDialog(
             ) {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 640.dp)
+                        .widthIn(max = if (twoColumns) 1040.dp else 640.dp)
                         .fillMaxWidth()
                         .graphicsLayer {
                             alpha = entrance.value
@@ -214,72 +216,105 @@ fun MorningEditionDialog(
                     MorningMasthead(palette = palette, dateLabel = dateLabel, onClose = onDismiss)
                     if (quote != null) MastheadQuote(quote = quote, palette = palette)
 
-                    MorningSection("Today's serial", palette) {
-                        DailySerialCard(
-                            palette = palette,
-                            calmMotion = calmMotion,
-                            onReadingLogged = onReadingLogged,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    MorningSection("Today's story", palette) {
-                        ShortStoryCard(
-                            palette = palette,
-                            calmMotion = calmMotion,
-                            onReadingLogged = onReadingLogged,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    MorningSection("Book pharmacy", palette) {
-                        if (onOpenPharmacy != null) {
-                            PharmacyMorningEntry(palette = palette, onOpen = onOpenPharmacy, modifier = Modifier.fillMaxWidth())
-                        } else {
-                            BookPharmacyCard(
+                    // v3.4.0: on wide screens (tablets, the foldable's inner screen, landscape >= 840 dp) the front page
+                    // sets its sections in two newspaper columns.
+                    val serialSection: @Composable () -> Unit = {
+                        MorningSection("Today's serial", palette) {
+                            DailySerialCard(
                                 palette = palette,
+                                calmMotion = calmMotion,
                                 onReadingLogged = onReadingLogged,
-                                onSaveForLater = onSaveForLater,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
-
-                    MorningSection("Make time", palette) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlineButton(
-                                text = "Start a focus session",
-                                onClick = onStartFocus,
+                    val storySection: @Composable () -> Unit = {
+                        MorningSection("Today's story", palette) {
+                            ShortStoryCard(
                                 palette = palette,
-                                icon = Icons.Rounded.HourglassBottom,
-                                modifier = Modifier.weight(1f),
-                                height = 52.dp,
-                                fontSize = 12,
-                                maxLines = 2
-                            )
-                            OutlineButton(
-                                text = "Schedule 20 minutes",
-                                onClick = onSchedule,
-                                palette = palette,
-                                icon = Icons.Rounded.Add,
-                                modifier = Modifier.weight(1f),
-                                height = 52.dp,
-                                fontSize = 12,
-                                maxLines = 2
+                                calmMotion = calmMotion,
+                                onReadingLogged = onReadingLogged,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
-                        Text(
-                            speedLine,
-                            fontFamily = FontFamily.Serif,
-                            fontStyle = FontStyle.Italic,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            color = palette.secondaryText,
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
                     }
-
-                    // v2.9.0: offline dictionary status, size, Download / Remove and attribution.
-                    MorningSection("Dictionary", palette) {
-                        DictionarySettingsRow(palette = palette, modifier = Modifier.fillMaxWidth())
+                    val pharmacySection: @Composable () -> Unit = {
+                        MorningSection("Book pharmacy", palette) {
+                            if (onOpenPharmacy != null) {
+                                PharmacyMorningEntry(palette = palette, onOpen = onOpenPharmacy, modifier = Modifier.fillMaxWidth())
+                            } else {
+                                BookPharmacyCard(
+                                    palette = palette,
+                                    onReadingLogged = onReadingLogged,
+                                    onSaveForLater = onSaveForLater,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                    val timeSection: @Composable () -> Unit = {
+                        MorningSection("Make time", palette) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlineButton(
+                                    text = "Start a focus session",
+                                    onClick = onStartFocus,
+                                    palette = palette,
+                                    icon = Icons.Rounded.HourglassBottom,
+                                    modifier = Modifier.weight(1f),
+                                    height = 52.dp,
+                                    fontSize = 12,
+                                    maxLines = 2
+                                )
+                                OutlineButton(
+                                    text = "Schedule 20 minutes",
+                                    onClick = onSchedule,
+                                    palette = palette,
+                                    icon = Icons.Rounded.Add,
+                                    modifier = Modifier.weight(1f),
+                                    height = 52.dp,
+                                    fontSize = 12,
+                                    maxLines = 2
+                                )
+                            }
+                            Text(
+                                speedLine,
+                                fontFamily = FontFamily.Serif,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                color = palette.secondaryText,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                    }
+                    val dictionarySection: @Composable () -> Unit = {
+                        // v2.9.0: offline dictionary status, size, Download / Remove and attribution.
+                        MorningSection("Dictionary", palette) {
+                            DictionarySettingsRow(palette = palette, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    if (twoColumns) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(28.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                                serialSection()
+                                storySection()
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                                pharmacySection()
+                                timeSection()
+                                dictionarySection()
+                            }
+                        }
+                    } else {
+                        serialSection()
+                        storySection()
+                        pharmacySection()
+                        timeSection()
+                        dictionarySection()
                     }
 
                     GoldButton(
@@ -287,7 +322,10 @@ fun MorningEditionDialog(
                         onClick = onDismiss,
                         palette = palette,
                         icon = Icons.Rounded.LocalLibrary,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .widthIn(max = 520.dp)
+                            .fillMaxWidth()
+                            .align(Alignment.CenterHorizontally),
                         height = 52.dp,
                         fontSize = 14
                     )

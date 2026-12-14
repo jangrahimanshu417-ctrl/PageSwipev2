@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -251,6 +252,12 @@ fun FocusSessionDialog(
         onDispose { view.keepScreenOn = false }
     }
 
+    // v3.4: a phone held sideways lays each phase out in two columns (clock on the left, words and buttons on the
+    // right) so the main button is on screen without scrolling; the clock ring shrinks to the height.
+    val screen = LocalScreenShape.current
+    val twoCol = screen.isShortLandscape
+    val ringSize = if (twoCol) (screen.heightDp - 96f).coerceIn(170f, 270f).dp else 270.dp
+
     Dialog(
         onDismissRequest = {
             when (phase) {
@@ -279,17 +286,17 @@ fun FocusSessionDialog(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .systemBarsPadding()
+                    .safeDrawingPadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 18.dp),
+                    .padding(horizontal = 22.dp, vertical = if (twoCol) 8.dp else 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 520.dp)
+                        .widthIn(max = if (twoCol) 900.dp else 520.dp)
                         .fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (twoCol) 10.dp else 16.dp)
                 ) {
                     SectionLabel("Focus session", palette)
                     when (phase) {
@@ -300,7 +307,9 @@ fun FocusSessionDialog(
                             targetMinutes = targetMinutes,
                             bookTitle = bookTitle,
                             dndOn = holdDnd,
-                            onEnd = { finish() }
+                            onEnd = { finish() },
+                            twoCol = twoCol,
+                            ringSize = ringSize
                         )
                         PHASE_DONE -> FocusDone(
                             palette = palette,
@@ -309,7 +318,8 @@ fun FocusSessionDialog(
                             pagesText = pagesText,
                             onPagesText = { raw -> pagesText = raw.filter { it.isDigit() }.take(4) },
                             onSave = { saveAndClose() },
-                            onDiscard = onDismiss
+                            onDiscard = onDismiss,
+                            twoCol = twoCol
                         )
                         else -> FocusSetup(
                             palette = palette,
@@ -351,7 +361,8 @@ fun FocusSessionDialog(
                                     start()
                                 }
                             },
-                            onClose = onDismiss
+                            onClose = onDismiss,
+                            twoCol = twoCol
                         )
                     }
                 }
@@ -374,98 +385,130 @@ private fun FocusSetup(
     onAllowDnd: () -> Unit,
     onSkipDnd: () -> Unit,
     onBegin: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    twoCol: Boolean = false
 ) {
-    SerifHeading("A quiet stretch of reading", palette, fontSize = 26, textAlign = TextAlign.Center)
-    Text(
-        if (!bookTitle.isNullOrBlank()) {
-            "With $bookTitle. The minutes go into your Reading Desk log when you finish."
-        } else {
-            "No book on your desk right now. The minutes still count toward your reading days."
-        },
-        fontFamily = FontFamily.Serif,
-        fontStyle = FontStyle.Italic,
-        fontSize = 14.sp,
-        lineHeight = 22.sp,
-        color = palette.secondaryText,
-        textAlign = TextAlign.Center
-    )
-    WrapRow {
-        listOf(15, 25, 45, 0).forEach { m ->
-            PillChip(
-                label = if (m > 0) "$m min" else "Open-ended",
-                palette = palette,
-                selected = targetMinutes == m,
-                onClick = { onTarget(m) },
-                fontSize = 13
-            )
-        }
-    }
-
-    val shape = RoundedCornerShape(16.dp)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(palette.cardSurface)
-            .border(1.dp, palette.hairline(0.3f), shape)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text("Do Not Disturb while I read", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.primaryText)
-            Text(
-                when {
-                    dndGranted -> "Only priority calls and alarms come through. Your usual setting returns when the session ends."
-                    dndAsked -> "Leafwhirl needs Do Not Disturb access for this. Turn it on to open Android's settings, or read without it."
-                    else -> "Leafwhirl will ask Android for Do Not Disturb access once."
-                },
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
-                color = palette.secondaryText
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        Switch(
-            checked = wantDnd && (dndGranted || !dndAsked),
-            onCheckedChange = onToggleDnd,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = palette.onAccent,
-                checkedTrackColor = palette.accentGold,
-                uncheckedThumbColor = palette.secondaryText,
-                uncheckedTrackColor = palette.cardSurface,
-                uncheckedBorderColor = palette.hairline(0.5f)
-            )
+    FocusSpread(twoCol, left = {
+        SerifHeading("A quiet stretch of reading", palette, fontSize = if (twoCol) 22 else 26, textAlign = TextAlign.Center)
+        Text(
+            if (!bookTitle.isNullOrBlank()) {
+                "With $bookTitle. The minutes go into your Reading Desk log when you finish."
+            } else {
+                "No book on your desk right now. The minutes still count toward your reading days."
+            },
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            fontSize = 14.sp,
+            lineHeight = 22.sp,
+            color = palette.secondaryText,
+            textAlign = TextAlign.Center
         )
-    }
-
-    if (showDndAsk) {
-        DossierCard(palette = palette, highlighted = true, modifier = Modifier.fillMaxWidth()) {
-            Text("Allow Do Not Disturb?", fontFamily = FontFamily.Serif, fontSize = 18.sp, color = palette.primaryText)
-            Text(
-                "Android will open its Do Not Disturb access list. Switch Leafwhirl on there, then come back and begin. " +
-                    "Leafwhirl only uses it during a focus session and always restores your setting afterwards.",
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = palette.secondaryText
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlineButton(text = "Read without it", onClick = onSkipDnd, palette = palette, modifier = Modifier.weight(1f), height = 44.dp, fontSize = 12)
-                GoldButton(text = "Open settings", onClick = onAllowDnd, palette = palette, modifier = Modifier.weight(1f), height = 44.dp, fontSize = 12)
+        WrapRow {
+            listOf(15, 25, 45, 0).forEach { m ->
+                PillChip(
+                    label = if (m > 0) "$m min" else "Open-ended",
+                    palette = palette,
+                    selected = targetMinutes == m,
+                    onClick = { onTarget(m) },
+                    fontSize = 13
+                )
             }
         }
-    }
+    }, right = {
+        val shape = RoundedCornerShape(16.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(palette.cardSurface)
+                .border(1.dp, palette.hairline(0.3f), shape)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Do Not Disturb while I read", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.primaryText)
+                Text(
+                    when {
+                        dndGranted -> "Only priority calls and alarms come through. Your usual setting returns when the session ends."
+                        dndAsked -> "Leafwhirl needs Do Not Disturb access for this. Turn it on to open Android's settings, or read without it."
+                        else -> "Leafwhirl will ask Android for Do Not Disturb access once."
+                    },
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = palette.secondaryText
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Switch(
+                checked = wantDnd && (dndGranted || !dndAsked),
+                onCheckedChange = onToggleDnd,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = palette.onAccent,
+                    checkedTrackColor = palette.accentGold,
+                    uncheckedThumbColor = palette.secondaryText,
+                    uncheckedTrackColor = palette.cardSurface,
+                    uncheckedBorderColor = palette.hairline(0.5f)
+                )
+            )
+        }
 
-    GoldButton(
-        text = if (targetMinutes > 0) "Begin $targetMinutes minutes" else "Begin reading",
-        onClick = onBegin,
-        palette = palette,
-        icon = Icons.Rounded.HourglassBottom,
-        modifier = Modifier.fillMaxWidth(),
-        height = 52.dp,
-        fontSize = 14
-    )
-    OutlineButton(text = "Not now", onClick = onClose, palette = palette, modifier = Modifier.fillMaxWidth(), height = 44.dp, fontSize = 12)
+        if (showDndAsk) {
+            DossierCard(palette = palette, highlighted = true, modifier = Modifier.fillMaxWidth()) {
+                Text("Allow Do Not Disturb?", fontFamily = FontFamily.Serif, fontSize = 18.sp, color = palette.primaryText)
+                Text(
+                    "Android will open its Do Not Disturb access list. Switch Leafwhirl on there, then come back and begin. " +
+                        "Leafwhirl only uses it during a focus session and always restores your setting afterwards.",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = palette.secondaryText
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlineButton(text = "Read without it", onClick = onSkipDnd, palette = palette, modifier = Modifier.weight(1f), height = 44.dp, fontSize = 12)
+                    GoldButton(text = "Open settings", onClick = onAllowDnd, palette = palette, modifier = Modifier.weight(1f), height = 44.dp, fontSize = 12)
+                }
+            }
+        }
+
+        GoldButton(
+            text = if (targetMinutes > 0) "Begin $targetMinutes minutes" else "Begin reading",
+            onClick = onBegin,
+            palette = palette,
+            icon = Icons.Rounded.HourglassBottom,
+            modifier = Modifier.fillMaxWidth(),
+            height = 52.dp,
+            fontSize = 14
+        )
+        OutlineButton(text = "Not now", onClick = onClose, palette = palette, modifier = Modifier.fillMaxWidth(), height = 48.dp, fontSize = 12)
+    })
+}
+
+/**
+ * v3.4: [left] then [right] stacked in the caller's column, or side by side (two centred columns) on a phone
+ * held sideways.
+ */
+@Composable
+private fun FocusSpread(twoCol: Boolean, left: @Composable () -> Unit, right: @Composable () -> Unit) {
+    if (twoCol) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(28.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) { left() }
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) { right() }
+        }
+    } else {
+        left()
+        right()
+    }
 }
 
 @Composable
@@ -476,7 +519,9 @@ private fun FocusRunning(
     targetMinutes: Int,
     bookTitle: String?,
     dndOn: Boolean,
-    onEnd: () -> Unit
+    onEnd: () -> Unit,
+    twoCol: Boolean = false,
+    ringSize: Dp = 270.dp
 ) {
     val targetMillis = targetMinutes * 60_000L
     val rawProgress = if (targetMillis > 0L) {
@@ -503,108 +548,111 @@ private fun FocusRunning(
     }
     val shownSeconds = if (targetMillis > 0L) (targetMillis - elapsedMillis + 999L) / 1000L else elapsedMillis / 1000L
 
-    Spacer(Modifier.height(8.dp))
-    Box(modifier = Modifier.size(270.dp), contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokeW = 7.dp.toPx()
-            val inset = strokeW * 2.2f
-            val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
-            val topLeft = Offset(inset, inset)
-            val r = arcSize.width / 2f
-            val c = Offset(size.width / 2f, size.height / 2f)
-            // Soft halo, a quiet track and twelve hour-marks like a desk clock.
-            drawCircle(
-                brush = Brush.radialGradient(
-                    listOf(palette.accentGold.copy(alpha = 0.16f * glow), palette.accentGold.copy(alpha = 0f)),
-                    center = c,
-                    radius = size.width / 2f
-                ),
-                radius = size.width / 2f,
-                center = c
-            )
-            drawArc(
-                color = palette.hairline(0.28f),
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokeW * 0.45f)
-            )
-            for (i in 0 until 12) {
-                val a = Math.toRadians(i * 30.0 - 90.0)
-                val outer = r - strokeW * 1.4f
-                val inner = outer - (if (i % 3 == 0) 9.dp.toPx() else 5.dp.toPx())
-                drawLine(
-                    color = palette.accentGold.copy(alpha = if (i % 3 == 0) 0.55f else 0.3f),
-                    start = Offset(c.x + (cos(a) * inner).toFloat(), c.y + (sin(a) * inner).toFloat()),
-                    end = Offset(c.x + (cos(a) * outer).toFloat(), c.y + (sin(a) * outer).toFloat()),
-                    strokeWidth = 1.5.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
-            }
-            if (progress > 0f) {
-                drawArc(
-                    brush = Brush.sweepGradient(
-                        listOf(palette.goldButtonStart, palette.accentGold, palette.goldButtonEnd, palette.goldButtonStart),
-                        center = c
+    FocusSpread(twoCol, left = {
+        if (!twoCol) Spacer(Modifier.height(8.dp))
+        Box(modifier = Modifier.size(ringSize), contentAlignment = Alignment.Center) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokeW = 7.dp.toPx()
+                val inset = strokeW * 2.2f
+                val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                val topLeft = Offset(inset, inset)
+                val r = arcSize.width / 2f
+                val c = Offset(size.width / 2f, size.height / 2f)
+                // Soft halo, a quiet track and twelve hour-marks like a desk clock.
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(palette.accentGold.copy(alpha = 0.16f * glow), palette.accentGold.copy(alpha = 0f)),
+                        center = c,
+                        radius = size.width / 2f
                     ),
-                    startAngle = -90f,
-                    sweepAngle = 360f * progress,
+                    radius = size.width / 2f,
+                    center = c
+                )
+                drawArc(
+                    color = palette.hairline(0.28f),
+                    startAngle = 0f,
+                    sweepAngle = 360f,
                     useCenter = false,
                     topLeft = topLeft,
                     size = arcSize,
-                    style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                    style = Stroke(width = strokeW * 0.45f)
                 )
-                val tipA = Math.toRadians(360.0 * progress - 90.0)
-                val tip = Offset(c.x + (cos(tipA) * r).toFloat(), c.y + (sin(tipA) * r).toFloat())
-                drawCircle(color = palette.accentGold.copy(alpha = 0.25f + 0.35f * glow), radius = strokeW * 1.5f, center = tip)
-                drawCircle(color = palette.accentHighlight, radius = strokeW * 0.45f, center = tip)
+                for (i in 0 until 12) {
+                    val a = Math.toRadians(i * 30.0 - 90.0)
+                    val outer = r - strokeW * 1.4f
+                    val inner = outer - (if (i % 3 == 0) 9.dp.toPx() else 5.dp.toPx())
+                    drawLine(
+                        color = palette.accentGold.copy(alpha = if (i % 3 == 0) 0.55f else 0.3f),
+                        start = Offset(c.x + (cos(a) * inner).toFloat(), c.y + (sin(a) * inner).toFloat()),
+                        end = Offset(c.x + (cos(a) * outer).toFloat(), c.y + (sin(a) * outer).toFloat()),
+                        strokeWidth = 1.5.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+                if (progress > 0f) {
+                    drawArc(
+                        brush = Brush.sweepGradient(
+                            listOf(palette.goldButtonStart, palette.accentGold, palette.goldButtonEnd, palette.goldButtonStart),
+                            center = c
+                        ),
+                        startAngle = -90f,
+                        sweepAngle = 360f * progress,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                    )
+                    val tipA = Math.toRadians(360.0 * progress - 90.0)
+                    val tip = Offset(c.x + (cos(tipA) * r).toFloat(), c.y + (sin(tipA) * r).toFloat())
+                    drawCircle(color = palette.accentGold.copy(alpha = 0.25f + 0.35f * glow), radius = strokeW * 1.5f, center = tip)
+                    drawCircle(color = palette.accentHighlight, radius = strokeW * 0.45f, center = tip)
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    clockLabel(shownSeconds),
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 46.sp,
+                    color = palette.primaryText
+                )
+                Text(
+                    if (targetMillis > 0L) "OF $targetMinutes MINUTES" else "READING",
+                    fontSize = 10.sp,
+                    letterSpacing = 2.sp,
+                    color = palette.accentGold
+                )
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    }, right = {
+        if (!bookTitle.isNullOrBlank()) {
             Text(
-                clockLabel(shownSeconds),
+                bookTitle,
                 fontFamily = FontFamily.Serif,
-                fontSize = 46.sp,
-                color = palette.primaryText
-            )
-            Text(
-                if (targetMillis > 0L) "OF $targetMinutes MINUTES" else "READING",
-                fontSize = 10.sp,
-                letterSpacing = 2.sp,
-                color = palette.accentGold
+                fontStyle = FontStyle.Italic,
+                fontSize = 17.sp,
+                lineHeight = 24.sp,
+                color = palette.primaryText.copy(alpha = 0.9f),
+                textAlign = TextAlign.Center,
+                maxLines = 2
             )
         }
-    }
-    if (!bookTitle.isNullOrBlank()) {
         Text(
-            bookTitle,
-            fontFamily = FontFamily.Serif,
-            fontStyle = FontStyle.Italic,
-            fontSize = 17.sp,
-            lineHeight = 24.sp,
-            color = palette.primaryText.copy(alpha = 0.9f),
-            textAlign = TextAlign.Center,
-            maxLines = 2
+            if (dndOn) "Do Not Disturb is on. Your usual setting returns when you finish." else "The screen stays awake while you read.",
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            color = palette.secondaryText,
+            textAlign = TextAlign.Center
         )
-    }
-    Text(
-        if (dndOn) "Do Not Disturb is on. Your usual setting returns when you finish." else "The screen stays awake while you read.",
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
-        color = palette.secondaryText,
-        textAlign = TextAlign.Center
-    )
-    OutlineButton(
-        text = if (targetMillis > 0L) "End early" else "Finish",
-        onClick = onEnd,
-        palette = palette,
-        icon = Icons.Rounded.Check,
-        modifier = Modifier.widthIn(min = 180.dp),
-        height = 46.dp,
-        fontSize = 13
-    )
+        OutlineButton(
+            text = if (targetMillis > 0L) "End early" else "Finish",
+            onClick = onEnd,
+            palette = palette,
+            icon = Icons.Rounded.Check,
+            modifier = Modifier.widthIn(min = 180.dp),
+            height = 48.dp,
+            fontSize = 13
+        )
+    })
 }
 
 @Composable
@@ -615,9 +663,10 @@ private fun FocusDone(
     pagesText: String,
     onPagesText: (String) -> Unit,
     onSave: () -> Unit,
-    onDiscard: () -> Unit
+    onDiscard: () -> Unit,
+    twoCol: Boolean = false
 ) {
-    SerifHeading("Well read.", palette, fontSize = 30, textAlign = TextAlign.Center)
+    SerifHeading("Well read.", palette, fontSize = if (twoCol) 26 else 30, textAlign = TextAlign.Center)
     if (minutes < 1) {
         Text(
             "That was under a minute, so there is nothing to log this time.",
@@ -646,45 +695,48 @@ private fun FocusDone(
         color = palette.primaryText,
         textAlign = TextAlign.Center
     )
-    OutlinedTextField(
-        value = pagesText,
-        onValueChange = onPagesText,
-        label = { Text("Pages read (optional)", fontSize = 12.sp) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-        shape = RoundedCornerShape(14.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = palette.primaryText,
-            unfocusedTextColor = palette.primaryText,
-            focusedContainerColor = palette.cardSurface,
-            unfocusedContainerColor = palette.cardSurface,
-            cursorColor = palette.accentGold,
-            focusedBorderColor = palette.accentGold,
-            unfocusedBorderColor = palette.hairline(0.45f),
-            focusedLabelColor = palette.accentGold,
-            unfocusedLabelColor = palette.secondaryText
-        ),
-        modifier = Modifier.width(220.dp)
-    )
-    Text(
-        if (!bookTitle.isNullOrBlank()) {
-            "Noting pages moves your bookmark and teaches Leafwhirl your reading speed."
-        } else {
-            "Noting pages teaches Leafwhirl your reading speed."
-        },
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
-        color = palette.secondaryText,
-        textAlign = TextAlign.Center
-    )
-    GoldButton(
-        text = if (!bookTitle.isNullOrBlank()) "Save to my Reading Desk" else "Save my reading time",
-        onClick = onSave,
-        palette = palette,
-        icon = Icons.Rounded.Check,
-        modifier = Modifier.fillMaxWidth(),
-        height = 50.dp,
-        fontSize = 14
-    )
-    OutlineButton(text = "Don't log this one", onClick = onDiscard, palette = palette, modifier = Modifier.fillMaxWidth(), height = 44.dp, fontSize = 12)
+    FocusSpread(twoCol, left = {
+        OutlinedTextField(
+            value = pagesText,
+            onValueChange = onPagesText,
+            label = { Text("Pages read (optional)", fontSize = 12.sp) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = palette.primaryText,
+                unfocusedTextColor = palette.primaryText,
+                focusedContainerColor = palette.cardSurface,
+                unfocusedContainerColor = palette.cardSurface,
+                cursorColor = palette.accentGold,
+                focusedBorderColor = palette.accentGold,
+                unfocusedBorderColor = palette.hairline(0.45f),
+                focusedLabelColor = palette.accentGold,
+                unfocusedLabelColor = palette.secondaryText
+            ),
+            modifier = Modifier.width(220.dp)
+        )
+        Text(
+            if (!bookTitle.isNullOrBlank()) {
+                "Noting pages moves your bookmark and teaches Leafwhirl your reading speed."
+            } else {
+                "Noting pages teaches Leafwhirl your reading speed."
+            },
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            color = palette.secondaryText,
+            textAlign = TextAlign.Center
+        )
+    }, right = {
+        GoldButton(
+            text = if (!bookTitle.isNullOrBlank()) "Save to my Reading Desk" else "Save my reading time",
+            onClick = onSave,
+            palette = palette,
+            icon = Icons.Rounded.Check,
+            modifier = Modifier.fillMaxWidth(),
+            height = 50.dp,
+            fontSize = 14
+        )
+        OutlineButton(text = "Don't log this one", onClick = onDiscard, palette = palette, modifier = Modifier.fillMaxWidth(), height = 48.dp, fontSize = 12)
+    })
 }

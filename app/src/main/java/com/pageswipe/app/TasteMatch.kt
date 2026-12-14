@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +77,8 @@ import java.util.zip.CRC32
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------------------
 // Taste match: a compact, versioned taste code ("PS1-…") built only from the learned
@@ -392,19 +395,43 @@ fun TasteMatchDialog(
     books: List<BookVolume>,
     onSaveFriend: (FriendTaste) -> Unit,
     onRemoveFriend: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    // v3.4: "Still learning · n ratings" (TasteEngine.confidenceNote) while the reader has few ratings; null once learned.
+    learningNote: String? = null
 ) {
     val context = LocalContext.current
     val myCode = remember(myVector) { TasteCode.encode(myVector) }
-    val qr = remember(myCode) { TasteQr.bitmap(myCode, 512, Color(0xFF2A2119).toArgb(), Color(0xFFFBF6EA).toArgb()) }
+    // v3.4: the QR is drawn and the match scored off the main thread; the dialog opens at once.
+    var qr by remember { mutableStateOf<Bitmap?>(null) }
+    var qrDone by remember { mutableStateOf(false) }
+    LaunchedEffect(myCode) {
+        val code = myCode
+        qr = withContext(Dispatchers.Default) {
+            TasteQr.bitmap(code, 512, Color(0xFF2A2119).toArgb(), Color(0xFFFBF6EA).toArgb())
+        }
+        qrDone = true
+    }
     var input by remember { mutableStateOf("") }
     var nickname by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var activeCode by remember { mutableStateOf<String?>(null) }
     val friendVector = remember(activeCode) { activeCode?.let { TasteCode.decode(it) } }
-    val result = remember(friendVector, myVector, recommendations, books) {
-        friendVector?.let { TasteMatch.compare(myVector, it, recommendations, books) }
+    // The scored match and the code it belongs to (a result never shows under another friend's code).
+    var scored by remember { mutableStateOf<Pair<String, TasteMatchResult>?>(null) }
+    LaunchedEffect(friendVector, myVector, recommendations, books) {
+        val code = activeCode
+        val friend = friendVector
+        if (code == null || friend == null) {
+            scored = null
+            return@LaunchedEffect
+        }
+        val me = myVector
+        val deck = recommendations
+        val shelf = books
+        val computed = withContext(Dispatchers.Default) { TasteMatch.compare(me, friend, deck, shelf) }
+        scored = code to computed
     }
+    val result = scored?.let { if (it.first == activeCode) it.second else null }
     val activeSaved = friends.firstOrNull { it.code == activeCode }
 
     fun compare(raw: String) {
@@ -434,10 +461,12 @@ fun TasteMatchDialog(
             contentAlignment = Alignment.Center
         ) {
             val shape = RoundedCornerShape(24.dp)
+            // v3.4: a phone held sideways: slimmer margins so more of the card shows; it always scrolls.
+            val short = LocalScreenShape.current.isShortLandscape
             Column(
                 modifier = Modifier
-                    .padding(14.dp)
-                    .widthIn(max = 600.dp)
+                    .padding(horizontal = 14.dp, vertical = if (short) 6.dp else 14.dp)
+                    .widthIn(max = if (short) 680.dp else 600.dp)
                     .fillMaxWidth()
                     .heightIn(max = 880.dp)
                     .shadow(24.dp, shape)
@@ -458,7 +487,7 @@ fun TasteMatchDialog(
                         SectionLabel("Taste match", palette)
                         SerifHeading("Compare shelves with a friend", palette, fontSize = 22)
                     }
-                    OutlineButton(text = "Close", onClick = onDismiss, palette = palette, height = 38.dp, fontSize = 12)
+                    OutlineButton(text = "Close", onClick = onDismiss, palette = palette, height = 48.dp, fontSize = 12)
                 }
                 Text(
                     "Your code holds only your learned leanings (genres, pace, mood and the five Reading DNA traits). No titles, names or reading history.",
@@ -466,6 +495,9 @@ fun TasteMatchDialog(
                     lineHeight = 15.sp,
                     color = palette.secondaryText
                 )
+                if (learningNote != null || myVector.signals < 5) {
+                    StillLearningNote(palette = palette, note = learningNote ?: "Still learning")
+                }
 
                 DossierCard(palette = palette, modifier = Modifier.fillMaxWidth(), highlighted = true) {
                     SectionLabel("My taste code", palette)
@@ -478,14 +510,15 @@ fun TasteMatchDialog(
                                 .padding(6.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (qr != null) {
+                            val qrBitmap = qr
+                            if (qrBitmap != null) {
                                 Image(
-                                    bitmap = qr.asImageBitmap(),
+                                    bitmap = remember(qrBitmap) { qrBitmap.asImageBitmap() },
                                     contentDescription = "QR code of your taste code",
                                     filterQuality = FilterQuality.None,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                            } else {
+                            } else if (qrDone) {
                                 Text("QR unavailable", fontSize = 10.sp, color = Color(0xFF2A2119))
                             }
                         }
@@ -498,14 +531,6 @@ fun TasteMatchDialog(
                                 lineHeight = 18.sp,
                                 color = palette.primaryText
                             )
-                            if (myVector.signals < 5) {
-                                Text(
-                                    "Still learning: rate, save or skip a few more books and your code gets sharper.",
-                                    fontSize = 10.sp,
-                                    lineHeight = 13.sp,
-                                    color = palette.secondaryText
-                                )
-                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlineButton(
                                     text = "Copy",
@@ -515,7 +540,7 @@ fun TasteMatchDialog(
                                     palette = palette,
                                     icon = Icons.Rounded.ContentCopy,
                                     modifier = Modifier.weight(1f),
-                                    height = 38.dp,
+                                    height = 48.dp,
                                     fontSize = 12
                                 )
                                 GoldButton(
@@ -524,7 +549,7 @@ fun TasteMatchDialog(
                                     palette = palette,
                                     icon = Icons.Rounded.Share,
                                     modifier = Modifier.weight(1f),
-                                    height = 38.dp,
+                                    height = 48.dp,
                                     fontSize = 12
                                 )
                             }
@@ -546,7 +571,7 @@ fun TasteMatchDialog(
                         onClick = { compare(input) },
                         palette = palette,
                         modifier = Modifier.weight(1f),
-                        height = 42.dp,
+                        height = 48.dp,
                         fontSize = 12
                     )
                     OutlineButton(
@@ -561,7 +586,7 @@ fun TasteMatchDialog(
                         palette = palette,
                         icon = Icons.Rounded.CropFree,
                         modifier = Modifier.weight(1f),
-                        height = 42.dp,
+                        height = 48.dp,
                         fontSize = 12
                     )
                 }
@@ -608,7 +633,7 @@ fun TasteMatchDialog(
                             },
                             palette = palette,
                             modifier = Modifier.fillMaxWidth(),
-                            height = 42.dp,
+                            height = 48.dp,
                             fontSize = 12
                         )
                     } else {
@@ -621,13 +646,46 @@ fun TasteMatchDialog(
                             },
                             palette = palette,
                             modifier = Modifier.fillMaxWidth(),
-                            height = 40.dp,
+                            height = 48.dp,
                             fontSize = 12,
                             contentColor = palette.secondaryText
                         )
                     }
                 }
             }
+        }
+    }
+}
+
+/** v3.4: a gentle note while the Reading DNA has only a few ratings behind it. */
+@Composable
+private fun StillLearningNote(palette: ThemePalette, note: String) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.10f else 0.08f))
+            .border(1.dp, palette.accentGold.copy(alpha = 0.35f), shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text("🌱", fontSize = 15.sp, lineHeight = 19.sp)
+        Spacer(Modifier.width(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                note,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.primaryText
+            )
+            Text(
+                "Your code and matches are a first sketch. Rate, save or skip a few more books and they grow sharper on their own.",
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = palette.secondaryText
+            )
         }
     }
 }

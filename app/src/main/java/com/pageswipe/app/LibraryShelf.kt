@@ -12,7 +12,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -1136,6 +1138,11 @@ fun WantToReadShelfTab(
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val materials = remember(visualTheme) { shelfMaterialsFor(visualTheme) }
+    // v3.4: a phone held sideways moves the header / desk / curate chrome into a left rail so the bookcase keeps
+    // the full height, and the pulled book slides in from the right instead of taking a permanent third of the width.
+    val screen = LocalScreenShape.current
+    val railLayout = screen.isShortLandscape
+    val twoPane = isUnfolded && !railLayout
 
     val genres = curate.genres
     val paces = curate.paces
@@ -1249,147 +1256,179 @@ fun WantToReadShelfTab(
         onDeleteHighlight = { b, id -> onDeleteHighlight(b.id, id) }
     )
 
-    val mainPane: @Composable (Modifier) -> Unit = { paneModifier ->
-        Column(modifier = paneModifier) {
-            LibraryHeader(palette = palette, total = wantBooks.size, pinned = wantBooks.count { it.isPinnedPriority })
-            if (readingBooks.isNotEmpty()) {
-                ReadingDeskStrip(
-                    palette = palette,
-                    visualTheme = visualTheme,
-                    books = readingBooks,
-                    onOpen = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSetDeskOpen(true)
-                    },
-                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp)
+    val pinnedCount = wantBooks.count { it.isPinnedPriority }
+    val deskStrip: @Composable (Modifier) -> Unit = { stripModifier ->
+        if (readingBooks.isNotEmpty()) {
+            ReadingDeskStrip(
+                palette = palette,
+                visualTheme = visualTheme,
+                books = readingBooks,
+                onOpen = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSetDeskOpen(true)
+                },
+                modifier = stripModifier
+            )
+        }
+    }
+    val curateBar: @Composable (Boolean) -> Unit = { stacked ->
+        LibraryCurateBar(
+            palette = palette,
+            activeCount = curate.activeFilterCount,
+            shownCount = curated.size,
+            totalCount = wantBooks.size,
+            panelOpen = panelOpen,
+            onTogglePanel = { panelOpen = !panelOpen },
+            showList = curate.showList,
+            onSetShowList = { list ->
+                curate.showList = list
+                panelOpen = false
+            },
+            stacked = stacked
+        )
+    }
+    val bookcaseRegion: @Composable (Modifier) -> Unit = { regionModifier ->
+        BoxWithConstraints(modifier = regionModifier) {
+            val panelMax = maxHeight * 0.94f
+            val modeKey = when {
+                curated.isEmpty() -> "empty"
+                curate.showList -> "list"
+                focusedGroup != null -> "focus:${focusedGroup.key}"
+                else -> "case"
+            }
+            Crossfade(targetState = modeKey, animationSpec = tween(320), label = "libraryMode") { mode ->
+                // Each slot renders only from its own mode, so a fading-out slot never becomes a second bookcase.
+                val groupForMode = if (mode.startsWith("focus:")) {
+                    rememberLastNonNull(shelves.firstOrNull { "focus:${it.key}" == mode })
+                } else {
+                    null
+                }
+                when {
+                    mode == "empty" -> LibraryEmptyState(
+                        palette = palette,
+                        m = materials,
+                        plaque = "No matches",
+                        heading = "No books on this shelf yet",
+                        body = "None of your saved books match these filters. Loosen the curate options to bring them back.",
+                        actionLabel = "Clear filters",
+                        onAction = { curate.clearFilters() }
+                    )
+                    mode == "list" -> LibraryListView(
+                        palette = palette,
+                        books = curated,
+                        listState = cardListState,
+                        onOpenDetail = { openBook(it, fromSpine = false) },
+                        onTogglePinPriority = onTogglePinPriority,
+                        onMarkFinishedAndRate = onMarkFinishedAndRate,
+                        onRemoveFromWant = onRemoveFromWant,
+                        onOpenInPlayBooks = onOpenInPlayBooks
+                    )
+                    groupForMode != null -> FocusedShelfView(
+                        group = groupForMode,
+                        palette = palette,
+                        m = materials,
+                        visualTheme = visualTheme,
+                        pulledId = pulledId,
+                        onSpineTap = { openBook(it, fromSpine = true) },
+                        onBack = { curate.focusedShelfKey = null }
+                    )
+                    mode == "case" -> BookcaseView(
+                        shelves = shelves,
+                        palette = palette,
+                        m = materials,
+                        visualTheme = visualTheme,
+                        arrangement = arrangement,
+                        listState = caseListState,
+                        revealed = revealedShelves,
+                        pulledId = pulledId,
+                        hasPinned = curated.any { it.isPinnedPriority },
+                        onSpineTap = { openBook(it, fromSpine = true) },
+                        onPlaqueTap = { group ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            curate.focusedShelfKey = group.key
+                        }
+                    )
+                    else -> Box(modifier = Modifier.fillMaxSize())
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = panelOpen,
+                enter = fadeIn(tween(200)),
+                exit = fadeOut(tween(200))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = if (palette.isDarkTheme) 0.45f else 0.22f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClickLabel = "Close curate panel"
+                        ) { panelOpen = false }
                 )
             }
-            LibraryCurateBar(
-                palette = palette,
-                activeCount = curate.activeFilterCount,
-                shownCount = curated.size,
-                totalCount = wantBooks.size,
-                panelOpen = panelOpen,
-                onTogglePanel = { panelOpen = !panelOpen },
-                showList = curate.showList,
-                onSetShowList = { list ->
-                    curate.showList = list
-                    panelOpen = false
-                }
-            )
-            BoxWithConstraints(
+            androidx.compose.animation.AnimatedVisibility(
+                visible = panelOpen,
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 10.dp),
+                enter = expandVertically(
+                    expandFrom = Alignment.Top,
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+                ) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
             ) {
-                val panelMax = maxHeight * 0.94f
-                val modeKey = when {
-                    curated.isEmpty() -> "empty"
-                    curate.showList -> "list"
-                    focusedGroup != null -> "focus:${focusedGroup.key}"
-                    else -> "case"
-                }
-                Crossfade(targetState = modeKey, animationSpec = tween(320), label = "libraryMode") { mode ->
-                    // Each slot renders only from its own mode, so a fading-out slot never becomes a second bookcase.
-                    val groupForMode = if (mode.startsWith("focus:")) {
-                        rememberLastNonNull(shelves.firstOrNull { "focus:${it.key}" == mode })
-                    } else {
-                        null
-                    }
-                    when {
-                        mode == "empty" -> LibraryEmptyState(
-                            palette = palette,
-                            m = materials,
-                            plaque = "No matches",
-                            heading = "No books on this shelf yet",
-                            body = "None of your saved books match these filters. Loosen the curate options to bring them back.",
-                            actionLabel = "Clear filters",
-                            onAction = { curate.clearFilters() }
-                        )
-                        mode == "list" -> LibraryListView(
-                            palette = palette,
-                            books = curated,
-                            listState = cardListState,
-                            onOpenDetail = { openBook(it, fromSpine = false) },
-                            onTogglePinPriority = onTogglePinPriority,
-                            onMarkFinishedAndRate = onMarkFinishedAndRate,
-                            onRemoveFromWant = onRemoveFromWant,
-                            onOpenInPlayBooks = onOpenInPlayBooks
-                        )
-                        groupForMode != null -> FocusedShelfView(
-                            group = groupForMode,
-                            palette = palette,
-                            m = materials,
-                            visualTheme = visualTheme,
-                            pulledId = pulledId,
-                            onSpineTap = { openBook(it, fromSpine = true) },
-                            onBack = { curate.focusedShelfKey = null }
-                        )
-                        mode == "case" -> BookcaseView(
-                            shelves = shelves,
-                            palette = palette,
-                            m = materials,
-                            visualTheme = visualTheme,
-                            arrangement = arrangement,
-                            listState = caseListState,
-                            revealed = revealedShelves,
-                            pulledId = pulledId,
-                            hasPinned = curated.any { it.isPinnedPriority },
-                            onSpineTap = { openBook(it, fromSpine = true) },
-                            onPlaqueTap = { group ->
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                curate.focusedShelfKey = group.key
-                            }
-                        )
-                        else -> Box(modifier = Modifier.fillMaxSize())
-                    }
-                }
-
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = panelOpen,
-                    enter = fadeIn(tween(200)),
-                    exit = fadeOut(tween(200))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = if (palette.isDarkTheme) 0.45f else 0.22f))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClickLabel = "Close curate panel"
-                            ) { panelOpen = false }
-                    )
-                }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = panelOpen,
+                LibraryCuratePanel(
+                    palette = palette,
+                    curate = curate,
+                    shownCount = curated.size,
+                    totalCount = wantBooks.size,
+                    onDone = { panelOpen = false },
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(horizontal = 10.dp),
-                    enter = expandVertically(
-                        expandFrom = Alignment.Top,
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
-                    ) + fadeIn(),
-                    exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+                        .widthIn(max = 720.dp)
+                        .fillMaxWidth()
+                        .heightIn(max = panelMax)
+                )
+            }
+        }
+    }
+    val mainPane: @Composable (Modifier) -> Unit = { paneModifier ->
+        if (railLayout) {
+            Row(modifier = paneModifier) {
+                Column(
+                    modifier = Modifier
+                        .width(228.dp)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 12.dp)
                 ) {
-                    LibraryCuratePanel(
-                        palette = palette,
-                        curate = curate,
-                        shownCount = curated.size,
-                        totalCount = wantBooks.size,
-                        onDone = { panelOpen = false },
-                        modifier = Modifier
-                            .widthIn(max = 720.dp)
-                            .fillMaxWidth()
-                            .heightIn(max = panelMax)
-                    )
+                    LibraryHeader(palette = palette, total = wantBooks.size, pinned = pinnedCount, compact = true)
+                    deskStrip(Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 2.dp))
+                    curateBar(true)
                 }
+                bookcaseRegion(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
+            }
+        } else {
+            Column(modifier = paneModifier) {
+                LibraryHeader(palette = palette, total = wantBooks.size, pinned = pinnedCount)
+                deskStrip(Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp))
+                curateBar(false)
+                bookcaseRegion(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
             }
         }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (isUnfolded) {
+        if (twoPane) {
             Row(modifier = Modifier.fillMaxSize()) {
                 mainPane(
                     Modifier
@@ -1422,6 +1461,52 @@ fun WantToReadShelfTab(
                                     .predictiveBackPreview(detailBack)
                             )
                         }
+                    }
+                }
+            }
+        } else if (railLayout) {
+            val sideWidth = (screen.widthDp * 0.48f).coerceIn(300f, 460f).dp
+            Box(modifier = Modifier.fillMaxSize()) {
+                mainPane(Modifier.fillMaxSize())
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = detailBook != null,
+                    enter = fadeIn(tween(220)),
+                    exit = fadeOut(tween(220))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = if (palette.isDarkTheme) 0.5f else 0.3f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClickLabel = "Put the book back"
+                            ) { closeBook() }
+                    )
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = detailBook != null,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    enter = slideInHorizontally(
+                        animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
+                        initialOffsetX = { it }
+                    ) + fadeIn(tween(160)),
+                    exit = slideOutHorizontally(animationSpec = tween(240), targetOffsetX = { it }) + fadeOut(tween(240))
+                ) {
+                    val shown = rememberLastNonNull(detailBook)
+                    if (shown != null) {
+                        LibraryBookDetail(
+                            book = shown,
+                            palette = palette,
+                            liveDna = liveDna,
+                            asSheet = false,
+                            actions = detailActions,
+                            modifier = Modifier
+                                .width(sideWidth)
+                                .fillMaxHeight()
+                                .padding(start = 4.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
+                                .predictiveBackPreview(detailBack, androidx.compose.ui.graphics.TransformOrigin(1f, 0.5f))
+                        )
                     }
                 }
             }
@@ -1512,7 +1597,24 @@ private class LibraryDetailActions(
 )
 
 @Composable
-private fun LibraryHeader(palette: ThemePalette, total: Int, pinned: Int) {
+private fun LibraryHeader(palette: ThemePalette, total: Int, pinned: Int, compact: Boolean = false) {
+    if (compact) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            SerifHeading("Up next on your shelves", palette, fontSize = 18, maxLines = 2)
+            Text(
+                if (pinned > 0) "$total saved · $pinned pinned" else "$total saved",
+                fontSize = 11.sp,
+                color = palette.secondaryText,
+                maxLines = 1
+            )
+        }
+        return
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1541,16 +1643,13 @@ private fun LibraryCurateBar(
     panelOpen: Boolean,
     onTogglePanel: () -> Unit,
     showList: Boolean,
-    onSetShowList: (Boolean) -> Unit
+    onSetShowList: (Boolean) -> Unit,
+    stacked: Boolean = false
 ) {
     val pill = RoundedCornerShape(50)
     val engaged = panelOpen || activeCount > 0
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    val countLabel = if (shownCount == totalCount) "$totalCount books" else "$shownCount of $totalCount books"
+    val curatePill: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .clip(pill)
@@ -1594,9 +1693,31 @@ private fun LibraryCurateBar(
                 modifier = Modifier.size(16.dp)
             )
         }
+    }
+    if (stacked) {
+        // v3.4 short-landscape rail: pill, count and view toggle stacked in the left column.
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            curatePill()
+            Text(countLabel, fontSize = 11.sp, color = palette.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            LibraryViewToggle(palette = palette, showList = showList, onSetShowList = onSetShowList)
+        }
+        return
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        curatePill()
         Spacer(Modifier.width(10.dp))
         Text(
-            if (shownCount == totalCount) "$totalCount books" else "$shownCount of $totalCount books",
+            countLabel,
             fontSize = 11.sp,
             color = palette.secondaryText,
             maxLines = 1,

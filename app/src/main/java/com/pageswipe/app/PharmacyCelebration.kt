@@ -7,12 +7,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -293,6 +295,13 @@ internal fun PharmacyCelebration(
     val latestFinished by rememberUpdatedState(onFinished)
     val latestFading by rememberUpdatedState(onFading)
     val rise = with(LocalDensity.current) { 16.dp.toPx() }
+    // v3.4.0: the scenes are drawn in min(width, height) units across the whole window, so they fill landscape and
+    // tablet screens; the words keep their place in the scene's soft veil: a little higher and smaller on a phone
+    // held sideways (with a large font they scroll rather than fall off), a little larger on tablets.
+    val configuration = LocalConfiguration.current
+    val shortScreen = configuration.screenHeightDp < 480
+    val bigScreen = min(configuration.screenWidthDp, configuration.screenHeightDp) >= 600
+    val headlineSp = if (shortScreen) 26f else if (bigScreen) 34f else 30f
 
     LaunchedEffect(Unit) {
         launch { SoftChime.play(context) }
@@ -357,10 +366,11 @@ internal fun PharmacyCelebration(
         Column(
             Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState(), enabled = shortScreen)
                 .padding(horizontal = 30.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(Modifier.fillMaxHeight(0.235f))
+            Spacer(Modifier.height((configuration.screenHeightDp * (if (shortScreen) 0.17f else 0.235f)).dp))
             Text(
                 text = "Glad you feel lighter.",
                 color = ink.copy(alpha = 0.88f),
@@ -392,11 +402,11 @@ internal fun PharmacyCelebration(
                 color = ink,
                 fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.Medium,
-                fontSize = 30.sp,
-                lineHeight = 38.sp,
+                fontSize = headlineSp.sp,
+                lineHeight = (headlineSp * 1.27f).sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
-                    .widthIn(max = 520.dp)
+                    .widthIn(max = if (bigScreen) 620.dp else 520.dp)
                     .graphicsLayer {
                         val r = celSmooth((clock.floatValue - 1.35f) / 1.0f)
                         alpha = r

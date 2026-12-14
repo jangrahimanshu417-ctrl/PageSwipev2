@@ -430,8 +430,12 @@ fun ClothboundShelf(
 ) {
     var opening by remember { mutableStateOf<BookVolume?>(null) }
     var origin by remember { mutableStateOf<Rect?>(null) }
-    val rows: List<List<List<BookVolume>>> = remember(books) {
-        val rowBooks = if (books.size > 12) {
+    // v3.4: a wider window fits more spines per walnut row before the shelf splits into two rows
+    // (~34 dp per spine; the card itself never grows past ~900 dp in any layout).
+    val screenWidth = LocalScreenShape.current.widthDp
+    val perRow = remember(screenWidth) { maxOf(12, ((minOf(screenWidth, 900f) - 80f) / 34f).toInt()) }
+    val rows: List<List<List<BookVolume>>> = remember(books, perRow) {
+        val rowBooks = if (books.size > perRow) {
             val half = (books.size + 1) / 2
             listOf(books.take(half), books.drop(half))
         } else {

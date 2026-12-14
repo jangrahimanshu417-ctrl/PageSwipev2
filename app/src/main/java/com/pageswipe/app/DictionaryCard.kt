@@ -59,7 +59,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -299,9 +299,29 @@ private fun WordMeaningDialog(palette: ThemePalette, request: WordLookupRequest,
         }
         val rise = with(LocalDensity.current) { 18.dp.toPx() }
         val direction = if (request.lowerHalf) -1f else 1f
-        val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.62f).dp
+        val screen = rememberScreenShape()
+        // v3.4: a phone held sideways has ~400 dp of height: the card becomes a wide two-column slip that may use
+        // most of the height (header + credit on the left, the meanings scrolling on the right), never clipped.
+        val split = screen.isShortLandscape
+        val maxHeight = if (split) (screen.heightDp - 24f).coerceAtLeast(160f).dp else (screen.heightDp * 0.62f).dp
         val shape = RoundedCornerShape(22.dp)
         val paperTop = lerp(palette.pageSurface, palette.accentGold, if (palette.isDarkTheme) 0.07f else 0.05f)
+        val cardModifier = Modifier
+            .widthIn(max = if (split) 780.dp else 560.dp)
+            .fillMaxWidth()
+            .heightIn(max = maxHeight)
+            .graphicsLayer {
+                alpha = appear.value
+                translationY = (1f - appear.value) * rise * direction
+            }
+            .shadow(14.dp, shape, clip = false)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(paperTop, palette.pageSurface)))
+            .border(1.dp, palette.accentGold.copy(alpha = 0.5f), shape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { }
         Box(
             Modifier
                 .fillMaxSize()
@@ -310,29 +330,10 @@ private fun WordMeaningDialog(palette: ThemePalette, request: WordLookupRequest,
                     indication = null,
                     onClickLabel = "Close the meaning"
                 ) { onDismiss() }
-                .padding(horizontal = 12.dp, vertical = 16.dp),
+                .padding(horizontal = 12.dp, vertical = if (split) 8.dp else 16.dp),
             contentAlignment = if (request.lowerHalf) Alignment.TopCenter else Alignment.BottomCenter
         ) {
-            Column(
-                Modifier
-                    .widthIn(max = 560.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = maxHeight)
-                    .graphicsLayer {
-                        alpha = appear.value
-                        translationY = (1f - appear.value) * rise * direction
-                    }
-                    .shadow(14.dp, shape, clip = false)
-                    .clip(shape)
-                    .background(Brush.verticalGradient(listOf(paperTop, palette.pageSurface)))
-                    .border(1.dp, palette.accentGold.copy(alpha = 0.5f), shape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { }
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 18.dp)
-            ) {
+            val body: @Composable () -> Unit = {
                 MeaningCardBody(
                     palette = palette,
                     calm = calm,
@@ -350,8 +351,46 @@ private fun WordMeaningDialog(palette: ThemePalette, request: WordLookupRequest,
                     moreExpanded = moreExpanded,
                     onToggleMoreExpanded = { moreExpanded = !moreExpanded },
                     onMoreOnline = { moreAttempt += 1 },
-                    onOpenWeb = { url -> dictOpenInBrowser(context, url) }
+                    onOpenWeb = { url -> dictOpenInBrowser(context, url) },
+                    split = split
                 )
+            }
+            if (split) {
+                val rule = palette.accentGold.copy(alpha = 0.35f)
+                Row(cardModifier) {
+                    Column(
+                        Modifier
+                            .weight(0.36f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 22.dp, end = 14.dp, top = 18.dp, bottom = 16.dp)
+                    ) {
+                        MeaningHeader(palette, request, result?.entry)
+                        Spacer(Modifier.height(4.dp))
+                        MeaningCredit(palette, result?.entry, more)
+                    }
+                    Column(
+                        Modifier
+                            .weight(0.64f)
+                            .drawBehind {
+                                val inset = 18.dp.toPx()
+                                if (size.height > inset * 2f) {
+                                    drawLine(rule, Offset(0f, inset), Offset(0f, size.height - inset), strokeWidth = 1.dp.toPx())
+                                }
+                            }
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 18.dp, end = 22.dp, top = 18.dp, bottom = 16.dp)
+                    ) {
+                        body()
+                    }
+                }
+            } else {
+                Column(
+                    cardModifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 22.dp, vertical = 18.dp)
+                ) {
+                    body()
+                }
             }
         }
     }
@@ -399,42 +438,14 @@ private fun MeaningCardBody(
     onToggleMoreExpanded: () -> Unit,
     onMoreOnline: () -> Unit,
     onOpenWeb: (String) -> Unit,
+    split: Boolean = false,
 ) {
     val asked = DictionaryWords.normalize(request.word)
     val entry = result?.entry
-    Text(
-        text = "DICTIONARY",
-        color = palette.accentGold,
-        fontFamily = FontFamily.Serif,
-        fontSize = 10.sp,
-        letterSpacing = 1.8.sp
-    )
-    Spacer(Modifier.height(4.dp))
-    Text(
-        text = entry?.word ?: asked,
-        color = palette.primaryText,
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 26.sp,
-        lineHeight = 31.sp
-    )
-    if (entry != null && entry.word != asked) {
-        Text(
-            text = "from “" + request.word + "”",
-            color = palette.secondaryText,
-            fontFamily = FontFamily.Serif,
-            fontStyle = FontStyle.Italic,
-            fontSize = 13.sp
-        )
+    if (!split) {
+        MeaningHeader(palette, request, entry)
+        Spacer(Modifier.height(10.dp))
     }
-    Spacer(Modifier.height(6.dp))
-    Box(
-        Modifier
-            .width(44.dp)
-            .height(1.dp)
-            .background(palette.accentGold.copy(alpha = 0.55f))
-    )
-    Spacer(Modifier.height(10.dp))
     if (result == null) {
         if (searching) {
             DictSearchingLine(palette, calm)
@@ -585,7 +596,53 @@ private fun MeaningCardBody(
         Spacer(Modifier.height(14.dp))
         DictionaryProgress(palette, status)
     }
-    Spacer(Modifier.height(14.dp))
+    if (!split) {
+        Spacer(Modifier.height(14.dp))
+        MeaningCredit(palette, entry, more)
+    }
+}
+
+/** v3.4: the card's head (label, word, "from …", gold rule); the left column of the short-landscape card. */
+@Composable
+private fun MeaningHeader(palette: ThemePalette, request: WordLookupRequest, entry: DictEntry?) {
+    val asked = DictionaryWords.normalize(request.word)
+    Text(
+        text = "DICTIONARY",
+        color = palette.accentGold,
+        fontFamily = FontFamily.Serif,
+        fontSize = 10.sp,
+        letterSpacing = 1.8.sp
+    )
+    Spacer(Modifier.height(4.dp))
+    Text(
+        text = entry?.word ?: asked,
+        color = palette.primaryText,
+        fontFamily = FontFamily.Serif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 26.sp,
+        lineHeight = 31.sp
+    )
+    if (entry != null && entry.word != asked) {
+        Text(
+            text = "from “" + request.word + "”",
+            color = palette.secondaryText,
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            fontSize = 13.sp
+        )
+    }
+    Spacer(Modifier.height(6.dp))
+    Box(
+        Modifier
+            .width(44.dp)
+            .height(1.dp)
+            .background(palette.accentGold.copy(alpha = 0.55f))
+    )
+}
+
+/** The sources credit under the meanings (or under the header in the short-landscape card). */
+@Composable
+private fun MeaningCredit(palette: ThemePalette, entry: DictEntry?, more: DictLookup?) {
     val moreEntry = more?.entry
     val credit = if (moreEntry != null && entry != null && !entry.online) {
         DictionaryStore.creditFor(entry) + " · " + DictionaryStore.creditFor(moreEntry).removePrefix("Definitions: ")

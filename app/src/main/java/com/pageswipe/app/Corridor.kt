@@ -12,6 +12,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,11 +27,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
@@ -323,12 +327,21 @@ fun CorridorDialog(
                 .graphicsLayer { alpha = 1f - glide.value * glide.value }
         ) {
             CorridorBackdrop(modifier = Modifier.fillMaxSize())
+            // v3.4: a phone held sideways gets a one-line header and doors with their plaques beside them; wide
+            // windows show neighbouring doors down the corridor instead of one stretched page.
+            val screen = LocalScreenShape.current
+            val shortWindow = screen.isShortLandscape
+            val pageWidthDp = if (shortWindow) 460f else 440f
+            val pagerSidePadding = if (screen.isLandscape) {
+                ((screen.widthDp - pageWidthDp) / 2f).coerceAtLeast(46f).dp
+            } else {
+                46.dp
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(vertical = 12.dp)
+                    .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+                    .padding(vertical = if (shortWindow) 4.dp else 12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
@@ -345,14 +358,25 @@ fun CorridorDialog(
                         Text(
                             "Choose a room",
                             fontFamily = FontFamily.Serif,
-                            fontSize = 26.sp,
+                            fontSize = if (shortWindow) 20.sp else 26.sp,
                             color = ink,
                             style = androidx.compose.material3.LocalTextStyle.current.copy(shadow = inkBleedShadow(ink))
                         )
                     }
+                    if (shortWindow) {
+                        Text(
+                            "Swipe along the corridor. Tap a door to step inside.",
+                            fontFamily = FontFamily.Serif,
+                            fontStyle = FontStyle.Italic,
+                            fontSize = 13.sp,
+                            color = ink.copy(alpha = 0.75f),
+                            maxLines = 2,
+                            modifier = Modifier.weight(1.4f).padding(horizontal = 12.dp)
+                        )
+                    }
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .border(1.dp, gold.copy(alpha = 0.6f), CircleShape)
                             .clickable(role = Role.Button, onClickLabel = "Close the corridor") { if (chosen == null) onDismiss() },
@@ -361,26 +385,27 @@ fun CorridorDialog(
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = ink)
                     }
                 }
-                Text(
-                    "Swipe along the corridor. Tap a door to step inside.",
-                    fontFamily = FontFamily.Serif,
-                    fontStyle = FontStyle.Italic,
-                    fontSize = 13.sp,
-                    color = ink.copy(alpha = 0.75f),
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
-                )
+                if (!shortWindow) {
+                    Text(
+                        "Swipe along the corridor. Tap a door to step inside.",
+                        fontFamily = FontFamily.Serif,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 13.sp,
+                        color = ink.copy(alpha = 0.75f),
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
+                    )
+                }
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 46.dp),
+                    contentPadding = PaddingValues(horizontal = pagerSidePadding),
                     pageSpacing = 12.dp,
                     userScrollEnabled = chosen == null
                 ) { page ->
                     val secret = page == secretPage
                     val theme = if (secret) AppVisualTheme.ANSH_STUDY else order[page]
                     val isChosen = chosen == theme
-                    Column(
-                        modifier = Modifier
+                    val pageModifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
                                 val offset = abs((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
@@ -399,79 +424,112 @@ fun CorridorDialog(
                                     alpha = 0.55f + 0.45f * near
                                 }
                                 transformOrigin = TransformOrigin(0.5f, 0.45f)
-                            },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
+                            }
                         val here = theme == current
-                        Box(modifier = Modifier.height(30.dp), contentAlignment = Alignment.Center) {
-                            if (!here && !secret && theme in NEW_ROOMS) {
-                                Text(
-                                    "NEW ROOM",
-                                    fontSize = 10.sp,
-                                    letterSpacing = 2.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFFF3E4C0),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(Brush.horizontalGradient(listOf(Color(0xFF6E1E28), Color(0xFF8E2A34), Color(0xFF6E1E28))))
-                                        .border(1.dp, Color(0xFFE2BE6A).copy(alpha = 0.7f), RoundedCornerShape(50))
-                                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                                )
-                            }
-                            if (here) {
-                                Text(
-                                    "YOU ARE HERE",
-                                    fontSize = 10.sp,
-                                    letterSpacing = 2.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFF2A1A08),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(Brush.horizontalGradient(listOf(Color(0xFFF3D98E), Color(0xFFC9A04E))))
-                                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                        CorridorDoor(
-                            theme = theme,
-                            night = night,
-                            swing = if (isChosen) swing.value else 0f,
-                            calm = calmMotion,
-                            timeProvider = { time.floatValue },
-                            onTap = {
-                                if (chosen == null) {
-                                    if (pagerState.currentPage != page) {
-                                        scope.launch { pagerState.animateScrollToPage(page) }
-                                    } else {
-                                        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                                        if (secret) RoomEggs.markSecretRoomFound(context)
-                                        chosen = theme
-                                    }
+                    val doorTag: @Composable () -> Unit = {
+                            Box(modifier = Modifier.height(30.dp), contentAlignment = Alignment.Center) {
+                                if (!here && !secret && theme in NEW_ROOMS) {
+                                    Text(
+                                        "NEW ROOM",
+                                        fontSize = 10.sp,
+                                        letterSpacing = 2.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFF3E4C0),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Brush.horizontalGradient(listOf(Color(0xFF6E1E28), Color(0xFF8E2A34), Color(0xFF6E1E28))))
+                                            .border(1.dp, Color(0xFFE2BE6A).copy(alpha = 0.7f), RoundedCornerShape(50))
+                                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
                                 }
-                            },
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .widthIn(max = 300.dp)
-                                .fillMaxWidth()
-                                .aspectRatio(0.56f)
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        if (secret) {
-                            SecretNameplate(theme = theme, ink = ink)
-                        } else {
-                            DoorPlaque(theme = theme, ink = ink, gold = gold)
+                                if (here) {
+                                    Text(
+                                        "YOU ARE HERE",
+                                        fontSize = 10.sp,
+                                        letterSpacing = 2.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF2A1A08),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Brush.horizontalGradient(listOf(Color(0xFFF3D98E), Color(0xFFC9A04E))))
+                                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                    }
+                    val door: @Composable (Modifier) -> Unit = { doorModifier ->
+                            CorridorDoor(
+                                theme = theme,
+                                night = night,
+                                swing = if (isChosen) swing.value else 0f,
+                                calm = calmMotion,
+                                timeProvider = { time.floatValue },
+                                onTap = {
+                                    if (chosen == null) {
+                                        if (pagerState.currentPage != page) {
+                                            scope.launch { pagerState.animateScrollToPage(page) }
+                                        } else {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                                            if (secret) RoomEggs.markSecretRoomFound(context)
+                                            chosen = theme
+                                        }
+                                    }
+                                },
+                                modifier = doorModifier
+                            )
+                    }
+                    val plaque: @Composable () -> Unit = {
+                            if (secret) {
+                                SecretNameplate(theme = theme, ink = ink)
+                            } else {
+                                DoorPlaque(theme = theme, ink = ink, gold = gold)
+                            }
+                            if (theme.isRoomTheme && !secret) {
+                                // v2.8.2: the reading glass, one value for every room (kept in step with the lamp).
+                                Spacer(Modifier.height(6.dp))
+                                CorridorGlassControl(theme = theme, night = night, ink = ink, gold = gold)
+                            }
+                    }
+                    if (shortWindow) {
+                        // v3.4 phone held sideways: the door fills the height, its plaque beside it.
+                        Row(
+                            modifier = pageModifier.padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            door(Modifier.fillMaxHeight().aspectRatio(0.56f))
+                            Spacer(Modifier.width(16.dp))
+                            Column(
+                                modifier = Modifier.widthIn(max = 240.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                doorTag()
+                                Spacer(Modifier.height(6.dp))
+                                plaque()
+                            }
                         }
-                        if (theme.isRoomTheme && !secret) {
-                            // v2.8.2: the reading glass, one value for every room (kept in step with the lamp).
-                            Spacer(Modifier.height(6.dp))
-                            CorridorGlassControl(theme = theme, night = night, ink = ink, gold = gold)
+                    } else {
+                        Column(
+                            modifier = pageModifier,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            doorTag()
+                            door(
+                                Modifier
+                                    .weight(1f, fill = false)
+                                    .widthIn(max = 300.dp)
+                                    .fillMaxWidth()
+                                    .aspectRatio(0.56f)
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            plaque()
                         }
                     }
                 }
                 // Page dots.
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = if (shortWindow) 4.dp else 10.dp),
                     horizontalArrangement = Arrangement.Center
                 ) {
                     order.indices.forEach { i ->

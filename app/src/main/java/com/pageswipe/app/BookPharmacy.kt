@@ -1,6 +1,18 @@
 package com.pageswipe.app
 
 import android.content.Context
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.TextStyle
+import kotlinx.coroutines.flow.first
+import kotlin.math.min
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
@@ -536,6 +548,12 @@ internal fun PharmacyStoryReader(
     val revealingNow by rememberUpdatedState(revealing)
     val rise = with(LocalDensity.current) { 12.dp.toPx() }
     val latestLogged by rememberUpdatedState(onReadingLogged)
+    // v3.4.0: the reading place (a character offset into the story) shared by the scrolling column and the open book.
+    val anchor = remember { intArrayOf(0) }
+    val anchorFromBook = remember { booleanArrayOf(false) }
+    val anchorStory = remember { arrayOf(story.id) }
+    val storyChars = remember(story.id) { story.paragraphs.sumOf { it.length + 1 }.coerceAtLeast(1) }
+    val latestChars by rememberUpdatedState(storyChars)
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumed by remember {
@@ -574,12 +592,18 @@ internal fun PharmacyStoryReader(
             val f = if (max <= 0) 1f else (value.toFloat() / max.toFloat()).coerceIn(0f, 1f)
             fraction = f
             if (f > maxFraction[0]) maxFraction[0] = f
+            if (!anchorFromBook[0]) anchor[0] = (f * latestChars).roundToInt()
         }
     }
     LaunchedEffect(Unit) {
         SoftChime.prepare()
     }
     LaunchedEffect(story.id) {
+        if (anchorStory[0] != story.id) {
+            anchorStory[0] = story.id
+            anchor[0] = 0
+            anchorFromBook[0] = false
+        }
         scroll.scrollTo(0)
         fraction = 0f
         maxFraction[0] = 0f
@@ -646,6 +670,25 @@ internal fun PharmacyStoryReader(
 
     val readAloudText: String = remember(story.id) { pharmacyReadAloudText(story) }
 
+    // v3.4.0: wide screens read the story as an open book (OpenBookReader.kt); portrait and narrow screens keep the
+    // scrolling column. One read-aloud state serves both (the book turns with the voice) and the pill is movable
+    // content, so turning the phone mid-story keeps it reading. [anchor] keeps the reading place across layouts.
+    val readState = rememberReadAloudState()
+    val readAloud = remember(readState) {
+        movableContentOf { args: PharmacyReadArgs ->
+            ReadAloudControl(
+                text = args.text,
+                palette = args.palette,
+                calmMotion = args.calmMotion,
+                state = readState,
+                showVoiceHint = args.hint
+            )
+        }
+    }
+    val configuration = LocalConfiguration.current
+    val bookMode = readerWantsBook(configuration.screenWidthDp.toFloat(), configuration.screenHeightDp.toFloat())
+    val shortScreen = configuration.screenHeightDp < 480
+
     fun setSize(newSize: Float) {
         val s = newSize.coerceIn(PHARMACY_TEXT_MIN, PHARMACY_TEXT_MAX)
         if (s == textSize) return
@@ -663,209 +706,222 @@ internal fun PharmacyStoryReader(
                         .graphicsLayer { alpha = backdropAlpha.value }
                         .background(Brush.verticalGradient(listOf(palette.pageSurface, palette.pageSecondary)))
                 ) {
-                    Column(Modifier.fillMaxSize()) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .clickable(role = Role.Button) { close() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.secondaryText)
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = kicker.uppercase(),
-                                color = palette.accentGold,
-                                fontFamily = FontFamily.Serif,
-                                fontSize = 11.sp,
-                                letterSpacing = 1.6.sp,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f)
+                    val checkIn: @Composable () -> Unit = {
+                        PharmacyCheckIn(
+                            palette = palette,
+                            canAnother = canAnother,
+                            anotherLabel = anotherLabel,
+                            onYes = { celebrate() },
+                            onAnother = { another() },
+                            onDose = if (onDose != null) ({ another(onDose) }) else null,
+                            book = book,
+                            bookSaved = bookSaved,
+                            onSaveBook = onSaveBook
+                        )
+                    }
+                    if (bookMode) {
+                        key(story.id) {
+                            PharmacyBookView(
+                                palette = palette,
+                                calmMotion = calmMotion,
+                                kicker = kicker,
+                                story = story,
+                                textSize = textSize,
+                                short = shortScreen,
+                                artKey = artKey,
+                                revealing = revealing,
+                                headerAlpha = { headerAlpha.value },
+                                contentAlpha = { contentAlpha.value },
+                                // The plate must sit still for the painting to settle onto it: the text only fades.
+                                contentShift = { 0f },
+                                fraction = fraction,
+                                anchor = anchor,
+                                anchorFromBook = anchorFromBook,
+                                anchorStory = anchorStory,
+                                readState = readState,
+                                readAloud = { readAloud(PharmacyReadArgs(readAloudText, palette, calmMotion, false)) },
+                                isFavourite = isFavourite,
+                                onToggleFavourite = onToggleFavourite,
+                                onClose = { close() },
+                                onSmaller = { setSize(textSize - 1.5f) },
+                                onLarger = { setSize(textSize + 1.5f) },
+                                onHeaderBounds = { b -> if (b != headerBounds.value) headerBounds.value = b },
+                                onViewPainting = { viewerOpen = true },
+                                onShare = if (shareFeelingLabel != null) ({ sharing = true }) else null,
+                                onProgress = { f ->
+                                    fraction = f
+                                    if (f > maxFraction[0]) maxFraction[0] = f
+                                },
+                                checkIn = checkIn
                             )
-                            if (onToggleFavourite != null) {
+                        }
+                    } else {
+                        // Portrait and narrow screens: the scrolling column, as before. Coming back from the open book
+                        // (a rotation), it scrolls to about the same place.
+                        LaunchedEffect(Unit) {
+                            if (anchorFromBook[0] && anchor[0] > 0) {
+                                val max = snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE && it > 0 }
+                                scroll.scrollTo((anchor[0].toFloat() / storyChars.toFloat() * max.toFloat()).roundToInt().coerceIn(0, max))
+                            }
+                            anchorFromBook[0] = false
+                        }
+                        Column(Modifier.fillMaxSize()) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Box(
                                     Modifier
                                         .size(40.dp)
                                         .clip(CircleShape)
-                                        .clickable(role = Role.Button) {
-                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            onToggleFavourite()
-                                        },
+                                        .clickable(role = Role.Button) { close() },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Favorite,
-                                        contentDescription = if (isFavourite) "Remove from favourites" else "Add to favourites",
-                                        tint = if (isFavourite) palette.accentGold else palette.secondaryText.copy(alpha = 0.38f)
-                                    )
+                                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.secondaryText)
                                 }
                                 Spacer(Modifier.width(6.dp))
-                            }
-                            PharmacySizeButton(palette, "A−", 13) { setSize(textSize - 1.5f) }
-                            Spacer(Modifier.width(6.dp))
-                            PharmacySizeButton(palette, "A+", 17) { setSize(textSize + 1.5f) }
-                        }
-                        // v3.1.0: "Read it to me" (ReadAloud.kt).
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 12.dp, bottom = 6.dp),
-                            contentAlignment = Alignment.CenterEnd
-                        ) {
-                            Row(
-                                Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                key(story.id) {
-                                    ReadAloudControl(
-                                        text = readAloudText,
-                                        palette = palette,
-                                        calmMotion = calmMotion,
-                                        modifier = Modifier
-                                    )
+                                Text(
+                                    text = kicker.uppercase(),
+                                    color = palette.accentGold,
+                                    fontFamily = FontFamily.Serif,
+                                    fontSize = 11.sp,
+                                    letterSpacing = 1.6.sp,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (onToggleFavourite != null) {
+                                    Box(
+                                        Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button) {
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                onToggleFavourite()
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Favorite,
+                                            contentDescription = if (isFavourite) "Remove from favourites" else "Add to favourites",
+                                            tint = if (isFavourite) palette.accentGold else palette.secondaryText.copy(alpha = 0.38f)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(6.dp))
                                 }
+                                PharmacySizeButton(palette, "A−", 13) { setSize(textSize - 1.5f) }
+                                Spacer(Modifier.width(6.dp))
+                                PharmacySizeButton(palette, "A+", 17) { setSize(textSize + 1.5f) }
                             }
-                        }
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(palette.accentGold.copy(alpha = 0.14f))
-                        ) {
+                            // v3.1.0: "Read it to me" (ReadAloud.kt).
                             Box(
                                 Modifier
-                                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                                    .fillMaxHeight()
-                                    .background(palette.accentGold)
-                            )
-                        }
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                        ) {
-                            Column(
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 12.dp, bottom = 6.dp),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                Row(
+                                    Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    key(story.id) {
+                                        readAloud(PharmacyReadArgs(readAloudText, palette, calmMotion, true))
+                                    }
+                                }
+                            }
+                            Box(
                                 Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(scroll),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .background(palette.accentGold.copy(alpha = 0.14f))
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                                        .fillMaxHeight()
+                                        .background(palette.accentGold)
+                                )
+                            }
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
                             ) {
                                 Column(
                                     Modifier
-                                        .widthIn(max = 640.dp)
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 26.dp, vertical = 28.dp)
+                                        .fillMaxSize()
+                                        .verticalScroll(scroll),
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    if (artKey != null) {
-                                        // v3.0.0: pharmart's painted header (PharmacyArt.kt), fading into the page.
-                                        // v3.2.0: the reveal settles into it; a tap shows the whole painting.
-                                        PharmacyArtHeader(
-                                            key = artKey,
-                                            modifier = Modifier
-                                                .onGloballyPositioned { coords ->
-                                                    val b = coords.boundsInWindow()
-                                                    if (b != headerBounds.value) headerBounds.value = b
-                                                }
-                                                .graphicsLayer { alpha = headerAlpha.value }
-                                                .clip(RoundedCornerShape(22.dp))
-                                                .clickable(
-                                                    enabled = !revealing,
-                                                    role = Role.Button,
-                                                    onClickLabel = "View the whole painting"
-                                                ) {
-                                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                                    viewerOpen = true
-                                                },
-                                            height = 230.dp,
-                                            calmMotion = calmMotion,
-                                            fadeTo = palette.pageSurface
-                                        )
-                                        Spacer(Modifier.height(18.dp))
-                                    }
                                     Column(
                                         Modifier
+                                            .widthIn(max = 640.dp)
                                             .fillMaxWidth()
-                                            .graphicsLayer {
-                                                alpha = contentAlpha.value
-                                                translationY = (1f - contentAlpha.value) * rise
-                                            }
+                                            .padding(horizontal = 26.dp, vertical = 28.dp)
                                     ) {
-                                        PharmacyStoryBody(
-                                            palette,
-                                            story,
-                                            textSize,
-                                            calmMotion = calmMotion,
-                                            onShare = if (shareFeelingLabel != null) ({ sharing = true }) else null
-                                        )
-                                        Spacer(Modifier.height(30.dp))
-                                        Text(
-                                            text = "Feeling a little lighter?",
-                                            color = palette.primaryText,
-                                            fontFamily = FontFamily.Serif,
-                                            fontStyle = FontStyle.Italic,
-                                            fontSize = 21.sp,
-                                            textAlign = TextAlign.Center,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Spacer(Modifier.height(14.dp))
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            MorningButton(palette, "Yes, thanks", filled = true) { celebrate() }
-                                            if (canAnother) {
-                                                MorningButton(palette, anotherLabel, filled = false) { another() }
-                                            }
-                                        }
-                                        if (onDose != null) {
-                                            Spacer(Modifier.height(12.dp))
-                                            Text(
-                                                text = "Just a pocket dose  ·  1 min",
-                                                color = palette.accentGold,
-                                                fontFamily = FontFamily.Serif,
-                                                fontStyle = FontStyle.Italic,
-                                                fontSize = 14.sp,
-                                                textAlign = TextAlign.Center,
+                                        if (artKey != null) {
+                                            // v3.0.0: pharmart's painted header (PharmacyArt.kt), fading into the page.
+                                            // v3.2.0: the reveal settles into it; a tap shows the whole painting.
+                                            PharmacyArtHeader(
+                                                key = artKey,
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .clickable(role = Role.Button) {
-                                                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                                        another(onDose)
+                                                    .onGloballyPositioned { coords ->
+                                                        val b = coords.boundsInWindow()
+                                                        if (b != headerBounds.value) headerBounds.value = b
                                                     }
-                                                    .padding(vertical = 10.dp)
+                                                    .graphicsLayer { alpha = headerAlpha.value }
+                                                    .clip(RoundedCornerShape(22.dp))
+                                                    .clickable(
+                                                        enabled = !revealing,
+                                                        role = Role.Button,
+                                                        onClickLabel = "View the whole painting"
+                                                    ) {
+                                                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                                        viewerOpen = true
+                                                    },
+                                                height = 230.dp,
+                                                calmMotion = calmMotion,
+                                                fadeTo = palette.pageSurface
                                             )
+                                            Spacer(Modifier.height(18.dp))
                                         }
-                                        if (book != null) {
-                                            Spacer(Modifier.height(34.dp))
-                                            PharmacyLaterBook(palette, book, bookSaved, onSaveBook)
+                                        Column(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .graphicsLayer {
+                                                    alpha = contentAlpha.value
+                                                    translationY = (1f - contentAlpha.value) * rise
+                                                }
+                                        ) {
+                                            PharmacyStoryBody(
+                                                palette,
+                                                story,
+                                                textSize,
+                                                calmMotion = calmMotion,
+                                                onShare = if (shareFeelingLabel != null) ({ sharing = true }) else null
+                                            )
+                                            Spacer(Modifier.height(30.dp))
+                                            checkIn()
+                                            Spacer(Modifier.height(36.dp))
                                         }
-                                        Spacer(Modifier.height(36.dp))
                                     }
                                 }
                             }
+                            val minutesLeft = ((story.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()
+                            Text(
+                                text = if (fraction >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left",
+                                color = palette.secondaryText,
+                                fontFamily = FontFamily.Serif,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp)
+                            )
                         }
-                        val minutesLeft = ((story.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()
-                        Text(
-                            text = if (fraction >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left",
-                            color = palette.secondaryText,
-                            fontFamily = FontFamily.Serif,
-                            fontStyle = FontStyle.Italic,
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp)
-                        )
                     }
                 }
             }
@@ -878,7 +934,8 @@ internal fun PharmacyStoryReader(
                         origin = if (revealFor == firstStoryId) originRect else null,
                         header = { headerBounds.value },
                         calmMotion = calmMotion,
-                        fadeTo = palette.pageSurface,
+                        fadeTo = if (bookMode) bookPaper(palette) else palette.pageSurface,
+                        headerCorner = if (bookMode) PHARMACY_PLATE_CORNER else 22.dp,
                         onCovered = {
                             scope.launch {
                                 backdropAlpha.snapTo(1f)
@@ -1173,4 +1230,411 @@ private fun pharmacyReadAloudText(story: PharmacyStory): String {
     if (story.takeaway.isNotBlank()) sb.append("Take this with you. ").append(story.takeaway.trim()).append("\n\n")
     if (story.tryThis.isNotBlank()) sb.append("Try this now. ").append(story.tryThis.trim())
     return sb.toString().trim()
+}
+
+/** What the movable "Read it to me" pill needs (BookPharmacy's portrait column and open book share one pill). */
+private class PharmacyReadArgs(val text: String, val palette: ThemePalette, val calmMotion: Boolean, val hint: Boolean)
+
+/** The open book's painted plate keeps a small, print-like corner; the painting reveal settles onto it. */
+internal val PHARMACY_PLATE_CORNER: Dp = 10.dp
+
+/** "Feeling a little lighter?", Yes, thanks / Another story, the pocket dose and the book for later. */
+@Composable
+private fun PharmacyCheckIn(
+    palette: ThemePalette,
+    canAnother: Boolean,
+    anotherLabel: String,
+    onYes: () -> Unit,
+    onAnother: () -> Unit,
+    onDose: (() -> Unit)?,
+    book: PharmacyBook?,
+    bookSaved: Boolean,
+    onSaveBook: () -> Unit,
+) {
+    val view = LocalView.current
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            text = "Feeling a little lighter?",
+            color = palette.primaryText,
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            fontSize = 21.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MorningButton(palette, "Yes, thanks", filled = true) { onYes() }
+            if (canAnother) {
+                MorningButton(palette, anotherLabel, filled = false) { onAnother() }
+            }
+        }
+        if (onDose != null) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "Just a pocket dose  ·  1 min",
+                color = palette.accentGold,
+                fontFamily = FontFamily.Serif,
+                fontStyle = FontStyle.Italic,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button) {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onDose()
+                    }
+                    .padding(vertical = 10.dp)
+            )
+        }
+        if (book != null) {
+            Spacer(Modifier.height(34.dp))
+            PharmacyLaterBook(palette, book, bookSaved, onSaveBook)
+        }
+    }
+}
+
+/** The source line under a story's title ("New arrival", "Pocket dose", source, minutes). */
+private fun pharmacySourceLine(story: PharmacyStory, newArrival: Boolean): String {
+    val minutes = morningMinutes(story.words)
+    return (if (newArrival) "New arrival  ·  " else "") +
+        (if (story.isDose) "Pocket dose  ·  " else "") +
+        (if (story.source.isNotBlank()) story.source + "  ·  " + minutes + " min" else "$minutes min")
+}
+
+/** The title as "Read it to me" reads it (see [pharmacyReadAloudText]). */
+private fun pharmacyReadTitle(story: PharmacyStory): String {
+    val title = story.title.trim()
+    if (title.isEmpty()) return ""
+    return if (title.last() !in ".!?…") "$title." else title
+}
+
+/**
+ * v3.4.0: the story as an open book (wide screens). One slim line of chrome (close, kicker, Read it to me, heart,
+ * A−/A+), a gold progress hairline, then the book: with a painting, the first spread is the painting as a plate on
+ * the left (the reveal settles onto it; tap it for the whole painting) facing the title and the story's first page.
+ * The text flows page to page; the "Take this with you / Try this now" slip and the check-in share the final spread.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PharmacyBookView(
+    palette: ThemePalette,
+    calmMotion: Boolean,
+    kicker: String,
+    story: PharmacyStory,
+    textSize: Float,
+    short: Boolean,
+    artKey: String?,
+    revealing: Boolean,
+    headerAlpha: () -> Float,
+    contentAlpha: () -> Float,
+    contentShift: () -> Float,
+    fraction: Float,
+    anchor: IntArray,
+    anchorFromBook: BooleanArray,
+    anchorStory: Array<String>,
+    readState: ReadAloudState,
+    readAloud: @Composable () -> Unit,
+    isFavourite: Boolean,
+    onToggleFavourite: (() -> Unit)?,
+    onClose: () -> Unit,
+    onSmaller: () -> Unit,
+    onLarger: () -> Unit,
+    onHeaderBounds: (Rect) -> Unit,
+    onViewPainting: () -> Unit,
+    onShare: (() -> Unit)?,
+    onProgress: (Float) -> Unit,
+    checkIn: @Composable () -> Unit,
+) {
+    val view = LocalView.current
+    val localDensity = LocalDensity.current
+    val base = rememberBookBaseStyle()
+    val spreadCount = remember { mutableIntStateOf(1) }
+    val pagerState = rememberPagerState(pageCount = { spreadCount.intValue })
+    val ready = remember { Animatable(0f) }
+    val restoring = remember { booleanArrayOf(false) }
+    val latestProgress by rememberUpdatedState(onProgress)
+    val newArrival = PharmacyEngine.isNewArrival(story.id)
+    val sourceLine = pharmacySourceLine(story, newArrival)
+    val sourceGold = story.isFresh || newArrival
+    val readTitle = remember(story.id) { pharmacyReadTitle(story) }
+    val hasTake = story.takeaway.isNotBlank() || story.tryThis.isNotBlank()
+    val paper = bookPaper(palette)
+    val minutesLeft = ((story.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()
+    val note = if (fraction >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left"
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(bookDesk(palette))
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(if (short) 50.dp else 60.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { onClose() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.secondaryText)
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = kicker.uppercase(),
+                color = palette.accentGold,
+                fontFamily = FontFamily.Serif,
+                fontSize = 11.sp,
+                letterSpacing = 1.6.sp,
+                maxLines = 1,
+                modifier = Modifier.weight(1f)
+            )
+            readAloud()
+            Spacer(Modifier.width(8.dp))
+            if (onToggleFavourite != null) {
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onToggleFavourite()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.Favorite,
+                        contentDescription = if (isFavourite) "Remove from favourites" else "Add to favourites",
+                        tint = if (isFavourite) palette.accentGold else palette.secondaryText.copy(alpha = 0.38f)
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+            PharmacySizeButton(palette, "A−", 13) { onSmaller() }
+            Spacer(Modifier.width(6.dp))
+            PharmacySizeButton(palette, "A+", 17) { onLarger() }
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(palette.accentGold.copy(alpha = 0.14f))
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .background(palette.accentGold)
+            )
+        }
+        BoxWithConstraints(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            val areaW = constraints.maxWidth
+            val areaH = constraints.maxHeight
+            val geometry = remember(areaW, areaH, short, textSize, localDensity) {
+                bookGeometryFor(areaW, areaH, short, textSize, localDensity.density, localDensity.fontScale)
+            }
+            val gapPx = with(localDensity) { (textSize * 0.8f).dp.roundToPx() }
+            val typeset = remember(geometry, textSize, base, sourceLine, localDensity) {
+                with(localDensity) {
+                    BookTypeset(
+                        widthPx = geometry.textW,
+                        heightPx = geometry.textH - 6.dp.roundToPx(),
+                        body = base.merge(
+                            TextStyle(fontFamily = FontFamily.Serif, fontSize = textSize.sp, lineHeight = (textSize * 1.6f).sp)
+                        ),
+                        heading = base,
+                        paragraphGapPx = gapPx,
+                        headingTopPx = 0,
+                        headingBottomPx = 0,
+                        header = listOf(
+                            BookHeaderLine(
+                                story.title,
+                                base.merge(
+                                    TextStyle(
+                                        fontFamily = FontFamily.Serif,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = (textSize + 9f).sp,
+                                        lineHeight = ((textSize + 9f) * 1.22f).sp
+                                    )
+                                ),
+                                0
+                            ),
+                            BookHeaderLine(
+                                sourceLine,
+                                base.merge(
+                                    TextStyle(
+                                        fontFamily = FontFamily.Serif,
+                                        fontStyle = FontStyle.Italic,
+                                        fontSize = (textSize - 3f).coerceAtLeast(13f).sp
+                                    )
+                                ),
+                                8.dp.roundToPx()
+                            ),
+                            BookHeaderLine("  ◆  ", base.merge(TextStyle(fontSize = 9.sp)), 22.dp.roundToPx())
+                        ),
+                        headerAfterPx = 22.dp.roundToPx(),
+                        signature = geometry.textW.toString() + "x" + geometry.textH + "|" + textSize + "|" +
+                            localDensity.density + "|" + localDensity.fontScale + "|" + sourceLine.hashCode() + "|" + base.hashCode()
+                    )
+                }
+            }
+            val pages = rememberBookPages(
+                key = story.id,
+                paragraphs = story.paragraphs,
+                headings = null,
+                readTitle = readTitle,
+                leadingArt = artKey != null,
+                closing = BOOK_CLOSE_PHARMACY,
+                hasTake = hasTake,
+                typeset = typeset
+            )
+            val latestPages by rememberUpdatedState(pages)
+            // New pages (first open, rotation, A−/A+): open at the same place in the text, then fade the text in.
+            LaunchedEffect(pages) {
+                val p = pages ?: return@LaunchedEffect
+                restoring[0] = true
+                ready.snapTo(0f)
+                spreadCount.intValue = p.spreadCount
+                // A new story opens at its first spread; a rotation or A−/A+ keeps the place.
+                if (anchorStory[0] != story.id) {
+                    anchorStory[0] = story.id
+                    anchor[0] = 0
+                }
+                val target = p.spreadOfChar(anchor[0])
+                if (pagerState.currentPage != target) pagerState.scrollToPage(target)
+                anchorFromBook[0] = true
+                restoring[0] = false
+                latestProgress(p.progressAt(target))
+                ready.animateTo(1f, tween(durationMillis = if (calmMotion) 160 else 260))
+            }
+            LaunchedEffect(pagerState) {
+                snapshotFlow { pagerState.settledPage }.collect { sp ->
+                    val p = latestPages
+                    if (p != null && !restoring[0]) {
+                        anchor[0] = p.charAtSpread(sp)
+                        anchorFromBook[0] = true
+                        latestProgress(p.progressAt(sp))
+                    }
+                }
+            }
+            CompositionLocalProvider(LocalTextStyle provides base) {
+                WordLookupHost(palette) {
+                    OpenBook(
+                        palette = palette,
+                        geometry = geometry,
+                        pages = pages,
+                        pagerState = pagerState,
+                        calmMotion = calmMotion,
+                        contentAlpha = { contentAlpha() * ready.value },
+                        contentShift = contentShift,
+                        note = note,
+                        readState = readState
+                    ) { page, _, spread ->
+                        val bp = pages
+                        if (bp != null) {
+                            when (page.kind) {
+                                BOOK_PAGE_ART -> {
+                                    if (artKey != null) {
+                                        val plateW = min(geometry.textW.toFloat(), geometry.textH * 2f / 3f)
+                                        val plateH = plateW * 1.5f
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            PharmacyArtHeader(
+                                                key = artKey,
+                                                modifier = Modifier
+                                                    .width(with(localDensity) { plateW.toDp() })
+                                                    .onGloballyPositioned { coords -> onHeaderBounds(coords.boundsInWindow()) }
+                                                    .graphicsLayer { alpha = headerAlpha() }
+                                                    .clip(RoundedCornerShape(PHARMACY_PLATE_CORNER))
+                                                    .clickable(
+                                                        enabled = !revealing,
+                                                        role = Role.Button,
+                                                        onClickLabel = "View the whole painting"
+                                                    ) {
+                                                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                                        onViewPainting()
+                                                    },
+                                                height = with(localDensity) { plateH.toDp() },
+                                                calmMotion = calmMotion,
+                                                fadeTo = paper
+                                            )
+                                        }
+                                    }
+                                }
+                                BOOK_PAGE_TEXT -> {
+                                    BookTextPage(page, bp, story.paragraphs, palette, textSize, gapPx, readState) {
+                                        Text(
+                                            text = story.title,
+                                            color = palette.primaryText,
+                                            fontFamily = FontFamily.Serif,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = (textSize + 9f).sp,
+                                            lineHeight = ((textSize + 9f) * 1.22f).sp
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            text = sourceLine,
+                                            color = if (sourceGold) palette.accentGold else palette.secondaryText,
+                                            fontFamily = FontFamily.Serif,
+                                            fontStyle = FontStyle.Italic,
+                                            fontSize = (textSize - 3f).coerceAtLeast(13f).sp
+                                        )
+                                        MorningOrnament(palette, Modifier.padding(vertical = 22.dp))
+                                    }
+                                }
+                                else -> {
+                                    val showTake = page.kind == BOOK_PAGE_TAKE || page.kind == BOOK_PAGE_TAKE_AND_CHECK_IN
+                                    val showCheckIn = page.kind == BOOK_PAGE_CHECK_IN || page.kind == BOOK_PAGE_TAKE_AND_CHECK_IN
+                                    val visible by remember(spread) { derivedStateOf { pagerState.settledPage == spread } }
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Column(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .verticalScroll(rememberScrollState())
+                                        ) {
+                                            if (showTake) {
+                                                if (story.takeaway.isNotBlank()) {
+                                                    TakeawayReveal(
+                                                        take = story.takeaway,
+                                                        tryThis = story.tryThis,
+                                                        play = visible,
+                                                        calmMotion = calmMotion,
+                                                        textSize = textSize.sp
+                                                    )
+                                                    if (onShare != null) {
+                                                        Spacer(Modifier.height(14.dp))
+                                                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                                            PharmacyRxButton(palette, onShare)
+                                                        }
+                                                    }
+                                                } else if (story.tryThis.isNotBlank()) {
+                                                    PharmacyKeepCard(palette, story, textSize)
+                                                }
+                                            }
+                                            if (showTake && showCheckIn) Spacer(Modifier.height(28.dp))
+                                            if (showCheckIn) checkIn()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

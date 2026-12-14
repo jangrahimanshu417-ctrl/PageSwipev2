@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -222,7 +223,13 @@ fun TodayStrip(
     }
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         if (maxWidth >= 600.dp || keys.size == 1) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // v3.4: on a wide window one or two cards never stretch into long empty bands (~440 dp each at most).
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 440.dp * keys.size)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 keys.forEach { k -> card(k, Modifier.weight(1f)) }
             }
         } else {

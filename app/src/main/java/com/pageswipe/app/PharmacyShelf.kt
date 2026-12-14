@@ -256,14 +256,32 @@ private fun shelfTagMeasure(measurer: TextMeasurer, d: Density, label: String, f
     }
 }
 
+/** Recent bay layouts (see [ApothecaryShelf]); main-thread only. */
+private object ShelfGeomCache {
+    private val map = LinkedHashMap<String, ShelfGeom>(16, 0.75f, true)
+
+    fun get(key: String): ShelfGeom? = map[key]
+
+    fun put(key: String, geom: ShelfGeom) {
+        map[key] = geom
+        while (map.size > 16) {
+            val eldest = map.keys.iterator().next()
+            map.remove(eldest)
+        }
+    }
+}
+
 private fun shelfGeom(
     width: Float,
     d: Density,
     measurer: TextMeasurer,
     group: PharmacyGroup,
     feelings: List<PharmacyFeeling>,
+    compact: Boolean = false,
 ): ShelfGeom {
     val dpx = d.density
+    // v3.4.0: a phone held sideways has little height: smaller bottles keep a whole bay on screen.
+    val maxBottle = if (compact) 118f else 180f
     val n = feelings.size.coerceAtLeast(1)
     val pad = max(12f * dpx, width * 0.06f)
     // Three to five bottles a row; fewer (down to two) when a large system font would make a tag's longest word
@@ -277,7 +295,7 @@ private fun shelfGeom(
     while (true) {
         slot = (width - 2f * pad) / fit
         // Bottle height: the slender shapes fill it, wide ones (the round flask) are scaled down to fit the slot.
-        hb = min((slot - 6f * dpx) / 0.5f, 180f * dpx).coerceAtLeast(60f * dpx)
+        hb = min((slot - 6f * dpx) / 0.5f, maxBottle * dpx).coerceAtLeast(60f * dpx)
         u = min(hb, 150f * dpx) * 0.003f
         insetX = 10f * u + 4f * dpx
         fontSp = if (slot >= 120f * dpx) 15f else 14f
@@ -381,6 +399,7 @@ internal fun ApothecaryShelf(
     onFeeling: (PharmacyFeeling, Rect?) -> Unit,
     modifier: Modifier = Modifier,
     night: Boolean = LocalRoomEffects.current.night,
+    compact: Boolean = false,
 ) {
     val feelingsHere: List<PharmacyFeeling> = remember(group, byKey) { group.keys.mapNotNull { byKey[it] } }
     if (feelingsHere.isEmpty()) return
@@ -406,8 +425,14 @@ internal fun ApothecaryShelf(
         val localDensity = LocalDensity.current
         val measurer = rememberTextMeasurer()
         val widthPx = if (constraints.hasBoundedWidth) constraints.maxWidth.toFloat() else with(localDensity) { 360.dp.toPx() }
-        val geom = remember(widthPx, localDensity, feelingsHere, group.title, group.description) {
-            shelfGeom(widthPx, localDensity, measurer, group, feelingsHere)
+        // v3.4.0: the home is a lazy list, so a bay is composed again whenever it scrolls back into view: its layout
+        // (many text measurements) is kept in a small cache instead of being measured again mid-fling.
+        val geom = remember(widthPx, localDensity, feelingsHere, group.title, group.description, compact) {
+            val cacheKey = group.id + "|" + widthPx + "|" + localDensity.density + "|" + localDensity.fontScale + "|" +
+                compact + "|" + System.identityHashCode(feelingsHere) + "|" + group.title + "|" + group.description
+            ShelfGeomCache.get(cacheKey) ?: shelfGeom(widthPx, localDensity, measurer, group, feelingsHere, compact).also {
+                ShelfGeomCache.put(cacheKey, it)
+            }
         }
         Column(
             Modifier

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -128,6 +129,19 @@ internal object LighterDays {
         runCatching { morningPrefs(context).edit().putInt(KEY_MILESTONE_SEEN, level.coerceAtLeast(0)).apply() }
     }
 
+    /** v3.4.0: where he left the watering can, "x,y" plate fractions (GardenMath.formatCanPos); a morningPrefs key, so
+     *  the profile backup carries it. */
+    private const val KEY_CAN_POS = "pharm_garden_can_pos"
+
+    /** The can's spot (x, y plate fractions, on the meadow), or null for the default place. */
+    fun canSpot(context: Context): FloatArray? = runCatching {
+        GardenMath.parseCanPos(morningPrefs(context).getString(KEY_CAN_POS, null))
+    }.getOrNull()
+
+    fun setCanSpot(context: Context, x: Float, y: Float) {
+        runCatching { morningPrefs(context).edit().putString(KEY_CAN_POS, GardenMath.formatCanPos(x, y)).apply() }
+    }
+
     private fun parseDays(raw: String?): ArrayList<Long> {
         val out = ArrayList<Long>()
         if (raw.isNullOrBlank()) return out
@@ -219,46 +233,53 @@ internal fun LighterDaysGarden(
             .border(1.dp, palette.accentGold.copy(alpha = 0.35f), shape)
             .clickable(role = Role.Button, onClickLabel = "Visit your garden") { onOpen() }
     ) {
-        Spacer(
-            Modifier
-                .fillMaxWidth()
-                .height(176.dp)
-                .semantics { contentDescription = if (count == 0) "Your garden, waiting for its first flower" else "Your garden, $count flowers" }
-                .graphicsLayer { alpha = 1f }
-                .drawWithCache {
-                    val img = plate
-                    val a = art
-                    val lay = layout
-                    val cw = size.width
-                    val chh = size.height
-                    // A close crop of the heart of the garden (the first flowers and the path), like the garden opens.
-                    val sc = maxOf(cw / (0.6f * 1536f), chh / 1024f)
-                    val pw = 1536f * sc
-                    val ph = 1024f * sc
-                    val ox = (cw / 2f - (GardenMath.HEART_X - 0.07f) * pw).coerceIn(cw - pw, 0f)
-                    val oy = (chh - 0.975f * ph).coerceIn(chh - ph, 0f)
-                    val seen = garden.milestoneSeen.coerceAtMost(GardenMath.level(count))
-                    onDrawBehind { // kt_check:ignore (CacheDrawScope member)
-                        if (img == null) {
-                            drawRect(Color(0xFF55683E))
-                        } else {
-                            drawImage(
-                                image = img,
-                                srcOffset = IntOffset.Zero,
-                                srcSize = IntSize(img.width, img.height),
-                                dstOffset = IntOffset(ox.roundToInt(), oy.roundToInt()),
-                                dstSize = IntSize(pw.roundToInt(), ph.roundToInt()),
-                                filterQuality = FilterQuality.Medium
-                            )
-                        }
-                        if (a != null && lay != null && img != null) {
-                            translate(ox, oy) {
-                                drawGardenStill(a, lay, pw, ph, seen, moon, tuftTint, stoneTint, ox, cw)
+        // v3.4: a wider card (tablets, landscape) shows a wider crop of the same heart, a little taller, never stretched.
+        val screenH = rememberScreenShape().heightDp
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val wantH = (maxWidth * 0.51f).coerceIn(176.dp, 260.dp)
+            val cardH = if (wantH > (screenH * 0.42f).dp) maxOf((screenH * 0.42f).dp, 150.dp) else wantH
+            Spacer(
+                Modifier
+                    .fillMaxWidth()
+                    .height(cardH)
+                    .semantics { contentDescription = if (count == 0) "Your garden, waiting for its first flower" else "Your garden, $count flowers" }
+                    .graphicsLayer { alpha = 1f }
+                    .drawWithCache {
+                        val img = plate
+                        val a = art
+                        val lay = layout
+                        val cw = size.width
+                        val chh = size.height
+                        // A close crop of the heart of the garden (the first flowers and the path), like the garden opens:
+                        // at most 46 % of the plate's height and 90 % of its width, so a wide card sees more of the meadow.
+                        val sc = gardenCardScale(cw, chh)
+                        val pw = 1536f * sc
+                        val ph = 1024f * sc
+                        val ox = (cw / 2f - (GardenMath.HEART_X - 0.07f) * pw).coerceIn(cw - pw, 0f)
+                        val oy = (chh - gardenCardBottom(chh / ph) * ph).coerceIn(chh - ph, 0f)
+                        val seen = garden.milestoneSeen.coerceAtMost(GardenMath.level(count))
+                        onDrawBehind { // kt_check:ignore (CacheDrawScope member)
+                            if (img == null) {
+                                drawRect(Color(0xFF55683E))
+                            } else {
+                                drawImage(
+                                    image = img,
+                                    srcOffset = IntOffset.Zero,
+                                    srcSize = IntSize(img.width, img.height),
+                                    dstOffset = IntOffset(ox.roundToInt(), oy.roundToInt()),
+                                    dstSize = IntSize(pw.roundToInt(), ph.roundToInt()),
+                                    filterQuality = FilterQuality.Medium
+                                )
+                            }
+                            if (a != null && lay != null && img != null) {
+                                translate(ox, oy) {
+                                    drawGardenStill(a, lay, pw, ph, seen, moon, tuftTint, stoneTint, ox, cw)
+                                }
                             }
                         }
                     }
-                }
-        )
+            )
+        }
         Column(
             Modifier
                 .fillMaxWidth()
@@ -284,6 +305,13 @@ internal fun LighterDaysGarden(
         }
     }
 }
+
+/** The home card's plate scale: at most 46 % of the plate's height and 90 % of its width in view (never stretched). */
+internal fun gardenCardScale(cw: Float, chh: Float): Float = maxOf(chh / (0.46f * 1024f), cw / (0.9f * 1536f))
+
+/** The plate y at the home card's bottom edge for a card showing [visible] of the plate's height: the front of the
+ *  meadow; a thin strip (a very wide card) is lifted toward the heart so the flower heads stay in view. */
+internal fun gardenCardBottom(visible: Float): Float = if (visible >= 0.4f) 0.975f else 0.975f - (0.4f - visible) * 0.6f
 
 /** The garden without motion: flowers, stones, lantern, tree, bench and birdbath in depth order (home card). */
 private fun DrawScope.drawGardenStill(

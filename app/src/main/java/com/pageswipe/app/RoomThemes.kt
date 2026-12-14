@@ -194,6 +194,86 @@ fun roomBackdropRes(theme: AppVisualTheme, night: Boolean): Int? = when (theme) 
     AppVisualTheme.AMOLED_STARS -> null
 }
 
+/**
+ * v3.4: the landscape (3:2, 1536 × 1024) painting of a room, used whenever the window is wider than it is
+ * tall. Day and night share one composition, so one set of wide anchors covers both.
+ */
+fun roomBackdropWideRes(theme: AppVisualTheme, night: Boolean): Int? = when (theme) {
+    AppVisualTheme.VINTAGE_STUDY -> if (night) R.drawable.room_vintage_study_night_wide else R.drawable.room_vintage_study_day_wide
+    AppVisualTheme.BOTANICAL -> if (night) R.drawable.room_botanical_night_wide else R.drawable.room_botanical_day_wide
+    AppVisualTheme.GRAND_LIBRARY,
+    AppVisualTheme.CASTLE_LIBRARY,
+    AppVisualTheme.ENCHANTED_ARCHIVE -> if (night) R.drawable.room_enchanted_archive_night_wide else R.drawable.room_enchanted_archive_day_wide
+    AppVisualTheme.MONSOON_HAVELI -> if (night) R.drawable.room_monsoon_haveli_night_wide else R.drawable.room_monsoon_haveli_day_wide
+    AppVisualTheme.PARIS_BOOKSHOP -> if (night) R.drawable.room_paris_bookshop_night_wide else R.drawable.room_paris_bookshop_day_wide
+    AppVisualTheme.SCRIPTORIUM -> if (night) R.drawable.room_scriptorium_night_wide else R.drawable.room_scriptorium_day_wide
+    AppVisualTheme.ART_DECO_SALON -> if (night) R.drawable.room_art_deco_salon_night_wide else R.drawable.room_art_deco_salon_day_wide
+    AppVisualTheme.MOUNTAIN_CABIN -> if (night) R.drawable.room_mountain_cabin_night_wide else R.drawable.room_mountain_cabin_day_wide
+    AppVisualTheme.SEASIDE_PORCH -> if (night) R.drawable.room_seaside_porch_night_wide else R.drawable.room_seaside_porch_day_wide
+    AppVisualTheme.KYOTO_TEA_ROOM -> if (night) R.drawable.room_kyoto_tea_room_night_wide else R.drawable.room_kyoto_tea_room_day_wide
+    AppVisualTheme.NIGHT_TRAIN -> if (night) R.drawable.room_night_train_night_wide else R.drawable.room_night_train_day_wide
+    AppVisualTheme.ANSH_STUDY -> if (night) R.drawable.room_ansh_study_night_wide else R.drawable.room_ansh_study_day_wide
+    AppVisualTheme.CLEAN_MODERN,
+    AppVisualTheme.MIDNIGHT,
+    AppVisualTheme.AMOLED_STARS -> null
+}
+
+/** The painting for the current window shape: the wide one in landscape, the portrait one otherwise. */
+fun roomBackdropFor(theme: AppVisualTheme, night: Boolean, wide: Boolean): Int? =
+    if (wide) roomBackdropWideRes(theme, night) else roomBackdropRes(theme, night)
+
+/**
+ * v3.4: which part of a wide painting stays in view when the screen is even wider than 3:2 (a phone held
+ * sideways is about 2.2:1, so only ~68% of the painting's height fits): 0 keeps the top, 1 the bottom.
+ */
+fun roomWideFocusY(theme: AppVisualTheme): Float = when (theme) {
+    AppVisualTheme.VINTAGE_STUDY -> 0.50f
+    AppVisualTheme.BOTANICAL -> 0.42f
+    AppVisualTheme.GRAND_LIBRARY,
+    AppVisualTheme.CASTLE_LIBRARY,
+    AppVisualTheme.ENCHANTED_ARCHIVE -> 0.36f
+    AppVisualTheme.MONSOON_HAVELI -> 0.45f
+    AppVisualTheme.PARIS_BOOKSHOP -> 0.40f
+    AppVisualTheme.SCRIPTORIUM -> 0.45f
+    AppVisualTheme.ART_DECO_SALON -> 0.42f
+    AppVisualTheme.MOUNTAIN_CABIN -> 0.46f
+    AppVisualTheme.SEASIDE_PORCH -> 0.48f
+    AppVisualTheme.KYOTO_TEA_ROOM -> 0.55f
+    AppVisualTheme.NIGHT_TRAIN -> 0.52f
+    AppVisualTheme.ANSH_STUDY -> 0.55f
+    AppVisualTheme.CLEAN_MODERN,
+    AppVisualTheme.MIDNIGHT,
+    AppVisualTheme.AMOLED_STARS -> 0.5f
+}
+
+/**
+ * v3.4: how a painting sits on a layer of w × h px: a 2:3 portrait painting or a 3:2 wide one, scaled to
+ * cover the layer, centred horizontally and placed vertically by [focusY] (0.5 = centred, as before).
+ * The backdrop, the room life and the room view's magic all map their anchors through this, so they stay
+ * glued to the paint in either orientation.
+ */
+@Stable
+class RoomFrame(val wide: Boolean, val focusY: Float) {
+    /** Painting aspect in units (2 × 3 portrait, 3 × 2 wide). */
+    val unitsW: Float = if (wide) 3f else 2f
+    val unitsH: Float = if (wide) 2f else 3f
+
+    /** Px per aspect unit at cover fit. */
+    fun unit(w: Float, h: Float): Float = max(w / unitsW, h / unitsH)
+    fun paintW(w: Float, h: Float): Float = unitsW * unit(w, h)
+    fun paintH(w: Float, h: Float): Float = unitsH * unit(w, h)
+    fun offX(w: Float, h: Float): Float = (w - paintW(w, h)) / 2f
+    fun offY(w: Float, h: Float): Float = (h - paintH(w, h)) * focusY
+
+    override fun equals(other: Any?): Boolean = other is RoomFrame && other.wide == wide && other.focusY == focusY
+    override fun hashCode(): Int = (if (wide) 31 else 0) + focusY.hashCode()
+
+    companion object {
+        val Portrait: RoomFrame = RoomFrame(false, 0.5f)
+        fun of(theme: AppVisualTheme, wide: Boolean): RoomFrame = if (wide) RoomFrame(true, roomWideFocusY(theme)) else Portrait
+    }
+}
+
 /** What every decorative layer needs to know about the current room. */
 @Stable
 data class RoomEffects(

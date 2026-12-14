@@ -27,6 +27,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -438,7 +440,18 @@ fun ReadingSkyCard(
     }
     val skyShape = RoundedCornerShape(16.dp)
 
-    DossierCard(palette = palette, modifier = modifier.fillMaxWidth()) {
+    // v3.4: the sky is drawn in a 0..1 world with a round horizon (min(w, h)), so it stays close to square instead
+    // of stretching across a wide card: phone portrait keeps the full-width sky; a phone held sideways or a wide
+    // screen sets the sky beside the heading, share and hint.
+    val screen = LocalScreenShape.current
+    val besideLayout = screen.isShortLandscape || screen.isWide
+    val skyHeight = when {
+        sky.isEmpty -> 220.dp
+        screen.isShortLandscape -> (screen.heightDp - 110f).coerceIn(220f, 300f).dp
+        screen.width != WidthClass.COMPACT && screen.height != HeightClass.COMPACT -> 460.dp
+        else -> 380.dp
+    }
+    val headerRow: @Composable () -> Unit = {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 SectionLabel("✦ Your reading sky", palette)
@@ -479,10 +492,10 @@ fun ReadingSkyCard(
                 )
             }
         }
+    }
+    val skyBox: @Composable (Modifier) -> Unit = { boxModifier ->
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(if (sky.isEmpty) 220.dp else 380.dp)
+            modifier = boxModifier
                 .clip(skyShape)
                 .border(1.dp, look.brass.copy(alpha = 0.55f), skyShape)
         ) {
@@ -659,6 +672,8 @@ fun ReadingSkyCard(
                 }
             }
         }
+    }
+    val hintText: @Composable () -> Unit = {
         Text(
             if (sky.isEmpty) {
                 "Finish or rate a book as read to light your first star."
@@ -669,6 +684,37 @@ fun ReadingSkyCard(
             fontStyle = FontStyle.Italic,
             color = palette.secondaryText
         )
+    }
+
+    DossierCard(palette = palette, modifier = modifier.fillMaxWidth()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val beside = besideLayout && maxWidth >= skyHeight * 1.3f + 260.dp
+            if (beside) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        headerRow()
+                        hintText()
+                    }
+                    skyBox(
+                        Modifier
+                            .width(skyHeight * 1.3f)
+                            .height(skyHeight)
+                    )
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    headerRow()
+                    skyBox(
+                        Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .widthIn(max = skyHeight * 1.4f)
+                            .fillMaxWidth()
+                            .height(skyHeight)
+                    )
+                    hintText()
+                }
+            }
+        }
     }
 
     openBook?.let { b ->

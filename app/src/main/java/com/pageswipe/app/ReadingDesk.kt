@@ -573,6 +573,8 @@ fun ReadingDeskPanel(
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val selected = books.firstOrNull { it.id == selectedId } ?: books.firstOrNull()
     val look = remember(visualTheme) { deskLookFor(visualTheme) }
+    val screen = LocalScreenShape.current
+    val shortLand = screen.isShortLandscape
 
     Column(
         modifier = modifier
@@ -588,12 +590,17 @@ fun ReadingDeskPanel(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                .padding(start = 18.dp, end = 8.dp, top = if (shortLand) 4.dp else 12.dp, bottom = if (shortLand) 2.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                SectionLabel("The reading desk", palette)
-                SerifHeading(if (books.size > 1) "What you're reading" else "Your current read", palette, fontSize = 22, maxLines = 1)
+                if (!shortLand) SectionLabel("The reading desk", palette)
+                SerifHeading(
+                    if (books.size > 1) "What you're reading" else "Your current read",
+                    palette,
+                    fontSize = if (shortLand) 18 else 22,
+                    maxLines = 1
+                )
             }
             IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close the desk", tint = palette.secondaryText)
@@ -614,7 +621,7 @@ fun ReadingDeskPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = if (shortLand) 2.dp else 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     books.forEach { b ->
@@ -718,21 +725,19 @@ private fun DeskBookPage(
     val deskScroll = rememberScrollState()
     val deskScrollSignal: () -> Int = remember(deskScroll) { { deskScroll.value } }
 
-    Column(
-        modifier = Modifier
-            .widthIn(max = 760.dp)
-            .fillMaxWidth()
-            .fillMaxHeight()
-            .verticalScroll(deskScroll)
-            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
+    // v3.4: on wide screens and on a phone held sideways the desk becomes a two-column spread: the book under the
+    // lamp with Finished / Put back on the left (reachable without scrolling), bookmark, week and highlights on the right.
+    val screen = LocalScreenShape.current
+    val spread = screen.isWide || screen.isShortLandscape
+    val sceneHeight = if (screen.isShortLandscape) 164.dp else 196.dp
+    val coverWidth = if (screen.isShortLandscape) 84.dp else 104.dp
+    val sceneBlock: @Composable () -> Unit = {
         // The desk scene: the book resting under lamp light or daylight.
         val sceneShape = RoundedCornerShape(22.dp)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(196.dp)
+                .height(sceneHeight)
                 .shadow(10.dp, sceneShape)
                 .clip(sceneShape)
                 .drawBehind { drawDeskSurface(look, book.id.hashCode()) }
@@ -741,10 +746,10 @@ private fun DeskBookPage(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 22.dp, end = 16.dp, top = 18.dp, bottom = 18.dp),
+                    .padding(start = 22.dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(modifier = Modifier.width(104.dp).height(156.dp)) {
+                Box(modifier = Modifier.width(coverWidth).height(coverWidth * 1.5f)) {
                     Book3DCover(
                         book,
                         Modifier
@@ -786,7 +791,8 @@ private fun DeskBookPage(
                 }
             }
         }
-
+    }
+    val bookmarkBlock: @Composable () -> Unit = {
         DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
             SectionLabel("Your bookmark", palette)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -876,11 +882,13 @@ private fun DeskBookPage(
             }
             Text(ReadingDeskLogic.paceLabel(pace), fontSize = 10.sp, lineHeight = 14.sp, color = palette.secondaryText)
         }
-
+    }
+    val streakBlock: @Composable () -> Unit = {
         DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
             StreakSeals(palette = palette, readDays = readDays)
         }
-
+    }
+    val highlightsBlock: @Composable () -> Unit = {
         DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
             HighlightsJournal(
                 book = book,
@@ -889,7 +897,8 @@ private fun DeskBookPage(
                 onDelete = { id -> onDeleteHighlight(book.id, id) }
             )
         }
-
+    }
+    val actionsBlock: @Composable () -> Unit = {
         GoldButton(
             text = "Finished!",
             onClick = {
@@ -920,6 +929,58 @@ private fun DeskBookPage(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth()
         )
+    }
+
+    if (spread) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = 1120.dp)
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(0.44f)
+                    .fillMaxHeight()
+                    .verticalScroll(deskScroll)
+                    .padding(top = 6.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                sceneBlock()
+                actionsBlock()
+            }
+            Column(
+                modifier = Modifier
+                    .weight(0.56f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = 6.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                bookmarkBlock()
+                streakBlock()
+                highlightsBlock()
+            }
+        }
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .widthIn(max = 760.dp)
+            .fillMaxWidth()
+            .fillMaxHeight()
+            .verticalScroll(deskScroll)
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        sceneBlock()
+        bookmarkBlock()
+        streakBlock()
+        highlightsBlock()
+        actionsBlock()
     }
 }
 

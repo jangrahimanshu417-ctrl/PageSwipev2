@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.imageLoader
@@ -105,8 +106,11 @@ internal fun rememberPharmPainting(artKey: String): PharmPainting {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val scale = LocalDensity.current.density
-    val maxW = (configuration.screenWidthDp * scale).roundToInt().coerceAtLeast(320)
-    val maxH = (configuration.screenHeightDp * scale).roundToInt().coerceAtLeast(480)
+    // v3.4.0: bounded by the screen's longer side both ways, so the same decode stays sharp after a rotation
+    // (fit by height in landscape, by width in portrait) and is never redone for a new size.
+    val maxDim = (max(configuration.screenWidthDp, configuration.screenHeightDp) * scale).roundToInt().coerceAtLeast(480)
+    val maxW = maxDim
+    val maxH = maxDim
     val state = remember(artKey) { PharmPainting() }
     LaunchedEffect(artKey) {
         val res = pharmacyArtFor(artKey)
@@ -284,6 +288,8 @@ internal fun PaintingReveal(
     header: () -> Rect?,
     calmMotion: Boolean,
     fadeTo: Color,
+    // v3.4.0: the open book's painted plate has a smaller corner than the scrolling reader's header.
+    headerCorner: Dp = 22.dp,
     onCovered: () -> Unit,
     onSettling: () -> Unit,
     onSettled: () -> Unit,
@@ -406,7 +412,10 @@ internal fun PaintingReveal(
                     val art = painting.art
                     val soft = painting.blurred
                     val aspect = if (art != null && art.height > 0) art.width.toFloat() / art.height.toFloat() else 2f / 3f
-                    val fitW = min(w, h * aspect)
+                    // v3.4.0: landscape and tablets fit the whole painting by height with a little air above and
+                    // below; the blurred copy of the painting fills the sides. Never cropped.
+                    val airY = if (w > h * 0.8f) min(18.dp.toPx(), h * 0.04f) else 0f
+                    val fitW = min(w, (h - airY * 2f) * aspect)
                     val fitH = fitW / aspect
                     val fitL = (w - fitW) / 2f
                     val fitT = (h - fitH) / 2f
@@ -432,7 +441,7 @@ internal fun PaintingReveal(
                     )
                     val clip = Path()
                     val startRadius = 12.dp.toPx()
-                    val headerRadius = 22.dp.toPx()
+                    val headerRadius = headerCorner.toPx()
                     onDrawBehind { // kt_check:ignore (CacheDrawScope member)
                         val b = bg.value
                         if (b > 0.003f) {
@@ -572,7 +581,10 @@ internal fun PaintingViewer(artKey: String, calmMotion: Boolean, onClose: () -> 
                     val art = painting.art
                     val soft = painting.blurred
                     val aspect = if (art != null && art.height > 0) art.width.toFloat() / art.height.toFloat() else 2f / 3f
-                    val fitW = min(w, h * aspect)
+                    // v3.4.0: landscape and tablets fit the whole painting by height with a little air above and
+                    // below; the blurred copy of the painting fills the sides. Never cropped.
+                    val airY = if (w > h * 0.8f) min(18.dp.toPx(), h * 0.04f) else 0f
+                    val fitW = min(w, (h - airY * 2f) * aspect)
                     val fitH = fitW / aspect
                     val fitL = (w - fitW) / 2f
                     val fitT = (h - fitH) / 2f

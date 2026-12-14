@@ -1,5 +1,7 @@
 package com.pageswipe.app
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -305,6 +307,8 @@ internal fun PrescriptionShareDialog(
                 .clip(shape)
                 .background(Brush.verticalGradient(listOf(palette.cardSurface, palette.elevatedSurface)))
                 .border(1.dp, palette.accentGold.copy(alpha = 0.5f), shape)
+                // v3.4.0: a phone held sideways has less height than this card: it scrolls instead of clipping.
+                .verticalScroll(rememberScrollState())
                 .padding(22.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {

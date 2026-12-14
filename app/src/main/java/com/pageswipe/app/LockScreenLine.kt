@@ -194,7 +194,17 @@ object LockScreenLine {
                 h = (h * 1440f / w).toInt()
                 w = 1440
             }
-            val bmp = render(quote, paletteForTheme(theme, night), w, h)
+            // v3.4: tablets and unfolded foldables show the lock screen in both orientations, and Android centre-crops
+            // one wallpaper for each. A square wallpaper whose card sits in the centre square both crops share keeps
+            // the quote, frame and footer whole either way.
+            val large = context.resources.configuration.smallestScreenWidthDp >= 600
+            val bmp = if (large) {
+                val side = h.coerceAtMost(1920)
+                val safe = (side * (w.toFloat() / h.toFloat())).toInt().coerceIn(minOf(720, side), side)
+                renderSquare(quote, paletteForTheme(theme, night), side, safe)
+            } else {
+                render(quote, paletteForTheme(theme, night), w, h)
+            }
             val id = wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_LOCK)
             bmp.recycle()
             id != 0
@@ -207,10 +217,25 @@ object LockScreenLine {
     fun render(quote: BookQuote, palette: ThemePalette, w: Int, h: Int): Bitmap {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val s = w / 1080f
-        val wf = w.toFloat()
-        val hf = h.toFloat()
+        drawBackdrop(canvas, palette, w.toFloat(), h.toFloat())
+        drawCard(canvas, quote, palette, w.toFloat(), h.toFloat())
+        return bmp
+    }
 
+    /** v3.4: a [side] x [side] wallpaper with the card drawn into its centred [safe] x [safe] square. */
+    fun renderSquare(quote: BookQuote, palette: ThemePalette, side: Int, safe: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawBackdrop(canvas, palette, side.toFloat(), side.toFloat())
+        val offset = (side - safe) / 2f
+        canvas.save()
+        canvas.translate(offset, offset)
+        drawCard(canvas, quote, palette, safe.toFloat(), safe.toFloat())
+        canvas.restore()
+        return bmp
+    }
+
+    private fun drawBackdrop(canvas: Canvas, palette: ThemePalette, wf: Float, hf: Float) {
         val top = lerp(palette.pageSurface, palette.accentGold, if (palette.isDarkTheme) 0.05f else 0.03f).toArgb()
         val mid = palette.pageSurface.toArgb()
         val bottom = lerp(palette.pageSurface, palette.outerBackdrop, 0.65f).toArgb()
@@ -229,6 +254,13 @@ object LockScreenLine {
             )
         }
         canvas.drawRect(0f, 0f, wf, hf, vignette)
+    }
+
+    /** The frame, quote and footer for a [wf] x [hf] card (portrait, or square on large screens). */
+    private fun drawCard(canvas: Canvas, quote: BookQuote, palette: ThemePalette, wf: Float, hf: Float) {
+        val s = wf / 1080f
+        // A square card has no tall lock-screen clock area to clear: the quote is centred and kept shorter.
+        val square = hf < wf * 1.3f
 
         // Fine double gold frame with small diamonds at the corners.
         val gold = palette.accentGold.toArgb()
@@ -266,7 +298,10 @@ object LockScreenLine {
         var size = 64f * s
         var quotePaint = ShareImage.paint(palette.primaryText.toArgb(), size, serif = true, italic = true)
         var lines = ShareImage.wrap(text, quotePaint, maxWidth, 8)
-        while (size > 36f * s && (lines.size > 6 || lines.lastOrNull()?.endsWith("…") == true)) {
+        val maxLines = if (square) 5 else 6
+        while (size > 36f * s && (lines.size > maxLines || lines.lastOrNull()?.endsWith("…") == true ||
+                (square && 250f * s + lines.size * size * 1.45f > hf * 0.56f))
+        ) {
             size -= 3f * s
             quotePaint = ShareImage.paint(palette.primaryText.toArgb(), size, serif = true, italic = true)
             lines = ShareImage.wrap(text, quotePaint, maxWidth, 8)
@@ -277,7 +312,11 @@ object LockScreenLine {
         val bookPaint = ShareImage.paint(palette.secondaryText.toArgb(), 30f * s, serif = true, italic = true)
 
         val blockHeight = 110f * s + lines.size * lineHeight + 40f * s + 100f * s
-        val blockTop = maxOf(hf * 0.40f, hf * 0.58f - blockHeight / 2f)
+        val blockTop = if (square) {
+            maxOf(hf * 0.30f, hf * 0.56f - blockHeight / 2f)
+        } else {
+            maxOf(hf * 0.40f, hf * 0.58f - blockHeight / 2f)
+        }
         ShareImage.drawCentered(canvas, "“", wf / 2f, blockTop + 90f * s, markPaint)
         var y = ShareImage.drawLines(canvas, lines, margin, blockTop + 110f * s + size, lineHeight, quotePaint, centerX = wf / 2f)
         y += 10f * s
@@ -298,10 +337,9 @@ object LockScreenLine {
         // Footer: the edition and the day, kept above the lock screen's shortcuts.
         val footer = ShareImage.paint(palette.accentGold.toArgb(), 22f * s, bold = true).apply { letterSpacing = 0.3f }
         val datePaint = ShareImage.paint(palette.secondaryText.toArgb(), 26f * s, serif = true, italic = true)
-        val footerY = hf * 0.86f
+        val footerY = if (square) hf * 0.93f else hf * 0.86f
         ShareImage.drawCentered(canvas, MorningEditionDay.dateLabel(), wf / 2f, footerY - 46f * s, datePaint)
         ShareImage.drawCentered(canvas, "THE MORNING EDITION · LEAFWHIRL", wf / 2f, footerY, footer)
-        return bmp
     }
 
     private fun alarmIntent(context: Context, create: Boolean): PendingIntent? {

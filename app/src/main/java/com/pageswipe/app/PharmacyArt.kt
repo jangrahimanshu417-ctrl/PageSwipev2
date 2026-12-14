@@ -1,7 +1,6 @@
 package com.pageswipe.app
 
 import android.content.Context
-import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -14,7 +13,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -25,7 +23,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,7 +33,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -47,16 +43,13 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -65,7 +58,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -85,7 +77,6 @@ import kotlin.random.Random
  *  - pharmacyArtFor(key): the one mapping from a feeling key to its painting (res/drawable-nodpi/pharm_<key>.webp).
  *  - PharmacyArtHeader: the painting as a living header (imperceptible Ken Burns drift, vignette, parchment fade, motes).
  *  - PharmacyArtThumb: a crisp static thumbnail for group / feeling cards.
- *  - StoryOpening: a ~1.5 s "the page unfolds" opening over a story (tap skips).
  *  - TakeawayReveal: the takeaway slides out of an envelope as a prescription slip, a wax seal stamps it, then the
  *    "Try this now" tag swings in.
  * Images go through the app's Coil loader (decoded off the main thread, downsampled to the view's size, memory
@@ -143,7 +134,7 @@ internal fun pharmacyArtRequest(context: Context, res: Int): ImageRequest =
         .build()
 
 /**
- * Warms Coil's memory cache with a feeling's painting at full size, so a following [StoryOpening] or
+ * Warms Coil's memory cache with a feeling's painting at full size, so a following
  * [PharmacyArtHeader] shows it on its first frame. Fire-and-forget; safe to call often (Coil de-duplicates).
  */
 fun preloadPharmacyArt(context: Context, key: String) {
@@ -335,228 +326,7 @@ fun PharmacyArtThumb(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Story opening
-// ---------------------------------------------------------------------------------------------------------------
-
-private const val OPEN_TOTAL = 1.55f
-private const val OPEN_OUT = 0.3f
-private const val OPEN_CALM_TOTAL = 0.7f
-private const val OPEN_SKIP_OUT = 0.22f
-
 private fun openClamp(x: Float): Float = if (x < 0f) 0f else if (x > 1f) 1f else x
-
-private fun openSeg(t: Float, a: Float, b: Float): Float = openClamp((t - a) / (b - a))
-
-private fun openSmooth(x: Float): Float {
-    val c = openClamp(x)
-    return c * c * (3f - 2f * c)
-}
-
-private fun openEaseOut(x: Float): Float {
-    val c = 1f - openClamp(x)
-    return 1f - c * c * c
-}
-
-/**
- * A ~1.5 s opening over a story, "the page unfolds": warm light fills the screen, the feeling's painting
- * fades in out of it with a gentle settling zoom, the [title] settles from soft to sharp (a real blur on
- * Android 12+, a converging echo before), a gold rule draws across, then the whole overlay lifts away and
- * [onFinished] fires (once). A tap skips. With [calmMotion]: painting and title shown still, then a 300 ms fade.
- * Place it last in a full-size Box above the story. [subtitle] (e.g. the source) is optional.
- */
-@Composable
-fun StoryOpening(
-    key: String,
-    title: String,
-    onFinished: () -> Unit,
-    modifier: Modifier = Modifier,
-    calmMotion: Boolean = LocalRoomEffects.current.calmMotion,
-    subtitle: String? = null,
-) {
-    val context = LocalContext.current
-    val res = remember(key) { pharmacyArtFor(key) }
-    val request = remember(res) { pharmacyArtRequest(context, res) }
-    val clock = remember { mutableFloatStateOf(0f) }
-    val skipAt = remember { floatArrayOf(-1f) }
-    val latestFinished by rememberUpdatedState(onFinished)
-    val rise = with(LocalDensity.current) { 12.dp.toPx() }
-    val blurOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-
-    LaunchedEffect(Unit) {
-        var start = -1L
-        while (true) {
-            val now = withFrameNanos { it }
-            if (start < 0L) start = now
-            val sec = (now - start) / 1_000_000_000f
-            clock.floatValue = sec
-            val end = if (skipAt[0] >= 0f) skipAt[0] + OPEN_SKIP_OUT else if (calmMotion) OPEN_CALM_TOTAL else OPEN_TOTAL
-            if (sec >= end) break
-        }
-        latestFinished()
-    }
-
-    // Overall alpha: quick in, lift away at the end (or right after a tap).
-    fun overlayAlpha(t: Float): Float {
-        val inA = if (calmMotion) 1f else openSmooth(t / 0.12f)
-        val out = if (skipAt[0] >= 0f) {
-            openSmooth((t - skipAt[0]) / OPEN_SKIP_OUT)
-        } else if (calmMotion) {
-            openSmooth((t - (OPEN_CALM_TOTAL - 0.3f)) / 0.3f)
-        } else {
-            openSmooth((t - (OPEN_TOTAL - OPEN_OUT)) / OPEN_OUT)
-        }
-        return inA * (1f - out)
-    }
-
-    Box(
-        modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = overlayAlpha(clock.floatValue) }
-            .background(PHARM_ART_UNDERPAINT)
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = {
-                    if (skipAt[0] < 0f) skipAt[0] = clock.floatValue
-                })
-            }
-    ) {
-        AsyncImage(
-            model = request,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alignment = PHARM_ART_FOCUS,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    if (calmMotion) {
-                        scaleX = 1.04f
-                        scaleY = 1.04f
-                    } else {
-                        val t = clock.floatValue
-                        val z = openEaseOut(t / OPEN_TOTAL)
-                        val s = 1.14f - 0.09f * z
-                        scaleX = s
-                        scaleY = s
-                        alpha = openSmooth(openSeg(t, 0.08f, 0.8f))
-                    }
-                }
-        )
-        // Warm light the painting emerges from, then a low scrim so the title reads.
-        Canvas(Modifier.fillMaxSize()) {
-            val t = clock.floatValue
-            val w = size.width
-            val h = size.height
-            val light = if (calmMotion) 0f else 1f - openSmooth(openSeg(t, 0.15f, 0.95f))
-            if (light > 0.004f) {
-                drawRect(
-                    brush = Brush.radialGradient(
-                        0f to Color(0xFFFFF4DC),
-                        0.55f to Color(0xFFF6DDAE),
-                        1f to Color(0xFFD9AE72),
-                        center = Offset(w * 0.5f, h * 0.45f),
-                        radius = max(w, h) * 0.75f
-                    ),
-                    alpha = light
-                )
-            }
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0f to Color(0x00140E08),
-                    0.45f to Color(0x00140E08),
-                    0.8f to Color(0x99140E08),
-                    1f to Color(0xCC140E08)
-                ),
-                alpha = if (calmMotion) 1f else openSmooth(openSeg(t, 0.3f, 0.9f))
-            )
-        }
-        Column(
-            Modifier
-                .align(BiasAlignment(0f, 0.62f))
-                .fillMaxWidth()
-                .padding(horizontal = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (!blurOk && !calmMotion) {
-                    // Before Android 12: a soft, larger echo of the title converges into it (no blur on text).
-                    Text(
-                        text = title,
-                        color = Color(0xFFFFF4DE),
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 30.sp,
-                        lineHeight = 37.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .widthIn(max = 560.dp)
-                            .graphicsLayer {
-                                val p = openEaseOut(openSeg(clock.floatValue, 0.4f, 1.05f))
-                                val s = 1.1f - 0.1f * p
-                                scaleX = s
-                                scaleY = s
-                                alpha = 0.32f * openSmooth(openSeg(clock.floatValue, 0.3f, 0.5f)) * (1f - p)
-                            }
-                    )
-                }
-                Text(
-                    text = title,
-                    color = Color(0xFFFFF4DE),
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 30.sp,
-                    lineHeight = 37.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .widthIn(max = 560.dp)
-                        .graphicsLayer {
-                            if (!calmMotion) {
-                                val t = clock.floatValue
-                                val p = openEaseOut(openSeg(t, 0.4f, 1.05f))
-                                alpha = openSmooth(openSeg(t, 0.4f, 0.85f))
-                                val s = 1.06f - 0.06f * p
-                                scaleX = s
-                                scaleY = s
-                                translationY = (1f - p) * rise
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    val r = (1f - p) * 10f * density
-                                    renderEffect = if (r >= 0.5f) BlurEffect(r, r, TileMode.Clamp) else null
-                                }
-                            }
-                        }
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            Box(
-                Modifier
-                    .width(86.dp)
-                    .height(1.dp)
-                    .graphicsLayer {
-                        if (!calmMotion) {
-                            val p = openEaseOut(openSeg(clock.floatValue, 0.72f, 1.2f))
-                            scaleX = p
-                            alpha = openClamp(p * 3f)
-                        }
-                    }
-                    .background(PHARM_ART_GOLD)
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = subtitle,
-                    color = Color(0xFFEBDDBF),
-                    fontFamily = FontFamily.Serif,
-                    fontStyle = FontStyle.Italic,
-                    fontSize = 14.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.graphicsLayer {
-                        if (!calmMotion) alpha = openSmooth(openSeg(clock.floatValue, 0.85f, 1.2f))
-                    }
-                )
-            }
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Takeaway reveal

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -626,6 +627,8 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
         )
     }
     val total = remember(earned) { Bookplates.earnedCount(earned) }
+    // v3.4: sideways phones get a one-line header and smaller plates (more per row) so a whole row fits the height.
+    val shortLand = LocalScreenShape.current.isShortLandscape
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             modifier = Modifier
@@ -640,8 +643,8 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
             val shape = RoundedCornerShape(24.dp)
             Column(
                 modifier = Modifier
-                    .padding(14.dp)
-                    .widthIn(max = 720.dp)
+                    .padding(if (shortLand) 8.dp else 14.dp)
+                    .widthIn(max = if (shortLand) 940.dp else 720.dp)
                     .fillMaxWidth()
                     .heightIn(max = 860.dp)
                     .shadow(24.dp, shape)
@@ -653,23 +656,34 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
                         indication = null,
                         onClick = {}
                     )
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(if (shortLand) 14.dp else 18.dp),
+                verticalArrangement = Arrangement.spacedBy(if (shortLand) 8.dp else 12.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        SectionLabel("Leafwhirl", palette)
-                        SerifHeading("Your bookplates", palette, fontSize = 24)
-                        Text(
-                            "$total earned",
-                            fontSize = 12.sp,
-                            color = palette.secondaryText
-                        )
+                    if (shortLand) {
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            SerifHeading("Your bookplates", palette, fontSize = 20, maxLines = 1)
+                            Spacer(Modifier.width(12.dp))
+                            Text("$total earned", fontSize = 12.sp, color = palette.secondaryText, maxLines = 1)
+                        }
+                    } else {
+                        Column(modifier = Modifier.weight(1f)) {
+                            SectionLabel("Leafwhirl", palette)
+                            SerifHeading("Your bookplates", palette, fontSize = 24)
+                            Text(
+                                "$total earned",
+                                fontSize = 12.sp,
+                                color = palette.secondaryText
+                            )
+                        }
                     }
                     OutlineButton(text = "Close", onClick = onDismiss, palette = palette, height = 38.dp, fontSize = 12)
                 }
                 BoxWithConstraints(modifier = Modifier.weight(1f, fill = false)) {
                     val columns = when {
+                        shortLand && maxWidth >= 760.dp -> 6
+                        shortLand && maxWidth >= 560.dp -> 5
+                        shortLand -> 4
                         maxWidth >= 640.dp -> 4
                         maxWidth >= 460.dp -> 3
                         else -> 2
@@ -743,6 +757,10 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
 fun BookplateCloseUpDialog(palette: ThemePalette, def: BookplateDef, earnedAt: Long, onDismiss: () -> Unit) {
     val paper = remember(def.id) { Animatable(0f) }
     LaunchedEffect(def.id) { paper.animateTo(1f, tween(durationMillis = 280, easing = FastOutSlowInEasing)) }
+    // v3.4: the plate (aspect 0.74) is sized to the height that is really there, Close beside it when sideways.
+    val screen = LocalScreenShape.current
+    val sideways = screen.isShortLandscape
+    val plateWidth = if (sideways) ((screen.heightDp - 56f) * 0.74f).coerceIn(150f, 250f).dp else 250.dp
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             modifier = Modifier
@@ -755,13 +773,7 @@ fun BookplateCloseUpDialog(palette: ThemePalette, def: BookplateDef, earnedAt: L
                 ),
             contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(24.dp)
-                    .widthIn(max = 420.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
+            val plate: @Composable () -> Unit = {
                 BookplateArt(
                     def = def,
                     earned = true,
@@ -769,7 +781,7 @@ fun BookplateCloseUpDialog(palette: ThemePalette, def: BookplateDef, earnedAt: L
                     palette = palette,
                     large = true,
                     modifier = Modifier
-                        .width(250.dp)
+                        .width(plateWidth)
                         .graphicsLayer {
                             alpha = paper.value
                             val s = 0.96f + 0.04f * paper.value
@@ -778,7 +790,27 @@ fun BookplateCloseUpDialog(palette: ThemePalette, def: BookplateDef, earnedAt: L
                             shadowElevation = 16f * paper.value
                         }
                 )
-                GoldButton(text = "Close", onClick = onDismiss, palette = palette, height = 44.dp, fontSize = 12)
+            }
+            if (sideways) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    plate()
+                    GoldButton(text = "Close", onClick = onDismiss, palette = palette, height = 48.dp, fontSize = 12)
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .padding(24.dp)
+                        .widthIn(max = 420.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    plate()
+                    GoldButton(text = "Close", onClick = onDismiss, palette = palette, height = 44.dp, fontSize = 12)
+                }
             }
         }
     }
@@ -832,6 +864,10 @@ fun BookplateEnvelopeReveal(
     val shown = defs.take(3)
     val count = defs.size
     val wax = defs.first().wax
+    // v3.4: sideways the envelope stage sits on the left (scaled to the height) with the words and buttons beside it.
+    val screen = LocalScreenShape.current
+    val sideways = screen.isShortLandscape
+    val stageScale = if (sideways) ((screen.heightDp - 24f) / 380f).coerceIn(0.6f, 1f) else 1f
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
@@ -846,19 +882,7 @@ fun BookplateEnvelopeReveal(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(horizontal = 20.dp, vertical = 16.dp)
-                    .widthIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState())
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            val titleBlock: @Composable () -> Unit = {
                 Text(
                     if (count == 1) "A NEW BOOKPLATE" else "A PARCEL OF BOOKPLATES",
                     fontSize = 11.sp,
@@ -876,99 +900,108 @@ fun BookplateEnvelopeReveal(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                // The stage: envelope back, the open flap, the plates, the envelope pocket and the closed flap.
-                Box(modifier = Modifier.width(300.dp).height(380.dp)) {
-                    val envMod = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 16.dp)
-                        .width(264.dp)
-                        .height(168.dp)
-                        .graphicsLayer {
-                            val s = settle.value
-                            translationY = (1f - appear.value) * 40.dp.toPx() + s * 240.dp.toPx()
-                            alpha = (1f - s).coerceIn(0f, 1f)
-                        }
-                    Canvas(modifier = envMod.zIndex(0f)) {
-                        drawRoundRect(EnvelopeBack, cornerRadius = CornerRadius(5.dp.toPx()))
-                        drawRect(
-                            Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.22f), Color.Transparent), endY = size.height * 0.5f)
-                        )
-                    }
-                    // Flap: hinged on the envelope's top edge; behind the plates once open.
-                    Canvas(
-                        modifier = envMod
-                            .zIndex(if (flapOpen) 0.5f else 3f)
+            }
+            val stageBlock: @Composable () -> Unit = {
+                Box(modifier = Modifier.size(300.dp * stageScale, 380.dp * stageScale), contentAlignment = Alignment.Center) {
+                    // The stage: envelope back, the open flap, the plates, the envelope pocket and the closed flap.
+                    Box(modifier = Modifier.requiredSize(300.dp, 380.dp).graphicsLayer {
+                        scaleX = stageScale
+                        scaleY = stageScale
+                    }) {
+                        val envMod = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 16.dp)
+                            .width(264.dp)
+                            .height(168.dp)
                             .graphicsLayer {
-                                transformOrigin = TransformOrigin(0.5f, 0f)
-                                rotationX = 180f * flap.value
-                                cameraDistance = 14f * density
+                                val s = settle.value
+                                translationY = (1f - appear.value) * 40.dp.toPx() + s * 240.dp.toPx()
+                                alpha = (1f - s).coerceIn(0f, 1f)
                             }
-                    ) {
-                        val w = size.width
-                        val h = size.height
-                        val p = Path()
-                        p.moveTo(0f, 0f)
-                        p.lineTo(w, 0f)
-                        p.lineTo(w * 0.5f, h * 0.6f)
-                        p.close()
-                        drawPath(p, EnvelopeFlap)
-                        drawPath(p, EnvelopeLine.copy(alpha = 0.55f), style = Stroke(width = 1.dp.toPx()))
-                        if (!flapOpen) {
-                            val sealR = 17.dp.toPx()
-                            translate(left = w * 0.5f - sealR, top = h * 0.6f - sealR * 1.1f) {
-                                drawWaxSealBodyAt(wax, sealR * 2f)
+                        Canvas(modifier = envMod.zIndex(0f)) {
+                            drawRoundRect(EnvelopeBack, cornerRadius = CornerRadius(5.dp.toPx()))
+                            drawRect(
+                                Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.22f), Color.Transparent), endY = size.height * 0.5f)
+                            )
+                        }
+                        // Flap: hinged on the envelope's top edge; behind the plates once open.
+                        Canvas(
+                            modifier = envMod
+                                .zIndex(if (flapOpen) 0.5f else 3f)
+                                .graphicsLayer {
+                                    transformOrigin = TransformOrigin(0.5f, 0f)
+                                    rotationX = 180f * flap.value
+                                    cameraDistance = 14f * density
+                                }
+                        ) {
+                            val w = size.width
+                            val h = size.height
+                            val p = Path()
+                            p.moveTo(0f, 0f)
+                            p.lineTo(w, 0f)
+                            p.lineTo(w * 0.5f, h * 0.6f)
+                            p.close()
+                            drawPath(p, EnvelopeFlap)
+                            drawPath(p, EnvelopeLine.copy(alpha = 0.55f), style = Stroke(width = 1.dp.toPx()))
+                            if (!flapOpen) {
+                                val sealR = 17.dp.toPx()
+                                translate(left = w * 0.5f - sealR, top = h * 0.6f - sealR * 1.1f) {
+                                    drawWaxSealBodyAt(wax, sealR * 2f)
+                                }
                             }
                         }
-                    }
-                    // Plates (first one on top).
-                    shown.indices.reversed().forEach { i ->
-                        val def = shown[i]
-                        val n = shown.size
-                        val spread = i - (n - 1) / 2f
-                        BookplateArt(
-                            def = def,
-                            earned = true,
-                            earnedAt = earned[def.id] ?: System.currentTimeMillis(),
-                            palette = palette,
-                            textScale = 1.15f,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 52.dp)
-                                .width(190.dp)
-                                .zIndex(if (settling) 4f + (n - i) else 1f + (n - i) * 0.1f)
-                                .graphicsLayer {
-                                    val r = rise.value
-                                    val s = settle.value
-                                    val inside = 110.dp.toPx()
-                                    val out = (-20).dp.toPx()
-                                    translationY = (inside + (out - inside) * r) * (1f - s)
-                                    translationX = spread * 34.dp.toPx() * s
-                                    rotationZ = spread * 6f * s
-                                    val sc = 0.58f + 0.42f * s
-                                    scaleX = sc
-                                    scaleY = sc
-                                    alpha = (r * 5f).coerceIn(0f, 1f) * appear.value
-                                    shadowElevation = 10f + 8f * s
-                                }
-                        )
-                    }
-                    // Pocket: the front of the envelope, in front of the plates while they are inside.
-                    Canvas(modifier = envMod.zIndex(2f)) {
-                        val w = size.width
-                        val h = size.height
-                        val pocket = Path()
-                        pocket.moveTo(0f, h * 0.3f)
-                        pocket.lineTo(w * 0.5f, h * 0.62f)
-                        pocket.lineTo(w, h * 0.3f)
-                        pocket.lineTo(w, h)
-                        pocket.lineTo(0f, h)
-                        pocket.close()
-                        drawPath(pocket, EnvelopeFront)
-                        drawPath(pocket, EnvelopeLine.copy(alpha = 0.5f), style = Stroke(width = 1.dp.toPx()))
-                        drawLine(EnvelopeLine.copy(alpha = 0.3f), Offset(0f, h), Offset(w * 0.5f, h * 0.62f), strokeWidth = 0.8.dp.toPx())
-                        drawLine(EnvelopeLine.copy(alpha = 0.3f), Offset(w, h), Offset(w * 0.5f, h * 0.62f), strokeWidth = 0.8.dp.toPx())
+                        // Plates (first one on top).
+                        shown.indices.reversed().forEach { i ->
+                            val def = shown[i]
+                            val n = shown.size
+                            val spread = i - (n - 1) / 2f
+                            BookplateArt(
+                                def = def,
+                                earned = true,
+                                earnedAt = earned[def.id] ?: System.currentTimeMillis(),
+                                palette = palette,
+                                textScale = 1.15f,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 52.dp)
+                                    .width(190.dp)
+                                    .zIndex(if (settling) 4f + (n - i) else 1f + (n - i) * 0.1f)
+                                    .graphicsLayer {
+                                        val r = rise.value
+                                        val s = settle.value
+                                        val inside = 110.dp.toPx()
+                                        val out = (-20).dp.toPx()
+                                        translationY = (inside + (out - inside) * r) * (1f - s)
+                                        translationX = spread * 34.dp.toPx() * s
+                                        rotationZ = spread * 6f * s
+                                        val sc = 0.58f + 0.42f * s
+                                        scaleX = sc
+                                        scaleY = sc
+                                        alpha = (r * 5f).coerceIn(0f, 1f) * appear.value
+                                        shadowElevation = 10f + 8f * s
+                                    }
+                            )
+                        }
+                        // Pocket: the front of the envelope, in front of the plates while they are inside.
+                        Canvas(modifier = envMod.zIndex(2f)) {
+                            val w = size.width
+                            val h = size.height
+                            val pocket = Path()
+                            pocket.moveTo(0f, h * 0.3f)
+                            pocket.lineTo(w * 0.5f, h * 0.62f)
+                            pocket.lineTo(w, h * 0.3f)
+                            pocket.lineTo(w, h)
+                            pocket.lineTo(0f, h)
+                            pocket.close()
+                            drawPath(pocket, EnvelopeFront)
+                            drawPath(pocket, EnvelopeLine.copy(alpha = 0.5f), style = Stroke(width = 1.dp.toPx()))
+                            drawLine(EnvelopeLine.copy(alpha = 0.3f), Offset(0f, h), Offset(w * 0.5f, h * 0.62f), strokeWidth = 0.8.dp.toPx())
+                            drawLine(EnvelopeLine.copy(alpha = 0.3f), Offset(w, h), Offset(w * 0.5f, h * 0.62f), strokeWidth = 0.8.dp.toPx())
+                        }
                     }
                 }
+            }
+            val detailBlock: @Composable () -> Unit = {
                 val detail = if (count == 1) {
                     defs.first().line
                 } else {
@@ -986,6 +1019,8 @@ fun BookplateEnvelopeReveal(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            val buttonsBlock: @Composable () -> Unit = {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlineButton(
                         text = "View collection",
@@ -1005,6 +1040,52 @@ fun BookplateEnvelopeReveal(
                         height = 44.dp,
                         fontSize = 12
                     )
+                }
+            }
+            if (sideways) {
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                        .widthIn(max = 820.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    stageBlock()
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 380.dp)
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        titleBlock()
+                        detailBlock()
+                        buttonsBlock()
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                        .widthIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    titleBlock()
+                    stageBlock()
+                    detailBlock()
+                    buttonsBlock()
                 }
             }
         }

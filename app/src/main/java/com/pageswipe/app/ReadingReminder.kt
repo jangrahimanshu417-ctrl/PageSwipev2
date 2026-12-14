@@ -38,6 +38,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerLayoutType
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -643,10 +644,12 @@ fun ReadingReminderDialog(
             contentAlignment = Alignment.Center
         ) {
             val shape = RoundedCornerShape(24.dp)
+            // v3.4: a phone held sideways: slimmer margins and a wider card, so more of it shows (it scrolls).
+            val short = LocalScreenShape.current.isShortLandscape
             Column(
                 modifier = Modifier
-                    .padding(14.dp)
-                    .widthIn(max = 460.dp)
+                    .padding(horizontal = 14.dp, vertical = if (short) 6.dp else 14.dp)
+                    .widthIn(max = if (short) 620.dp else 460.dp)
                     .fillMaxWidth()
                     .heightIn(max = 860.dp)
                     .shadow(24.dp, shape)
@@ -721,13 +724,13 @@ fun ReadingReminderDialog(
                     color = palette.secondaryText
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlineButton(text = "Cancel", onClick = onDismiss, palette = palette, modifier = Modifier.weight(1f), height = 44.dp, fontSize = 12)
+                    OutlineButton(text = "Cancel", onClick = onDismiss, palette = palette, modifier = Modifier.weight(1f), height = 48.dp, fontSize = 12)
                     GoldButton(
                         text = "Save",
                         onClick = { onSave(draft) },
                         palette = palette,
                         modifier = Modifier.weight(1f),
-                        height = 44.dp,
+                        height = 48.dp,
                         fontSize = 12
                     )
                 }
@@ -872,13 +875,16 @@ private fun NotifyTimeDialog(
     onDismiss: () -> Unit
 ) {
     val state = rememberTimePickerState(initialHour = hour, initialMinute = minute, is24Hour = false)
+    // v3.4: a short landscape window (phone held sideways) gets the side-by-side clock, in a wider card.
+    val screen = LocalScreenShape.current
+    val sideways = screen.isLandscape && screen.height != HeightClass.EXPANDED && screen.widthDp >= 600f
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val shape = RoundedCornerShape(24.dp)
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(
                 modifier = Modifier
-                    .padding(14.dp)
-                    .widthIn(max = 420.dp)
+                    .padding(horizontal = 14.dp, vertical = if (sideways) 6.dp else 14.dp)
+                    .widthIn(max = if (sideways) 640.dp else 420.dp)
                     .fillMaxWidth()
                     .shadow(24.dp, shape)
                     .clip(shape)
@@ -891,15 +897,18 @@ private fun NotifyTimeDialog(
             ) {
                 SectionLabel(title, palette)
                 // Colours come from the theme's Material scheme (gold primary on the room's surfaces).
-                TimePicker(state = state)
+                TimePicker(
+                    state = state,
+                    layoutType = if (sideways) TimePickerLayoutType.Horizontal else TimePickerLayoutType.Vertical
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlineButton(text = "Cancel", onClick = onDismiss, palette = palette, modifier = Modifier.weight(1f), height = 44.dp, fontSize = 12)
+                    OutlineButton(text = "Cancel", onClick = onDismiss, palette = palette, modifier = Modifier.weight(1f), height = 48.dp, fontSize = 12)
                     GoldButton(
                         text = "Set ${ReadingReminder.timeLabel(state.hour, state.minute)}",
                         onClick = { onSet(state.hour, state.minute) },
                         palette = palette,
                         modifier = Modifier.weight(1f),
-                        height = 44.dp,
+                        height = 48.dp,
                         fontSize = 12
                     )
                 }

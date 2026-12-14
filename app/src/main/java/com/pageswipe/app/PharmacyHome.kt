@@ -28,13 +28,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Check
@@ -64,7 +64,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
@@ -92,7 +91,6 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------------------
 // v3.0.0 The Book Pharmacy tab (the app's hero feature): a painted hero, "Type how you
@@ -149,16 +147,13 @@ fun PharmacyTabScreen(
     var writingFor by remember { mutableStateOf<PharmacyFeeling?>(null) }
     var showReadList by remember { mutableStateOf(false) }
     var savedTitles by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var drawersY by remember { mutableIntStateOf(0) }
     // v3.1.0: shelf tops inside the shelves column (for "Which shelf feels closest?"), the garden, the secret slip.
-    val shelfY = remember { HashMap<String, Int>() }
-    var shelvesY by remember { mutableIntStateOf(0) }
     var garden by remember { mutableStateOf(LighterGarden.EMPTY) }
     var gardenOpen by rememberSaveable { mutableStateOf(false) }
     var secretOpen by remember { mutableStateOf(false) }
     val busy = remember { booleanArrayOf(false) }
     val writeJob = remember { arrayOfNulls<Job>(1) }
-    val scroll = rememberScrollState()
+    val listState = rememberLazyListState()
     val hour = remember { LocalTime.now().hour }
 
     LaunchedEffect(Unit) {
@@ -351,127 +346,160 @@ fun PharmacyTabScreen(
         statsVersion++
     }
 
+    // v3.4.0: a lazy list (the painted bays compose only near the screen; sprites come from PharmSprites' cache), laid
+    // out for the window: two bays side by side on wide screens and in short landscape (smaller bottles there so a bay
+    // fits the height), a shorter hero in short landscape, everything centred in a column of at most 1000 dp.
     BoxWithConstraints(modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
+        val shortLandscape = maxHeight < 480.dp && maxWidth > maxHeight
         // v3.2.0: two painted shelf bays side by side only where each still fits three bottles with readable tags.
-        val shelvesSideBySide = maxWidth >= 840.dp
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(scroll),
-            horizontalAlignment = Alignment.CenterHorizontally
+        val shelvesSideBySide = maxWidth >= 840.dp || (shortLandscape && maxWidth >= 620.dp)
+        val heroHeight = if (shortLandscape) 160.dp else if (wide) 280.dp else 224.dp
+        val column = Modifier
+            .widthIn(max = 1000.dp)
+            .fillMaxWidth()
+            .padding(horizontal = if (wide) 24.dp else 16.dp)
+        val searching = query.isNotBlank() && feelings.isNotEmpty()
+        // v3.2.1: no habit labels ("Your usual" was removed). The app never tells a reader which
+        // feeling they pick most; "Right now" is chosen by the hour alone.
+        val rightNow: List<Pair<String, String>> = remember(hour, byKey) {
+            val out = ArrayList<Pair<String, String>>()
+            for (k in PharmacyGuide.suggestionsForHour(hour)) if (k in byKey) out.add(Pair(k, ""))
+            out
+        }
+        val bayRows: List<List<PharmacyGroup>> = remember(groups, shelvesSideBySide) {
+            if (shelvesSideBySide) groups.chunked(2) else groups.map { listOf(it) }
+        }
+        // Lazy item index of the first bay row: hero, [search], [right now], the drawers' heading.
+        val firstBayIndex = 1 + (if (searching) 1 else 0) + (if (rightNow.isNotEmpty()) 1 else 0) + 1
+        val onFeeling: (PharmacyFeeling, Rect?) -> Unit = { f, rect ->
+            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            tapFeeling(f, doseMode, null, fromHome = true, origin = rect)
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            contentPadding = PaddingValues(top = 12.dp, bottom = 44.dp)
         ) {
-            Column(
-                Modifier
-                    .widthIn(max = 1000.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = if (wide) 24.dp else 16.dp, vertical = 12.dp)
-            ) {
-                PharmHero(
-                    palette = palette,
-                    calmMotion = calmMotion,
-                    wide = wide,
-                    readCount = stats.totalRead,
-                    onReadList = {
-                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        showReadList = true
-                    }
-                )
-                Spacer(Modifier.height(16.dp))
-                PharmFeelField(
-                    palette = palette,
-                    value = query,
-                    onValueChange = { typed ->
-                        // v3.1.0 Easter egg: "leafwhirl" unrolls the secret prescription instead of searching.
-                        if (isSecretPrescription(typed)) {
-                            query = ""
-                            focus.clearFocus()
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            secretOpen = true
-                        } else {
-                            query = typed.take(120)
+            item(key = "hero") {
+                Column(column) {
+                    PharmHero(
+                        palette = palette,
+                        calmMotion = calmMotion,
+                        wide = wide && !shortLandscape,
+                        height = heroHeight,
+                        readCount = stats.totalRead,
+                        onReadList = {
+                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            showReadList = true
                         }
-                    },
-                    onSearch = { focus.clearFocus() },
-                    onClear = { query = "" }
-                )
-                if (query.isNotBlank() && feelings.isNotEmpty()) {
-                    val matches: List<PharmacyFeeling> = PharmacyGuide.match(query, byKey.keys).mapNotNull { byKey[it] }
-                    Spacer(Modifier.height(14.dp))
-                    if (matches.isNotEmpty()) {
-                        PharmLabel(palette, "SOUNDS LIKE")
-                        Spacer(Modifier.height(8.dp))
-                        for (f in matches) {
-                            PharmBigFeeling(palette, f) { rect ->
-                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                tapFeeling(f, doseMode, null, fromHome = true, origin = rect)
+                    )
+                    Spacer(Modifier.height(if (shortLandscape) 12.dp else 16.dp))
+                    PharmFeelField(
+                        palette = palette,
+                        value = query,
+                        onValueChange = { typed ->
+                            // v3.1.0 Easter egg: "leafwhirl" unrolls the secret prescription instead of searching.
+                            if (isSecretPrescription(typed)) {
+                                query = ""
+                                focus.clearFocus()
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                secretOpen = true
+                            } else {
+                                query = typed.take(120)
                             }
-                            Spacer(Modifier.height(10.dp))
+                        },
+                        onSearch = { focus.clearFocus() },
+                        onClear = { query = "" }
+                    )
+                }
+            }
+            if (searching) {
+                item(key = "search") {
+                    Column(column) {
+                        val matches: List<PharmacyFeeling> = PharmacyGuide.match(query, byKey.keys).mapNotNull { byKey[it] }
+                        Spacer(Modifier.height(14.dp))
+                        if (matches.isNotEmpty()) {
+                            PharmLabel(palette, "SOUNDS LIKE")
+                            Spacer(Modifier.height(8.dp))
+                            for (f in matches) {
+                                PharmBigFeeling(palette, f) { rect ->
+                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                    tapFeeling(f, doseMode, null, fromHome = true, origin = rect)
+                                }
+                                Spacer(Modifier.height(10.dp))
+                            }
+                        } else {
+                            Text(
+                                text = "We couldn't place that one. Which shelf feels closest?",
+                                color = palette.secondaryText,
+                                fontFamily = FontFamily.Serif,
+                                fontStyle = FontStyle.Italic,
+                                fontSize = 15.sp,
+                                lineHeight = 21.sp
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            for (g in groups) {
+                                PharmGroupShortcut(palette, g) {
+                                    focus.clearFocus()
+                                    openGroup = g.id
+                                    for (k in g.keys) preloadPharmacyArt(context, k)
+                                    val row = bayRows.indexOfFirst { r -> r.any { it.id == g.id } }.coerceAtLeast(0)
+                                    scope.launch { listState.animateScrollToItem(firstBayIndex + row) }
+                                }
+                            }
                         }
-                    } else {
+                    }
+                }
+            }
+
+            if (feelings.isEmpty()) {
+                item(key = "closed") {
+                    Column(column) {
+                        Spacer(Modifier.height(28.dp))
                         Text(
-                            text = "We couldn't place that one. Which shelf feels closest?",
+                            text = if (loadFailed) "The pharmacy is closed just now." else "Opening the cabinet…",
                             color = palette.secondaryText,
                             fontFamily = FontFamily.Serif,
                             fontStyle = FontStyle.Italic,
-                            fontSize = 15.sp,
-                            lineHeight = 21.sp
+                            fontSize = 16.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        Spacer(Modifier.height(8.dp))
-                        for (g in groups) {
-                            PharmGroupShortcut(palette, g) {
-                                focus.clearFocus()
-                                openGroup = g.id
-                                for (k in g.keys) preloadPharmacyArt(context, k)
-                                val target = drawersY + shelvesY + (shelfY[g.id] ?: 0)
-                                scope.launch { scroll.animateScrollTo(target) }
+                    }
+                }
+            } else {
+                if (rightNow.isNotEmpty()) {
+                    item(key = "now") {
+                        Column(column) {
+                            Spacer(Modifier.height(if (shortLandscape) 18.dp else 24.dp))
+                            PharmLabel(palette, "RIGHT NOW  ·  " + PharmacyGuide.partOfDay(hour).uppercase())
+                            Spacer(Modifier.height(10.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (wide) 14.dp else 10.dp)) {
+                                for (pair in rightNow) {
+                                    val f = byKey[pair.first]
+                                    if (f != null) {
+                                        PharmNowCard(
+                                            palette = palette,
+                                            feeling = f,
+                                            tag = pair.second,
+                                            artHeight = if (shortLandscape) 96.dp else if (wide) 120.dp else 84.dp,
+                                            modifier = Modifier.weight(1f)
+                                        ) { rect ->
+                                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                            tapFeeling(f, doseMode, null, fromHome = true, origin = rect)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                if (feelings.isEmpty()) {
-                    Spacer(Modifier.height(28.dp))
-                    Text(
-                        text = if (loadFailed) "The pharmacy is closed just now." else "Opening the cabinet…",
-                        color = palette.secondaryText,
-                        fontFamily = FontFamily.Serif,
-                        fontStyle = FontStyle.Italic,
-                        fontSize = 16.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    // v3.2.1: no habit labels ("Your usual" was removed). The app never tells a reader which
-                    // feeling they pick most; "Right now" is chosen by the hour alone.
-                    val rightNow: List<Pair<String, String>> = remember(hour, byKey) {
-                        val out = ArrayList<Pair<String, String>>()
-                        for (k in PharmacyGuide.suggestionsForHour(hour)) if (k in byKey) out.add(Pair(k, ""))
-                        out
-                    }
-                    if (rightNow.isNotEmpty()) {
-                        Spacer(Modifier.height(24.dp))
-                        PharmLabel(palette, "RIGHT NOW  ·  " + PharmacyGuide.partOfDay(hour).uppercase())
-                        Spacer(Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            for (pair in rightNow) {
-                                val f = byKey[pair.first] ?: continue
-                                PharmNowCard(
-                                    palette = palette,
-                                    feeling = f,
-                                    tag = pair.second,
-                                    artHeight = if (wide) 120.dp else 84.dp,
-                                    modifier = Modifier.weight(1f)
-                                ) { rect ->
-                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                    tapFeeling(f, doseMode, null, fromHome = true, origin = rect)
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(28.dp))
-                    Column(Modifier.onGloballyPositioned { drawersY = it.positionInParent().y.roundToInt() }) {
+                item(key = "drawers") {
+                    Column(column) {
+                        Spacer(Modifier.height(if (shortLandscape) 22.dp else 28.dp))
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 PharmLabel(palette, "FIND YOUR FEELING")
@@ -503,67 +531,54 @@ fun PharmacyTabScreen(
                             )
                         }
                         Spacer(Modifier.height(14.dp))
-                        // v3.1.0: the apothecary shelf (PharmacyShelf.kt), one shelf bay per feeling group (painted in v3.2.0).
-                        val onFeeling: (PharmacyFeeling, Rect?) -> Unit = { f, rect ->
-                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            tapFeeling(f, doseMode, null, fromHome = true, origin = rect)
-                        }
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .onGloballyPositioned { shelvesY = it.positionInParent().y.roundToInt() }
-                        ) {
-                            if (shelvesSideBySide) {
-                                for (pair in groups.chunked(2)) {
-                                    key(pair.joinToString("|") { it.id }) {
-                                        Row(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .onGloballyPositioned { c ->
-                                                    val y = c.positionInParent().y.roundToInt()
-                                                    for (g in pair) shelfY[g.id] = y
-                                                },
-                                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                            verticalAlignment = Alignment.Top
-                                        ) {
-                                            for (g in pair) {
-                                                ApothecaryShelf(
-                                                    group = g,
-                                                    byKey = byKey,
-                                                    counts = stats.readCounts,
-                                                    highlighted = openGroup == g.id,
-                                                    calmMotion = calmMotion,
-                                                    onFeeling = onFeeling,
-                                                    modifier = Modifier.weight(1f),
-                                                    night = shelfNight
-                                                )
-                                            }
-                                            if (pair.size == 1) Spacer(Modifier.weight(1f))
-                                        }
-                                        Spacer(Modifier.height(14.dp))
-                                    }
+                    }
+                }
+
+                // v3.1.0: the apothecary shelf (PharmacyShelf.kt), one shelf bay per feeling group (painted in v3.2.0).
+                items(items = bayRows, key = { row -> "bay:" + row.joinToString("|") { it.id } }) { row ->
+                    Column(column) {
+                        if (row.size == 1 && !shelvesSideBySide) {
+                            val g = row[0]
+                            ApothecaryShelf(
+                                group = g,
+                                byKey = byKey,
+                                counts = stats.readCounts,
+                                highlighted = openGroup == g.id,
+                                calmMotion = calmMotion,
+                                onFeeling = onFeeling,
+                                modifier = Modifier.fillMaxWidth(),
+                                night = shelfNight,
+                                compact = shortLandscape
+                            )
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                for (g in row) {
+                                    ApothecaryShelf(
+                                        group = g,
+                                        byKey = byKey,
+                                        counts = stats.readCounts,
+                                        highlighted = openGroup == g.id,
+                                        calmMotion = calmMotion,
+                                        onFeeling = onFeeling,
+                                        modifier = Modifier.weight(1f),
+                                        night = shelfNight,
+                                        compact = shortLandscape
+                                    )
                                 }
-                            } else {
-                                for (g in groups) {
-                                    key(g.id) {
-                                        ApothecaryShelf(
-                                            group = g,
-                                            byKey = byKey,
-                                            counts = stats.readCounts,
-                                            highlighted = openGroup == g.id,
-                                            calmMotion = calmMotion,
-                                            onFeeling = onFeeling,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .onGloballyPositioned { c -> shelfY[g.id] = c.positionInParent().y.roundToInt() },
-                                            night = shelfNight
-                                        )
-                                        Spacer(Modifier.height(12.dp))
-                                    }
-                                }
+                                if (row.size == 1) Spacer(Modifier.weight(1f))
                             }
                         }
-                        if (freshReady) {
+                        Spacer(Modifier.height(if (shelvesSideBySide) 14.dp else 12.dp))
+                    }
+                }
+
+                if (freshReady) {
+                    item(key = "fresh") {
+                        Column(column) {
                             Text(
                                 text = "✦  Stories never run out here: new ones are written for you on this phone.",
                                 color = palette.secondaryText,
@@ -578,46 +593,57 @@ fun PharmacyTabScreen(
                             )
                         }
                     }
-
-                    Spacer(Modifier.height(20.dp))
-                    // v3.1.0: "Lighter days", one flower per "Yes, thanks" (PharmacyGarden.kt).
-                    // v3.3.0: a still view of the hillside garden; a tap opens it (GardenScene.kt).
-                    LighterDaysGarden(
-                        palette = palette,
-                        garden = garden,
-                        onOpen = {
-                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            gardenOpen = true
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(24.dp))
-                    PharmReadListSection(
-                        palette = palette,
-                        stats = stats,
-                        onSeeAll = {
-                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            showReadList = true
-                        },
-                        onOpen = { openFromList(it) },
-                        onToggleFavourite = { toggleFavourite(it.feelingKey, it.story.id) }
-                    )
-                    Spacer(Modifier.height(22.dp))
-                    Text(
-                        text = "Stories for comfort, not medical advice. If you are finding things hard, " +
-                            "please talk to someone you trust or a qualified professional.",
-                        color = palette.secondaryText.copy(alpha = 0.8f),
-                        fontFamily = FontFamily.Serif,
-                        fontStyle = FontStyle.Italic,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp)
-                    )
                 }
-                Spacer(Modifier.height(32.dp))
+
+                item(key = "garden") {
+                    Column(column) {
+                        Spacer(Modifier.height(20.dp))
+                        // v3.1.0: "Lighter days", one flower per "Yes, thanks" (PharmacyGarden.kt).
+                        // v3.3.0: a still view of the hillside garden; a tap opens it (GardenScene.kt).
+                        LighterDaysGarden(
+                            palette = palette,
+                            garden = garden,
+                            onOpen = {
+                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                gardenOpen = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                item(key = "readlist") {
+                    Column(column) {
+                        Spacer(Modifier.height(24.dp))
+                        PharmReadListSection(
+                            palette = palette,
+                            stats = stats,
+                            onSeeAll = {
+                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                showReadList = true
+                            },
+                            onOpen = { openFromList(it) },
+                            onToggleFavourite = { toggleFavourite(it.feelingKey, it.story.id) }
+                        )
+                    }
+                }
+                item(key = "care") {
+                    Column(column) {
+                        Spacer(Modifier.height(22.dp))
+                        Text(
+                            text = "Stories for comfort, not medical advice. If you are finding things hard, " +
+                                "please talk to someone you trust or a qualified professional.",
+                            color = palette.secondaryText.copy(alpha = 0.8f),
+                            fontFamily = FontFamily.Serif,
+                            fontStyle = FontStyle.Italic,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -707,18 +733,25 @@ private fun PharmLabel(palette: ThemePalette, text: String) {
 }
 
 @Composable
-private fun PharmHero(palette: ThemePalette, calmMotion: Boolean, wide: Boolean, readCount: Int, onReadList: () -> Unit) {
+private fun PharmHero(
+    palette: ThemePalette,
+    calmMotion: Boolean,
+    wide: Boolean,
+    height: androidx.compose.ui.unit.Dp,
+    readCount: Int,
+    onReadList: () -> Unit,
+) {
     val shape = RoundedCornerShape(26.dp)
     Box(
         Modifier
             .fillMaxWidth()
-            .height(if (wide) 280.dp else 224.dp)
+            .height(height)
             .clip(shape)
             .border(1.dp, palette.accentGold.copy(alpha = 0.5f), shape)
     ) {
         PharmacyArtHeader(
             key = "hero",
-            height = if (wide) 280.dp else 224.dp,
+            height = height,
             calmMotion = calmMotion,
             fadeTo = PharmInk
         )
@@ -1181,10 +1214,17 @@ private fun PharmacyReadListDialog(
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
+        // v3.4.0: on wide screens the list stays a comfortable reading column, centred on the page colour.
+        Box(
             Modifier
                 .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(palette.pageSurface, palette.pageSecondary)))
+                .background(Brush.verticalGradient(listOf(palette.pageSurface, palette.pageSecondary))),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        Column(
+            Modifier
+                .widthIn(max = 720.dp)
+                .fillMaxSize()
         ) {
             Row(
                 Modifier
@@ -1288,6 +1328,7 @@ private fun PharmacyReadListDialog(
                     }
                 }
             }
+        }
         }
     }
 }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -314,12 +315,18 @@ fun DesignerSignatureMoment(palette: ThemePalette, calmMotion: Boolean, onDismis
             }
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                // v3.4: the plate keeps its proportions everywhere; a short window (phone held sideways) shows it
+                // whole, scaled down to fit above the hint, instead of squashing its engraved layout.
                 val plateW = min(maxWidth.value * 0.84f, 380f).dp
-                val plateH = min(plateW.value * 1.34f, maxHeight.value * 0.78f).dp
+                val plateH = (plateW.value * 1.34f).dp
+                val roomH = if (maxHeight < 560.dp) maxHeight.value - 72f else maxHeight.value * 0.86f
+                val plateScale = (roomH / plateH.value).coerceIn(0.45f, 1f)
                 Box(
                     modifier = Modifier
-                        .size(width = plateW, height = plateH)
+                        .requiredSize(width = plateW, height = plateH)
                         .graphicsLayer {
+                            scaleX = plateScale
+                            scaleY = plateScale
                             val u = easeOut(stage(progress.value, 0f, 0.34f))
                             rotationX = 78f * (1f - u)
                             alpha = (u * 2.5f).coerceAtMost(1f)
@@ -435,7 +442,7 @@ fun DesignerSignatureMoment(palette: ThemePalette, calmMotion: Boolean, onDismis
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 56.dp)
+                    .padding(bottom = if (LocalScreenShape.current.height == HeightClass.COMPACT) 14.dp else 56.dp)
                     .graphicsLayer { alpha = 0.7f * stage(progress.value, 0.88f, 1f) },
                 verticalAlignment = Alignment.CenterVertically
             ) {

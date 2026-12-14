@@ -7,6 +7,9 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.util.SizeF
 import android.view.View
 import android.widget.RemoteViews
 import java.time.LocalDate
@@ -28,11 +31,19 @@ class TodaysDoseWidget : AppWidgetProvider() {
         val app = context.applicationContext
         TodaysDose.scheduleNextDay(app)
         if (TodaysDose.isFresh(app)) {
-            val views = TodaysDose.buildViews(app)
-            appWidgetIds.forEach { id -> runCatching { appWidgetManager.updateAppWidget(id, views) } }
+            appWidgetIds.forEach { id ->
+                runCatching { appWidgetManager.updateAppWidget(id, TodaysDose.viewsFor(app, appWidgetManager, id)) }
+            }
             return
         }
         refreshInBackground(app)
+    }
+
+    override fun onAppWidgetOptionsChanged(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: Bundle) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        // Resized (or launcher rotated): re-lay the slip for its new size. Reads only the cached pref.
+        val app = context.applicationContext
+        runCatching { appWidgetManager.updateAppWidget(appWidgetId, TodaysDose.viewsFor(app, appWidgetManager, appWidgetId)) }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -164,25 +175,68 @@ internal object TodaysDose {
         runCatching {
             val manager = AppWidgetManager.getInstance(context) ?: return
             val ids = manager.getAppWidgetIds(ComponentName(context, TodaysDoseWidget::class.java))
-            if (ids != null && ids.isNotEmpty()) manager.updateAppWidget(ids, buildViews(context))
+            ids?.forEach { id -> runCatching { manager.updateAppWidget(id, viewsFor(context, manager, id)) } }
         }
     }
 
-    fun buildViews(context: Context): RemoteViews {
+    /**
+     * Pre-Android-12 launchers report a portrait (minWidth x maxHeight) and a landscape (maxWidth x minHeight) size.
+     * Uses the smaller of each so the chosen layout fits in both orientations.
+     */
+    fun optionSize(manager: AppWidgetManager, appWidgetId: Int): FloatArray {
+        return try {
+            val options: Bundle? = manager.getAppWidgetOptions(appWidgetId)
+            val w = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
+            val h = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0
+            floatArrayOf(if (w > 0) w.toFloat() else WidgetSizing.FALLBACK_W, if (h > 0) h.toFloat() else WidgetSizing.FALLBACK_H)
+        } catch (_: Exception) {
+            floatArrayOf(WidgetSizing.FALLBACK_W, WidgetSizing.FALLBACK_H)
+        }
+    }
+
+    /** Size-aware views: on Android 12+ one responsive set the launcher re-picks on resize; older: chosen from the widget's options. */
+    fun viewsFor(context: Context, manager: AppWidgetManager, appWidgetId: Int): RemoteViews {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val map = LinkedHashMap<SizeF, RemoteViews>()
+            for (size in WidgetSizing.DOSE_BUCKETS) {
+                map[SizeF(size[0], size[1])] = buildViews(context, size[0], size[1])
+            }
+            return RemoteViews(map)
+        }
+        val wh = optionSize(manager, appWidgetId)
+        return buildViews(context, wh[0], wh[1])
+    }
+
+    fun buildViews(context: Context): RemoteViews = buildViews(context, WidgetSizing.FALLBACK_W, WidgetSizing.FALLBACK_H)
+
+    fun buildViews(context: Context, widthDp: Float, heightDp: Float): RemoteViews {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val title = prefs.getString(KEY_TITLE, null)
         val line = prefs.getString(KEY_LINE, null).orEmpty()
         val label = prefs.getString(KEY_LABEL, null).orEmpty()
         val minutes = prefs.getInt(KEY_MINUTES, 1)
-        val views = RemoteViews(context.packageName, R.layout.widget_todays_dose)
+        val plan = WidgetSizing.dosePlan(widthDp, heightDp)
+        val layout = when (plan.form) {
+            WidgetForm.SHORT -> R.layout.widget_todays_dose_short
+            WidgetForm.WIDE -> R.layout.widget_todays_dose_wide
+            WidgetForm.STANDARD -> R.layout.widget_todays_dose
+        }
+        val views = RemoteViews(context.packageName, layout)
+        views.setInt(R.id.widget_dose_title, "setMaxLines", plan.titleLines)
+        if (plan.bodyLines > 0) views.setInt(R.id.widget_dose_line, "setMaxLines", plan.bodyLines)
+        views.setViewVisibility(R.id.widget_dose_footer, if (plan.showFooter) View.VISIBLE else View.GONE)
+        if (plan.form != WidgetForm.SHORT) {
+            views.setViewVisibility(R.id.widget_dose_label, if (plan.showLabel) View.VISIBLE else View.GONE)
+        }
         if (title.isNullOrBlank()) {
             views.setTextViewText(R.id.widget_dose_title, context.getString(R.string.widget_dose_placeholder_title))
             views.setTextViewText(R.id.widget_dose_line, context.getString(R.string.widget_dose_placeholder_line))
             views.setTextViewText(R.id.widget_dose_footer, context.getString(R.string.widget_dose_placeholder_footer))
+            views.setViewVisibility(R.id.widget_dose_line, if (plan.bodyLines > 0) View.VISIBLE else View.GONE)
         } else {
             views.setTextViewText(R.id.widget_dose_title, title)
             views.setTextViewText(R.id.widget_dose_line, line)
-            views.setViewVisibility(R.id.widget_dose_line, if (line.isBlank()) View.GONE else View.VISIBLE)
+            views.setViewVisibility(R.id.widget_dose_line, if (line.isBlank() || plan.bodyLines == 0) View.GONE else View.VISIBLE)
             val footer = buildString {
                 append("Leafwhirl")
                 if (label.isNotBlank()) append("  ·  ").append(label)
@@ -230,5 +284,79 @@ internal object TodaysDose {
             val alarms = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             alarms.cancel(newDayIntent(context))
         }
+    }
+}
+
+/** v3.4: which of the three widget layouts a given widget size gets. */
+internal enum class WidgetForm { STANDARD, SHORT, WIDE }
+
+/** v3.4: per-size line budgets, so text ellipsizes cleanly instead of being clipped mid-line. */
+internal class WidgetPlan(
+    val form: WidgetForm,
+    val titleLines: Int,
+    val bodyLines: Int,
+    val showLabel: Boolean,
+    val showFooter: Boolean,
+    /** Tonight's pick: the author line (dropped only when the short form is a single row tall). */
+    val showSubtitle: Boolean = true
+)
+
+/**
+ * v3.4 home-screen widget sizing, shared by "Today's dose" and "Tonight's pick". Pure layout arithmetic
+ * (no android types in the plans) so it can be unit tested. Heights are the dp the launcher gives the widget;
+ * line heights are the approximate heights of the layouts' text styles at font scale 1.0.
+ */
+internal object WidgetSizing {
+    const val FALLBACK_W = 250f
+    const val FALLBACK_H = 140f
+    private const val WIDE_MIN_W = 400f
+    private const val WIDE_MAX_H = 200f
+
+    /** Android 12+ responsive buckets (w, h in dp); the launcher shows the largest one that fits. */
+    val DOSE_BUCKETS: List<FloatArray> = listOf(
+        floatArrayOf(150f, 40f), floatArrayOf(150f, 70f), floatArrayOf(150f, 92f),
+        floatArrayOf(150f, 130f), floatArrayOf(150f, 170f), floatArrayOf(150f, 220f),
+        floatArrayOf(400f, 40f), floatArrayOf(400f, 72f), floatArrayOf(400f, 96f), floatArrayOf(400f, 140f)
+    )
+    val TONIGHT_BUCKETS: List<FloatArray> = listOf(
+        floatArrayOf(150f, 40f), floatArrayOf(150f, 76f), floatArrayOf(150f, 140f),
+        floatArrayOf(150f, 170f), floatArrayOf(150f, 220f),
+        floatArrayOf(400f, 40f), floatArrayOf(400f, 80f), floatArrayOf(400f, 100f), floatArrayOf(400f, 140f)
+    )
+
+    fun dosePlan(widthDp: Float, heightDp: Float): WidgetPlan {
+        val w = if (widthDp > 0f) widthDp else FALLBACK_W
+        val h = if (heightDp > 0f) heightDp else FALLBACK_H
+        if (w >= WIDE_MIN_W && h < WIDE_MAX_H) {
+            val body = ((h - 16f) / 21f).toInt().coerceIn(1, 5)
+            return WidgetPlan(WidgetForm.WIDE, if (h >= 96f) 2 else 1, body, h >= 72f, h >= 56f)
+        }
+        if (h < 130f) {
+            val body = when {
+                h >= 70f -> 2
+                h >= 50f -> 1
+                else -> 0
+            }
+            return WidgetPlan(WidgetForm.SHORT, 1, body, false, h >= 92f)
+        }
+        // Standard slip: padding, label, title, rule and footer take ~82 dp; the italic line gets the rest.
+        val body = ((h - 82f) / 21f).toInt().coerceIn(2, 6)
+        return WidgetPlan(WidgetForm.STANDARD, 1, body, true, true)
+    }
+
+    fun tonightPlan(widthDp: Float, heightDp: Float): WidgetPlan {
+        val w = if (widthDp > 0f) widthDp else FALLBACK_W
+        val h = if (heightDp > 0f) heightDp else FALLBACK_H
+        if (w >= WIDE_MIN_W && h < WIDE_MAX_H) {
+            val why = ((h - 16f - 29f) / 18f).toInt().coerceIn(1, 5)
+            return WidgetPlan(WidgetForm.WIDE, if (h >= 100f) 2 else 1, why, h >= 80f, true)
+        }
+        if (h < 140f) {
+            return WidgetPlan(WidgetForm.SHORT, 1, if (h >= 76f) 1 else 0, false, true, showSubtitle = h >= 52f)
+        }
+        // Standard card: padding, label, author and the open button take ~87 dp, each title line ~23 dp.
+        val titleLines = if (h >= 170f) 2 else 1
+        val why = ((h - 87f - 23f * titleLines) / 17f).toInt().coerceIn(0, 6)
+        return WidgetPlan(WidgetForm.STANDARD, titleLines, why, true, true)
     }
 }

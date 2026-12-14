@@ -828,6 +828,9 @@ private fun SerialShelfDialog(
             m
         }
     }
+    // v3.4: landscape and wide windows set the shelf in two columns (a short phone screen sees twice as many books).
+    val screen = LocalScreenShape.current
+    val twoCol = screen.isLandscape && screen.widthDp >= 700f
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             Modifier
@@ -842,9 +845,9 @@ private fun SerialShelfDialog(
             ) {
                 Column(
                     Modifier
-                        .widthIn(max = 640.dp)
+                        .widthIn(max = if (twoCol) 1040.dp else 640.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                        .padding(horizontal = 20.dp, vertical = if (screen.isShortLandscape) 8.dp else 16.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -874,7 +877,7 @@ private fun SerialShelfDialog(
                         lineHeight = 20.sp
                     )
                     Spacer(Modifier.height(14.dp))
-                    for (b in SerialShelf.books) {
+                    val bookCard: @Composable (SerialBook, Modifier) -> Unit = { b, cardModifier ->
                         val started = prefs.getInt(SerialKeys.part(b.id), 0)
                         val partsKnown = partCounts[b.id] ?: 0
                         val approxParts = ((b.approxWords + 625) / 1250).coerceAtLeast(1)
@@ -885,8 +888,7 @@ private fun SerialShelfDialog(
                         }
                         val shape = RoundedCornerShape(16.dp)
                         Column(
-                            Modifier
-                                .fillMaxWidth()
+                            cardModifier
                                 .padding(bottom = 10.dp)
                                 .clip(shape)
                                 .background(palette.cardSurface)
@@ -928,6 +930,16 @@ private fun SerialShelfDialog(
                                 fontSize = 12.sp
                             )
                         }
+                    }
+                    if (twoCol) {
+                        for (pair in SerialShelf.books.chunked(2)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                for (b in pair) bookCard(b, Modifier.weight(1f))
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    } else {
+                        for (b in SerialShelf.books) bookCard(b, Modifier.fillMaxWidth())
                     }
                     Text(
                         text = MORNING_CREDIT,

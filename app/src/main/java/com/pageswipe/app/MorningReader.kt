@@ -1,6 +1,21 @@
 package com.pageswipe.app
 
 import android.os.SystemClock
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import kotlinx.coroutines.flow.first
+import kotlin.math.min
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import android.view.HapticFeedbackConstants
@@ -137,10 +152,35 @@ internal fun MorningReader(
     val latestScrollSaved by rememberUpdatedState(onScrollSaved)
     val latestWords by rememberUpdatedState(text.words)
 
+    // v3.4.0: wide screens read as an open book (OpenBookReader.kt). The reading place is kept as a character offset
+    // ([anchor]) across layouts; a place saved from the book goes to [onScrollSaved] as -(offset + 1) (the scrolling
+    // column saves pixels, as before; a negative value opens the column near the same text).
+    val configuration = LocalConfiguration.current
+    val bookMode = readerWantsBook(configuration.screenWidthDp.toFloat(), configuration.screenHeightDp.toFloat())
+    val shortScreen = configuration.screenHeightDp < 480
+    val shortSideDp = min(configuration.screenWidthDp, configuration.screenHeightDp)
+    val bookNow = remember { booleanArrayOf(false) }
+    SideEffect { bookNow[0] = bookMode }
+    val textChars = remember(text) { text.paragraphs.sumOf { it.length + 1 }.coerceAtLeast(1) }
+    val anchor = remember { intArrayOf(if (initialScroll < 0) -initialScroll - 1 else 0) }
+    val anchorFromBook = remember { booleanArrayOf(initialScroll < 0) }
+    val pixelPlace = remember { intArrayOf(initialScroll.coerceAtLeast(0)) }
+
     // v3.1.0: "Read it to me" reads the title, then the text; the sentence being read is softly highlighted
     // and kept in view.
     val calmMotion = LocalRoomEffects.current.calmMotion
     val readState = rememberReadAloudState()
+    val readAloud = remember(readState) {
+        movableContentOf { args: MorningReadArgs ->
+            ReadAloudControl(
+                text = args.text,
+                palette = args.palette,
+                calmMotion = args.calmMotion,
+                state = readState,
+                showVoiceHint = args.hint
+            )
+        }
+    }
     val readAloudText = remember(text) { (listOf(text.title) + text.paragraphs).joinToString("\n\n") }
     var readPlan by remember(text) { mutableStateOf<ReadAlongPlan?>(null) }
     LaunchedEffect(text) {
@@ -206,6 +246,10 @@ internal fun MorningReader(
             val f = if (max <= 0) 1f else (value.toFloat() / max.toFloat()).coerceIn(0f, 1f)
             fraction = f
             if (f > maxFraction) maxFraction = f
+            if (!anchorFromBook[0]) {
+                anchor[0] = (f * textChars).roundToInt()
+                pixelPlace[0] = value
+            }
             if (f >= 0.985f && !endReported[0]) {
                 endReported[0] = true
                 latestReachedEnd?.invoke()
@@ -221,7 +265,7 @@ internal fun MorningReader(
             val words = (text.words * maxFraction.coerceIn(0f, 1f)).roundToInt().coerceAtLeast(1)
             onReadingLogged(words, ms)
         }
-        onScrollSaved?.invoke(scroll.value)
+        onScrollSaved?.invoke(if (bookNow[0]) -(anchor[0] + 1) else scroll.value)
         onClose()
     }
     DisposableEffect(Unit) {
@@ -233,8 +277,17 @@ internal fun MorningReader(
                     val words = (latestWords * maxFraction.coerceIn(0f, 1f)).roundToInt().coerceAtLeast(1)
                     latestLogged(words, ms)
                 }
-                latestScrollSaved?.invoke(scroll.value)
+                latestScrollSaved?.invoke(if (bookNow[0]) -(anchor[0] + 1) else scroll.value)
             }
+        }
+    }
+
+    fun bookProgress(f: Float) {
+        fraction = f
+        if (f > maxFraction) maxFraction = f
+        if (f >= 0.985f && !endReported[0]) {
+            endReported[0] = true
+            latestReachedEnd?.invoke()
         }
     }
 
@@ -254,172 +307,205 @@ internal fun MorningReader(
                     Brush.verticalGradient(listOf(palette.pageSurface, palette.pageSecondary))
                 )
         ) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { finish() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.secondaryText)
+            if (bookMode) {
+                key(text) {
+                    MorningBookView(
+                        palette = palette,
+                        calmMotion = calmMotion,
+                        text = text,
+                        textSize = textSize,
+                        short = shortScreen,
+                        shortSideDp = shortSideDp,
+                        fraction = fraction,
+                        anchor = anchor,
+                        anchorFromBook = anchorFromBook,
+                        pixelPlace = pixelPlace,
+                        readState = readState,
+                        readAloud = { readAloud(MorningReadArgs(readAloudText, palette, calmMotion, false)) },
+                        onClose = { finish() },
+                        onSmaller = { setSize(textSize - 1.5f) },
+                        onLarger = { setSize(textSize + 1.5f) },
+                        onProgress = { f -> bookProgress(f) },
+                        footer = footer
+                    )
+                }
+            } else {
+                // Portrait and narrow screens: the scrolling column, as before; back from the book it opens near the
+                // same text.
+                LaunchedEffect(Unit) {
+                    if (anchorFromBook[0] && anchor[0] > 0) {
+                        val max = snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE && it > 0 }
+                        scroll.scrollTo((anchor[0].toFloat() / textChars.toFloat() * max.toFloat()).roundToInt().coerceIn(0, max))
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = text.kicker.uppercase(),
-                        color = palette.accentGold,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 11.sp,
-                        letterSpacing = 1.6.sp,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MorningSizeButton(palette, "A−", 13) { setSize(textSize - 1.5f) }
-                    Spacer(Modifier.width(6.dp))
-                    MorningSizeButton(palette, "A+", 17) { setSize(textSize + 1.5f) }
+                    anchorFromBook[0] = false
                 }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(palette.accentGold.copy(alpha = 0.14f))
-                ) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) { finish() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.secondaryText)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = text.kicker.uppercase(),
+                            color = palette.accentGold,
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 11.sp,
+                            letterSpacing = 1.6.sp,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MorningSizeButton(palette, "A−", 13) { setSize(textSize - 1.5f) }
+                        Spacer(Modifier.width(6.dp))
+                        MorningSizeButton(palette, "A+", 17) { setSize(textSize + 1.5f) }
+                    }
                     Box(
                         Modifier
-                            .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                            .fillMaxHeight()
-                            .background(palette.accentGold)
-                    )
-                }
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .onGloballyPositioned { c ->
-                            viewport[0] = c.positionInRoot().y
-                            viewport[1] = c.size.height.toFloat()
-                        }
-                ) {
-                    Column(
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(palette.accentGold.copy(alpha = 0.14f))
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                                .fillMaxHeight()
+                                .background(palette.accentGold)
+                        )
+                    }
+                    Box(
                         Modifier
-                            .fillMaxSize()
-                            .verticalScroll(scroll),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .onGloballyPositioned { c ->
+                                viewport[0] = c.positionInRoot().y
+                                viewport[1] = c.size.height.toFloat()
+                            }
                     ) {
                         Column(
                             Modifier
-                                .widthIn(max = 640.dp)
-                                .fillMaxWidth()
-                                .padding(horizontal = 26.dp, vertical = 28.dp)
+                                .fillMaxSize()
+                                .verticalScroll(scroll),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(
-                                text = text.title,
-                                color = palette.primaryText,
-                                fontFamily = FontFamily.Serif,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = (textSize + 11f).sp,
-                                lineHeight = ((textSize + 11f) * 1.2f).sp
-                            )
-                            if (text.byline.isNotBlank()) {
-                                Spacer(Modifier.height(8.dp))
+                            Column(
+                                Modifier
+                                    .widthIn(max = 640.dp)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 26.dp, vertical = 28.dp)
+                            ) {
                                 Text(
-                                    text = text.byline,
-                                    color = palette.secondaryText,
+                                    text = text.title,
+                                    color = palette.primaryText,
                                     fontFamily = FontFamily.Serif,
-                                    fontStyle = FontStyle.Italic,
-                                    fontSize = (textSize - 1f).sp
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = (textSize + 11f).sp,
+                                    lineHeight = ((textSize + 11f) * 1.2f).sp
                                 )
-                            }
-                            if (text.source.isNotBlank()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = text.source,
-                                    color = palette.secondaryText.copy(alpha = 0.8f),
-                                    fontFamily = FontFamily.Serif,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            MorningOrnament(palette, Modifier.padding(vertical = 22.dp))
-                            // v2.9.0: long-press a word for its meaning (WordLookupHost / LookupText in DictionaryCard.kt).
-                            WordLookupHost(palette) {
-                                val plan = readPlan
-                                for ((index, paragraph) in text.paragraphs.withIndex()) {
-                                    if (morningIsHeading(paragraph)) {
-                                        Text(
-                                            text = paragraph.trim(),
-                                            color = palette.accentGold,
-                                            fontFamily = FontFamily.Serif,
-                                            fontSize = (textSize - 3f).coerceAtLeast(12f).sp,
-                                            letterSpacing = 1.4.sp,
-                                            textAlign = TextAlign.Center,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 18.dp, bottom = 14.dp)
-                                        )
-                                    } else {
-                                        ReadAlongParagraph(
-                                            paragraph = paragraph,
-                                            firstSentence = plan?.firstIndex?.getOrNull(index) ?: -1,
-                                            spans = plan?.spans?.getOrNull(index),
-                                            state = readState,
-                                            palette = palette,
-                                            textSize = textSize,
-                                            onFollow = follow
-                                        )
+                                if (text.byline.isNotBlank()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = text.byline,
+                                        color = palette.secondaryText,
+                                        fontFamily = FontFamily.Serif,
+                                        fontStyle = FontStyle.Italic,
+                                        fontSize = (textSize - 1f).sp
+                                    )
+                                }
+                                if (text.source.isNotBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = text.source,
+                                        color = palette.secondaryText.copy(alpha = 0.8f),
+                                        fontFamily = FontFamily.Serif,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                MorningOrnament(palette, Modifier.padding(vertical = 22.dp))
+                                // v2.9.0: long-press a word for its meaning (WordLookupHost / LookupText in DictionaryCard.kt).
+                                WordLookupHost(palette) {
+                                    val plan = readPlan
+                                    for ((index, paragraph) in text.paragraphs.withIndex()) {
+                                        if (morningIsHeading(paragraph)) {
+                                            Text(
+                                                text = paragraph.trim(),
+                                                color = palette.accentGold,
+                                                fontFamily = FontFamily.Serif,
+                                                fontSize = (textSize - 3f).coerceAtLeast(12f).sp,
+                                                letterSpacing = 1.4.sp,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 18.dp, bottom = 14.dp)
+                                            )
+                                        } else {
+                                            ReadAlongParagraph(
+                                                paragraph = paragraph,
+                                                firstSentence = plan?.firstIndex?.getOrNull(index) ?: -1,
+                                                spans = plan?.spans?.getOrNull(index),
+                                                state = readState,
+                                                palette = palette,
+                                                textSize = textSize,
+                                                onFollow = follow
+                                            )
+                                        }
                                     }
                                 }
+                                MorningOrnament(palette, Modifier.padding(top = 18.dp, bottom = 18.dp))
+                                if (footer != null) {
+                                    footer { finish() }
+                                    Spacer(Modifier.height(20.dp))
+                                }
+                                Text(
+                                    text = MORNING_CREDIT,
+                                    color = palette.secondaryText.copy(alpha = 0.75f),
+                                    fontFamily = FontFamily.Serif,
+                                    fontStyle = FontStyle.Italic,
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(36.dp))
                             }
-                            MorningOrnament(palette, Modifier.padding(top = 18.dp, bottom = 18.dp))
-                            if (footer != null) {
-                                footer { finish() }
-                                Spacer(Modifier.height(20.dp))
-                            }
-                            Text(
-                                text = MORNING_CREDIT,
-                                color = palette.secondaryText.copy(alpha = 0.75f),
-                                fontFamily = FontFamily.Serif,
-                                fontStyle = FontStyle.Italic,
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(Modifier.height(36.dp))
                         }
                     }
-                }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
+                    Box(
                         Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        ReadAloudControl(text = readAloudText, palette = palette, calmMotion = calmMotion, state = readState)
+                        Row(
+                            Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            readAloud(MorningReadArgs(readAloudText, palette, calmMotion, true))
+                        }
                     }
+                    val minutesLeft = ((text.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()
+                    Text(
+                        text = if (fraction >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left",
+                        color = palette.secondaryText,
+                        fontFamily = FontFamily.Serif,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp)
+                    )
                 }
-                val minutesLeft = ((text.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()
-                Text(
-                    text = if (fraction >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left",
-                    color = palette.secondaryText,
-                    fontFamily = FontFamily.Serif,
-                    fontStyle = FontStyle.Italic,
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 10.dp)
-                )
             }
         }
     }
@@ -616,3 +702,295 @@ internal fun MorningCardShell(
 }
 
 // v2.8.1: QuickReadDialog ("Scroll Swap") now lives in BookPharmacy.kt and opens a Book Pharmacy story.
+
+/** What the movable "Read it to me" pill needs (the scrolling column and the open book share one pill). */
+private class MorningReadArgs(val text: String, val palette: ThemePalette, val calmMotion: Boolean, val hint: Boolean)
+
+/**
+ * A place saved in pixels by the scrolling column, turned into an approximate character offset for the open book:
+ * the column is about min(640 dp, the screen's short side) - 52 dp wide, a serif character about half an em.
+ */
+private fun morningPixelsToChars(px: Int, textSize: Float, dpPx: Float, fontScale: Float, shortSideDp: Int): Int {
+    if (px <= 0) return 0
+    val columnPx = (min(640, shortSideDp) - 52).coerceAtLeast(200) * dpPx
+    val emPx = textSize * fontScale * dpPx
+    val linePx = emPx * 1.6f
+    val charsPerLine = columnPx / (emPx * 0.5f)
+    return (px / linePx * charsPerLine * 0.92f).roundToInt().coerceAtLeast(0)
+}
+
+/**
+ * v3.4.0: a Morning text (serial part, story, opening) as an open book: one slim line of chrome (close, kicker,
+ * Read it to me, A−/A+), a gold progress hairline, then the spreads. The title, byline and source open the first
+ * page; chapter headings stay with their text; the closing ornament, the footer and the credit end the book.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MorningBookView(
+    palette: ThemePalette,
+    calmMotion: Boolean,
+    text: MorningText,
+    textSize: Float,
+    short: Boolean,
+    shortSideDp: Int,
+    fraction: Float,
+    anchor: IntArray,
+    anchorFromBook: BooleanArray,
+    pixelPlace: IntArray,
+    readState: ReadAloudState,
+    readAloud: @Composable () -> Unit,
+    onClose: () -> Unit,
+    onSmaller: () -> Unit,
+    onLarger: () -> Unit,
+    onProgress: (Float) -> Unit,
+    footer: (@Composable (finish: () -> Unit) -> Unit)?,
+) {
+    val localDensity = LocalDensity.current
+    val base = rememberBookBaseStyle()
+    val spreadCount = remember { mutableIntStateOf(1) }
+    val pagerState = rememberPagerState(pageCount = { spreadCount.intValue })
+    val ready = remember { Animatable(0f) }
+    val restoring = remember { booleanArrayOf(false) }
+    val latestProgress by rememberUpdatedState(onProgress)
+    val headings = remember(text) { BooleanArray(text.paragraphs.size) { i -> morningIsHeading(text.paragraphs[i]) } }
+    val minutesLeft = ((text.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()
+    val note = if (fraction >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left"
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(bookDesk(palette))
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(if (short) 50.dp else 60.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { onClose() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.secondaryText)
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = text.kicker.uppercase(),
+                color = palette.accentGold,
+                fontFamily = FontFamily.Serif,
+                fontSize = 11.sp,
+                letterSpacing = 1.6.sp,
+                maxLines = 1,
+                modifier = Modifier.weight(1f)
+            )
+            readAloud()
+            Spacer(Modifier.width(8.dp))
+            MorningSizeButton(palette, "A−", 13) { onSmaller() }
+            Spacer(Modifier.width(6.dp))
+            MorningSizeButton(palette, "A+", 17) { onLarger() }
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(palette.accentGold.copy(alpha = 0.14f))
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .background(palette.accentGold)
+            )
+        }
+        BoxWithConstraints(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            val areaW = constraints.maxWidth
+            val areaH = constraints.maxHeight
+            val geometry = remember(areaW, areaH, short, textSize, localDensity) {
+                bookGeometryFor(areaW, areaH, short, textSize, localDensity.density, localDensity.fontScale)
+            }
+            val gapPx = with(localDensity) { (textSize * 0.75f).dp.roundToPx() }
+            val typeset = remember(geometry, textSize, base, text, localDensity) {
+                with(localDensity) {
+                    val header = ArrayList<BookHeaderLine>()
+                    header.add(
+                        BookHeaderLine(
+                            text.title,
+                            base.merge(
+                                TextStyle(
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = (textSize + 11f).sp,
+                                    lineHeight = ((textSize + 11f) * 1.2f).sp
+                                )
+                            ),
+                            0
+                        )
+                    )
+                    if (text.byline.isNotBlank()) {
+                        header.add(
+                            BookHeaderLine(
+                                text.byline,
+                                base.merge(TextStyle(fontFamily = FontFamily.Serif, fontStyle = FontStyle.Italic, fontSize = (textSize - 1f).sp)),
+                                8.dp.roundToPx()
+                            )
+                        )
+                    }
+                    if (text.source.isNotBlank()) {
+                        header.add(
+                            BookHeaderLine(
+                                text.source,
+                                base.merge(TextStyle(fontFamily = FontFamily.Serif, fontSize = 12.sp)),
+                                4.dp.roundToPx()
+                            )
+                        )
+                    }
+                    header.add(BookHeaderLine("  ◆  ", base.merge(TextStyle(fontSize = 9.sp)), 22.dp.roundToPx()))
+                    BookTypeset(
+                        widthPx = geometry.textW,
+                        heightPx = geometry.textH - 6.dp.roundToPx(),
+                        body = base.merge(
+                            TextStyle(fontFamily = FontFamily.Serif, fontSize = textSize.sp, lineHeight = (textSize * 1.6f).sp)
+                        ),
+                        heading = base.merge(
+                            TextStyle(
+                                fontFamily = FontFamily.Serif,
+                                fontSize = (textSize - 3f).coerceAtLeast(12f).sp,
+                                letterSpacing = 1.4.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        ),
+                        paragraphGapPx = gapPx,
+                        headingTopPx = 18.dp.roundToPx(),
+                        headingBottomPx = 14.dp.roundToPx(),
+                        header = header,
+                        headerAfterPx = 22.dp.roundToPx(),
+                        signature = geometry.textW.toString() + "x" + geometry.textH + "|" + textSize + "|" +
+                            localDensity.density + "|" + localDensity.fontScale + "|" + base.hashCode()
+                    )
+                }
+            }
+            val pages = rememberBookPages(
+                key = "m|" + text.kicker + "|" + text.title + "|" + text.paragraphs.size + "|" + morningTextChars(text),
+                paragraphs = text.paragraphs,
+                headings = headings,
+                readTitle = text.title,
+                leadingArt = false,
+                closing = BOOK_CLOSE_MORNING,
+                hasTake = false,
+                typeset = typeset
+            )
+            val latestPages by rememberUpdatedState(pages)
+            // New pages (first open, rotation, A−/A+): open at the same place in the text, then fade the text in.
+            LaunchedEffect(pages) {
+                val p = pages ?: return@LaunchedEffect
+                restoring[0] = true
+                ready.snapTo(0f)
+                spreadCount.intValue = p.spreadCount
+                if (!anchorFromBook[0] && anchor[0] == 0 && pixelPlace[0] > 0) {
+                    anchor[0] = morningPixelsToChars(pixelPlace[0], textSize, localDensity.density, localDensity.fontScale, shortSideDp)
+                }
+                val target = p.spreadOfChar(anchor[0])
+                if (pagerState.currentPage != target) pagerState.scrollToPage(target)
+                anchorFromBook[0] = true
+                restoring[0] = false
+                latestProgress(p.progressAt(target))
+                ready.animateTo(1f, tween(durationMillis = if (calmMotion) 160 else 260))
+            }
+            LaunchedEffect(pagerState) {
+                snapshotFlow { pagerState.settledPage }.collect { sp ->
+                    val p = latestPages
+                    if (p != null && !restoring[0]) {
+                        anchor[0] = p.charAtSpread(sp)
+                        anchorFromBook[0] = true
+                        latestProgress(p.progressAt(sp))
+                    }
+                }
+            }
+            CompositionLocalProvider(LocalTextStyle provides base) {
+                WordLookupHost(palette) {
+                    OpenBook(
+                        palette = palette,
+                        geometry = geometry,
+                        pages = pages,
+                        pagerState = pagerState,
+                        calmMotion = calmMotion,
+                        contentAlpha = { ready.value },
+                        contentShift = { 0f },
+                        note = note,
+                        readState = readState
+                    ) { page, _, _ ->
+                        val bp = pages
+                        if (bp != null) {
+                            if (page.kind == BOOK_PAGE_TEXT) {
+                                BookTextPage(page, bp, text.paragraphs, palette, textSize, gapPx, readState) {
+                                    Text(
+                                        text = text.title,
+                                        color = palette.primaryText,
+                                        fontFamily = FontFamily.Serif,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = (textSize + 11f).sp,
+                                        lineHeight = ((textSize + 11f) * 1.2f).sp
+                                    )
+                                    if (text.byline.isNotBlank()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            text = text.byline,
+                                            color = palette.secondaryText,
+                                            fontFamily = FontFamily.Serif,
+                                            fontStyle = FontStyle.Italic,
+                                            fontSize = (textSize - 1f).sp
+                                        )
+                                    }
+                                    if (text.source.isNotBlank()) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = text.source,
+                                            color = palette.secondaryText.copy(alpha = 0.8f),
+                                            fontFamily = FontFamily.Serif,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    MorningOrnament(palette, Modifier.padding(vertical = 22.dp))
+                                }
+                            } else {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .verticalScroll(rememberScrollState())
+                                    ) {
+                                        MorningOrnament(palette, Modifier.padding(top = 6.dp, bottom = 18.dp))
+                                        if (footer != null) {
+                                            footer { onClose() }
+                                            Spacer(Modifier.height(20.dp))
+                                        }
+                                        Text(
+                                            text = MORNING_CREDIT,
+                                            color = palette.secondaryText.copy(alpha = 0.75f),
+                                            fontFamily = FontFamily.Serif,
+                                            fontStyle = FontStyle.Italic,
+                                            fontSize = 12.sp,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun morningTextChars(text: MorningText): Int = text.paragraphs.sumOf { it.length + 1 }

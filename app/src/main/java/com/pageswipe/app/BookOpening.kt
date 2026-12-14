@@ -144,8 +144,14 @@ fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> 
                 ) { close() },
             contentAlignment = Alignment.Center
         ) {
-            val pageW = min((maxWidth - 32.dp) / 2, 200.dp)
-            val pageH = min(pageW * 1.5f, (maxHeight - 120.dp).coerceAtLeast(160.dp))
+            // v3.4: the spread keeps its 2:3 pages at any size: larger on tablets, fitted to the height on a
+            // phone held sideways (the hint below takes less room there).
+            val shortWindow = maxHeight < 480.dp
+            val widestPage = if (maxWidth >= 700.dp && maxHeight >= 560.dp) 260.dp else 200.dp
+            val fitW = min((maxWidth - 32.dp) / 2, widestPage)
+            val roomH = (maxHeight - (if (shortWindow) 56.dp else 120.dp)).coerceAtLeast(160.dp)
+            val pageH = min(fitW * 1.5f, roomH)
+            val pageW = min(fitW, pageH / 1.5f)
             val showCoverFace by remember { derivedStateOf { progress.value < 0.5f } }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -229,7 +235,7 @@ fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> 
                         }
                     }
                 }
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(if (shortWindow) 10.dp else 18.dp))
                 Text(
                     "Tap anywhere to close the book",
                     fontSize = 11.sp,

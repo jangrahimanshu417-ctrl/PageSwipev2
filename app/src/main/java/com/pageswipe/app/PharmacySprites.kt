@@ -34,7 +34,9 @@ internal object PharmSprites {
 
     private fun cacheBudget(): Int {
         val max = java.lang.Runtime.getRuntime().maxMemory()
-        return (max / 8L).coerceIn(12L * 1024L * 1024L, 40L * 1024L * 1024L).toInt()
+        // v3.4.0: the home is a lazy list and recomposes bays as they scroll back in; the floor keeps the shelf
+        // backdrops and every bottle resident so nothing is decoded again mid-scroll.
+        return (max / 8L).coerceIn(20L * 1024L * 1024L, 40L * 1024L * 1024L).toInt()
     }
 
     // One lock per sprite, so many bottles / bays asking for the same sprite at once decode it only once.

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
@@ -61,6 +63,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -295,10 +298,19 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
         // v2.7.3: some phones and tablets don't hand a dialog its system-bar sizes, so the buttons slid under the
         // gesture bar. Use the real insets when present, and never less than a comfortable minimum.
         val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
         val insetTop = with(density) { WindowInsets.safeDrawing.getTop(this).toDp() }
         val insetBottom = with(density) { WindowInsets.safeDrawing.getBottom(this).toDp() }
-        val safeTop = maxOf(insetTop, 28.dp) + 8.dp
-        val safeBottom = maxOf(insetBottom, 34.dp) + 10.dp
+        // v3.4: in landscape the camera cutout / 3-button bar sits on the left or right.
+        val insetLeft = with(density) { WindowInsets.safeDrawing.getLeft(this, layoutDirection).toDp() }
+        val insetRight = with(density) { WindowInsets.safeDrawing.getRight(this, layoutDirection).toDp() }
+        // v3.4: a phone held sideways has ~400 dp of height: smaller safety margins, and the Back / Next buttons
+        // move to a column on the right so the page itself keeps the height.
+        val shortLand = LocalScreenShape.current.isShortLandscape
+        val safeTop = if (shortLand) maxOf(insetTop, 10.dp) + 4.dp else maxOf(insetTop, 28.dp) + 8.dp
+        val safeBottom = if (shortLand) maxOf(insetBottom, 10.dp) + 4.dp else maxOf(insetBottom, 34.dp) + 10.dp
+        val safeStart = maxOf(if (layoutDirection == LayoutDirection.Ltr) insetLeft else insetRight, 16.dp)
+        val safeEnd = maxOf(if (layoutDirection == LayoutDirection.Ltr) insetRight else insetLeft, 16.dp)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -308,7 +320,7 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 16.dp, end = 16.dp, top = safeTop, bottom = safeBottom)
+                    .padding(start = safeStart, end = safeEnd, top = safeTop, bottom = safeBottom)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -333,11 +345,11 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = ink)
                     }
                 }
+                val last = pagerState.currentPage >= pages.size - 1
+                val pagerBlock: @Composable (Modifier) -> Unit = { pagerModifier ->
                 HorizontalPager(
                     state = pagerState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                    modifier = pagerModifier
                 ) { page ->
                     val visible = pagerState.currentPage == page
                     val appear by animateFloatAsState(if (visible) 1f else 0f, tween(650), label = "yearPageAppear")
@@ -378,20 +390,14 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                         }
                     }
                 }
-                val last = pagerState.currentPage >= pages.size - 1
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                }
+                val navButtons: @Composable (Modifier) -> Unit = { buttonModifier ->
                     if (last) {
                         OutlineButton(
                             text = "Close",
                             onClick = onDismiss,
                             palette = palette,
-                            modifier = Modifier.weight(1f),
+                            modifier = buttonModifier,
                             height = 46.dp,
                             maxLines = 2
                         )
@@ -400,7 +406,7 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                             onClick = { YearInBooksShare.share(context, palette, stats) },
                             palette = palette,
                             icon = Icons.Rounded.Share,
-                            modifier = Modifier.weight(1f),
+                            modifier = buttonModifier,
                             height = 46.dp,
                             maxLines = 2
                         )
@@ -410,7 +416,7 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                                 text = "Back",
                                 onClick = { scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) } },
                                 palette = palette,
-                                modifier = Modifier.weight(1f),
+                                modifier = buttonModifier,
                                 height = 46.dp,
                             maxLines = 2
                             )
@@ -419,10 +425,46 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                             text = if (pagerState.currentPage == 0) "Begin" else "Next",
                             onClick = { scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) } },
                             palette = palette,
-                            modifier = Modifier.weight(1f),
+                            modifier = buttonModifier,
                             height = 46.dp,
                             maxLines = 2
                         )
+                    }
+                }
+                if (shortLand) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        pagerBlock(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(
+                            modifier = Modifier.width(184.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            navButtons(Modifier.fillMaxWidth())
+                        }
+                    }
+                } else {
+                    pagerBlock(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        navButtons(Modifier.weight(1f))
                     }
                 }
             }

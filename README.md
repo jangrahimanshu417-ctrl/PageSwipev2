@@ -51,6 +51,15 @@ If the workflow is missing, check step 9 of the upload guide. If your branch is 
 
 This APK is debug-signed for personal testing, not a Play Store release. GitHub debug keys may change across runs. If updating fails, **export a local JSON backup before uninstalling**, reinstall, then restore. Never upload signing keys, passwords or tokens.
 
+## New in v3.4
+
+- **Works beautifully on every device:** bar phones held sideways, tablets in both orientations and foldables. Every screen was laid out again for short, wide screens (a slim side rail for the tabs, side-by-side card and details, two-column dialogs), and turning the phone keeps your place without reloading.
+- **Wide room paintings:** all 12 rooms have hand-painted landscape versions, day and night, used whenever the screen is wider than tall.
+- **Open-book reading:** on wide screens the Book Pharmacy and the Morning Edition readers show stories as an open book with two facing pages. Swipe or tap the page edge to turn.
+- **Carry the watering can:** in the Lighter days garden, pick up the can and water exactly the flowers you choose. It stays where you leave it.
+- **Calmer room magic:** room view now plays one believable moment at a time, with long quiet gaps (a book easing off a shelf, a crane rising from the tea table), lit by the room itself.
+- **Smaller fixes:** Reading DNA and Taste Match work off the main thread; a "Still learning" note in Taste Match; Mountain Cabin snow stays in the window; TalkBack ignores the hidden UI during room view; larger read-aloud chips; widgets resize to short and wide shapes.
+
 ## New in v3.3
 
 - **Your Lighter days garden, to visit:** tap the "Lighter days" card in the Book Pharmacy to step into a hand-painted hillside meadow. Every time a story left you a little lighter, one flower grows there, in its own place for good. The hillside follows the real time of day: misty morning, bright midday, golden afternoon and a moonlit night with fireflies.

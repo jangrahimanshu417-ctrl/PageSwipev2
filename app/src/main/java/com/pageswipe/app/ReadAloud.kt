@@ -844,7 +844,9 @@ fun ReadAloudControl(
     palette: ThemePalette,
     calmMotion: Boolean,
     state: ReadAloudState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // v3.4.0: the open-book reader keeps its chrome one line tall; the hint still shows in the voice picker.
+    showVoiceHint: Boolean = true
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -1015,7 +1017,7 @@ fun ReadAloudControl(
                             text = READ_SPEED_LABELS[speedIndex],
                             color = palette.secondaryText,
                             fontFamily = FontFamily.Serif,
-                            fontSize = 12.sp,
+                            fontSize = 14.sp,
                             maxLines = 1
                         )
                     }
@@ -1026,14 +1028,14 @@ fun ReadAloudControl(
                                     Icons.Rounded.RecordVoiceOver,
                                     contentDescription = null,
                                     tint = palette.secondaryText.copy(alpha = 0.75f),
-                                    modifier = Modifier.size(13.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = "Voice",
                                     color = palette.secondaryText,
                                     fontFamily = FontFamily.Serif,
-                                    fontSize = 12.sp,
+                                    fontSize = 14.sp,
                                     maxLines = 1
                                 )
                             }
@@ -1047,14 +1049,14 @@ fun ReadAloudControl(
                                 Icons.Rounded.NightsStay,
                                 contentDescription = "Sleep timer",
                                 tint = if (sleepIndex == 0) palette.secondaryText.copy(alpha = 0.75f) else palette.accentGold,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = if (sleepIndex == 0) "Off" else "${SLEEP_MINUTES[sleepIndex]}m",
                                 color = palette.secondaryText,
                                 fontFamily = FontFamily.Serif,
-                                fontSize = 12.sp,
+                                fontSize = 14.sp,
                                 maxLines = 1
                             )
                         }
@@ -1078,7 +1080,7 @@ fun ReadAloudControl(
                         )
                     }
                 }
-                if (state.suggestBetterVoice) {
+                if (showVoiceHint && state.suggestBetterVoice) {
                     BetterVoiceHint(palette = palette, onOpenSettings = { openTtsSettings(context) })
                 }
             }

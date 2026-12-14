@@ -331,7 +331,8 @@ private fun DrawScope.drawFairyLights(t: Float, calm: Boolean, dp1: Float, glow:
     val bulbColors = FAIRY_BULBS
     val spanW = w / 3f
     drawPath(wirePath, Color(0xFF3A3A2A).copy(alpha = 0.55f), style = wireStroke)
-    val step = 26f * dp1
+    // v3.4: never more than ~40 bulbs, however wide the window (tablets, unfolded, landscape).
+    val step = maxOf(26f * dp1, w / 40f)
     var i = 0
     var x = step / 2f
     while (x < w) {

@@ -431,6 +431,10 @@ fun RowBookDetailDialog(
     // v3.1: opening a book's details makes a later "Not interested" a considered pass (not a glance).
     LaunchedEffect(book.id) { SwipeDwell.detailsOpened(book.id) }
     val accent = rememberAnimatedCoverAccent(book, palette)
+    // v3.4: a phone held sideways or a wide screen opens the book as a spread: the cover on the left,
+    // the details scrolling on the right, so the title is visible without scrolling past a 250 dp cover.
+    val screen = LocalScreenShape.current
+    val spread = screen.isShortLandscape || screen.isWide
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             modifier = Modifier
@@ -446,8 +450,8 @@ fun RowBookDetailDialog(
             val shape = RoundedCornerShape(26.dp)
             Column(
                 modifier = Modifier
-                    .padding(horizontal = 14.dp, vertical = 28.dp)
-                    .widthIn(max = 600.dp)
+                    .padding(horizontal = 14.dp, vertical = if (screen.isShortLandscape) 10.dp else 28.dp)
+                    .widthIn(max = if (spread) 900.dp else 600.dp)
                     .fillMaxWidth()
                     .shadow(24.dp, shape)
                     .clip(shape)
@@ -481,30 +485,27 @@ fun RowBookDetailDialog(
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.secondaryText)
                     }
                 }
-                Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
+                val coverStage = if (screen.isShortLandscape) 200.dp else 250.dp
+                val coverBlock: @Composable () -> Unit = {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(250.dp),
+                            .height(coverStage),
                         contentAlignment = Alignment.Center
                     ) {
-                        CoverTintHalo(accent = accent, modifier = Modifier.size(250.dp))
+                        CoverTintHalo(accent = accent, modifier = Modifier.size(coverStage))
                         Box(
                             modifier = Modifier
-                                .width(140.dp)
-                                .height(208.dp)
+                                .width(coverStage * 0.56f)
+                                .height(coverStage * 0.832f)
                                 .clickable(role = Role.Button, onClickLabel = "Open the book") { opening = true }
                         ) {
                             HeroBook3D(book = book, modifier = Modifier.fillMaxSize())
                         }
                     }
                     OpenableCoverHint(palette = palette, modifier = Modifier.fillMaxWidth())
+                }
+                val detailsBlock: @Composable () -> Unit = {
                     Text(
                         book.title,
                         fontFamily = FontFamily.Serif,
@@ -546,6 +547,42 @@ fun RowBookDetailDialog(
                             onDismiss()
                         }
                     )
+                }
+                if (spread) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(start = 16.dp, end = 20.dp, bottom = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(0.36f)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            coverBlock()
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(0.64f)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            detailsBlock()
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        coverBlock()
+                        detailsBlock()
+                    }
                 }
             }
         }

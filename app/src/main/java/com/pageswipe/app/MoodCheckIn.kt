@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -115,15 +117,19 @@ fun MoodCheckInCard(
     val greeting = remember { MoodCheckIn.greetingForNow() }
     val shape = RoundedCornerShape(24.dp)
     val top = lerp(palette.elevatedSurface, palette.accentGold, if (palette.isDarkTheme) 0.08f else 0.05f)
+    // v3.4: a phone held sideways (and any wide window) shows the six moods in one row; it scrolls with very large text.
+    val screen = LocalScreenShape.current
+    val oneRow = screen.isShortLandscape || screen.isWide
     Column(
         modifier = modifier
-            .widthIn(max = 560.dp)
+            .widthIn(max = if (oneRow) 760.dp else 560.dp)
             .fillMaxWidth()
             .shadow(20.dp, shape)
             .clip(shape)
             .background(Brush.verticalGradient(listOf(top, palette.elevatedSurface)))
             .border(1.dp, palette.hairline(0.5f), shape)
-            .padding(start = 18.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 10.dp, top = if (oneRow) 8.dp else 12.dp, bottom = if (oneRow) 4.dp else 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -141,7 +147,7 @@ fun MoodCheckInCard(
             }
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(48.dp)
                     .clip(RoundedCornerShape(50))
                     .clickable(role = Role.Button, onClickLabel = "Not now", onClick = onNotNow),
                 contentAlignment = Alignment.Center
@@ -151,12 +157,13 @@ fun MoodCheckInCard(
         }
         val moods = CheckInMood.entries
         Column(modifier = Modifier.padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            moods.chunked(3).forEach { rowMoods ->
+            val perRow = if (oneRow) 6 else 3
+            moods.chunked(perRow).forEach { rowMoods ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     rowMoods.forEach { mood ->
                         MoodTile(mood = mood, palette = palette, onClick = { onPick(mood) }, modifier = Modifier.weight(1f))
                     }
-                    repeat(3 - rowMoods.size) { Spacer(Modifier.weight(1f)) }
+                    repeat(perRow - rowMoods.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }

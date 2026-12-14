@@ -1,5 +1,6 @@
 package com.pageswipe.app
 
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -226,6 +227,117 @@ internal object GardenMath {
         if (idx < 0) return null
         val t = titles[idx].trim()
         return if (t.isEmpty()) null else t
+    }
+
+    // ---- v3.4 viewport: phones, phone landscape, tablets ---------------------------------------------------
+
+    /** The plates are 1536 x 1024. */
+    const val PLATE_ASPECT = 1.5f
+
+    /** The highest plate y the window's top edge may show when the plate is taller than the window (the far hills stay). */
+    const val SKY_CUT = 0.16f
+
+    /** Where a short (landscape) window opens: its top edge on the plate, the horizon just below the screen's top. */
+    const val OPEN_TOP = 0.2f
+
+    /** Where a zoomed phone-landscape window opens: a sliver of horizon under the header, the flowers mid-to-low. */
+    const val OPEN_TOP_ZOOMED = 0.315f
+
+    /** Extra zoom for a phone held sideways (window ~2.2:1), so the flower bed fills the middle of the screen. */
+    const val LANDSCAPE_ZOOM = 1.45f
+
+    /**
+     * How much closer than cover-fit a [w] x [h] window sees the plate: 1 up to 1.75:1 (portrait, foldables, tablets
+     * at ~1.6:1 stay exactly as they were), easing to [LANDSCAPE_ZOOM] by 2.1:1 (phone landscape).
+     */
+    fun plateZoom(w: Float, h: Float): Float {
+        if (h <= 0f) return 1f
+        return 1f + (LANDSCAPE_ZOOM - 1f) * clamp01((w / h - 1.75f) / 0.35f)
+    }
+
+    /**
+     * The plate's drawn height (px) for a [w] x [h] px window: the full height (portrait, foldables, tablets), or the
+     * full width when the window is wider than the plate, zoomed further in phone landscape ([plateZoom]).
+     */
+    fun plateH(w: Float, h: Float): Float = if (w / PLATE_ASPECT > h) w / PLATE_ASPECT * plateZoom(w, h) else h
+
+    /** A zoomed window (phone landscape) sees less than 60 % of the plate's height. */
+    fun isZoomed(h: Float, ph: Float): Boolean = ph > 0f && h / ph < 0.6f
+
+    /** Lowest plate y the window's top edge may reach (the window then sits on the plate's bottom edge). */
+    fun windowTopMax(h: Float, ph: Float): Float = if (ph <= h) 0f else 1f - h / ph
+
+    /** Highest plate y the window's top edge may reach: the sky is cropped first, never more of the meadow than needed. */
+    fun windowTopMin(h: Float, ph: Float): Float {
+        val hi = windowTopMax(h, ph)
+        return if (SKY_CUT < hi) SKY_CUT else hi
+    }
+
+    /** The opening window's top edge on the plate: the horizon near the top; lower when [needY] (a plate y that should
+     *  be on screen, e.g. the watering can; < 0 = none) would otherwise fall below the window. */
+    fun openTop(h: Float, ph: Float, needY: Float): Float {
+        val lo = windowTopMin(h, ph)
+        val hi = windowTopMax(h, ph)
+        val open = if (isZoomed(h, ph)) OPEN_TOP_ZOOMED else OPEN_TOP
+        var y0 = if (open < lo) lo else if (open > hi) hi else open
+        if (needY >= 0f && ph > 0f) {
+            val need = needY + 0.012f - h / ph
+            if (need > y0) y0 = if (need > hi) hi else need
+        }
+        return y0
+    }
+
+    // ---- v3.4 the watering can: picked up, carried, left wherever he likes on the meadow ---------------------
+
+    /** Where the can rests before he ever moves it (base point, plate coords): beside the path at the front of the heart,
+     *  clear of the first flowers, in view in every orientation. */
+    const val CAN_X = 0.715f
+    const val CAN_Y = 0.875f
+    private const val CAN_MIN_X = VIEW_LO + 0.02f
+    private const val CAN_MAX_Y = 0.975f
+
+    /** The can's height (plate-height units) when it stands with its base at [y]: perspective, like the flowers. */
+    fun canH(y: Float): Float = 0.48f * flowerH(y)
+
+    /** Highest base y the can may stand on at [x]: well down on the grass, never against the trees. */
+    fun canMinY(x: Float): Float = minY(x) + 0.08f
+
+    /** Furthest right the can may stand at base height [y]: never on the stream or its rocks. */
+    fun canMaxX(y: Float): Float = maxX(y)
+
+    /** The nearest place on the meadow for a can let go at ([x], [y]): its x. Use with [canClampY]. */
+    fun canClampX(x: Float, y: Float): Float {
+        val y1 = canClampY(x.coerceIn(CAN_MIN_X, 0.8f), y)
+        return x.coerceIn(CAN_MIN_X, canMaxX(y1))
+    }
+
+    /** The nearest place on the meadow for a can let go at ([x], [y]): its y (pass the x from [canClampX]). */
+    fun canClampY(x: Float, y: Float): Float {
+        val cx = x.coerceIn(CAN_MIN_X, 0.8f)
+        return y.coerceIn(canMinY(cx), CAN_MAX_Y)
+    }
+
+    fun canOnMeadow(x: Float, y: Float): Boolean =
+        x >= CAN_MIN_X - 0.0001f && x <= canMaxX(y) + 0.0001f && y >= canMinY(x) - 0.0001f && y <= CAN_MAX_Y + 0.0001f
+
+    /** "x,y" plate fractions, locale-independent (the pref pharm_garden_can_pos). */
+    fun formatCanPos(x: Float, y: Float): String {
+        val xi = (x * 10000f).roundToInt()
+        val yi = (y * 10000f).roundToInt()
+        return (xi / 10000.0).toString() + "," + (yi / 10000.0).toString()
+    }
+
+    /** Parses [formatCanPos]; the result is put back on the meadow. Null when missing or unreadable. */
+    fun parseCanPos(raw: String?): FloatArray? {
+        if (raw.isNullOrBlank()) return null
+        val parts = raw.split(',')
+        if (parts.size != 2) return null
+        val x = parts[0].trim().toFloatOrNull() ?: return null
+        val y = parts[1].trim().toFloatOrNull() ?: return null
+        if (x.isNaN() || y.isNaN() || x.isInfinite() || y.isInfinite()) return null
+        val cx = canClampX(x, y)
+        val cy = canClampY(cx, y)
+        return floatArrayOf(cx, cy)
     }
 
     fun clamp01(v: Float): Float = if (v < 0f) 0f else if (v > 1f) 1f else v
