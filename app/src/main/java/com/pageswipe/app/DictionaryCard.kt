@@ -45,6 +45,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -87,14 +90,22 @@ import kotlin.math.floor
 // v2.9.0 "Look up a word": long-press a word in a Morning Edition reader to see its meaning.
 // ---------------------------------------------------------------------------------------------------
 
-/** A pressed word: [word] as printed (hyphens kept), [part] the hyphen-free piece under the finger. */
+/**
+ * A pressed word: [word] as printed (hyphens kept), [part] the hyphen-free piece under the finger.
+ * v3.5.1: [paragraph] / [paraStart] / [paraEnd] place the word in the whole paragraph (-1 when the text is not a
+ * numbered paragraph), so the highlight finds it again in the other layout after a fold/unfold. [owner] is null for a
+ * request restored from saved state.
+ */
 internal class WordLookupRequest(
     val word: String,
     val part: String,
-    val owner: Any,
+    val owner: Any?,
     val start: Int,
     val end: Int,
     val lowerHalf: Boolean,
+    val paragraph: Int = -1,
+    val paraStart: Int = -1,
+    val paraEnd: Int = -1,
 )
 
 /** Shared by one reader: the open request (drives the highlight and the meaning card). */
@@ -105,17 +116,71 @@ internal class WordLookupState {
 
 internal val LocalWordLookup = staticCompositionLocalOf<WordLookupState?> { null }
 
+/** v3.5.1: saves only the open word (strings, ints, a boolean); nothing when no card is open. */
+private val WordLookupStateSaver: Saver<WordLookupState, Any> = listSaver<WordLookupState, Any>(
+    save = { state ->
+        val r = state.request
+        if (r == null) emptyList<Any>() else listOf<Any>(r.word, r.part, r.lowerHalf, r.paragraph, r.paraStart, r.paraEnd)
+    },
+    restore = { list ->
+        val state = WordLookupState()
+        val word = list.getOrNull(0) as? String
+        val part = list.getOrNull(1) as? String
+        val lowerHalf = list.getOrNull(2) as? Boolean
+        val paragraph = list.getOrNull(3) as? Int
+        val paraStart = list.getOrNull(4) as? Int
+        val paraEnd = list.getOrNull(5) as? Int
+        if (word != null && part != null && lowerHalf != null && paragraph != null && paraStart != null && paraEnd != null) {
+            state.request = WordLookupRequest(
+                word = word,
+                part = part,
+                owner = null,
+                start = -1,
+                end = -1,
+                lowerHalf = lowerHalf,
+                paragraph = paragraph,
+                paraStart = paraStart,
+                paraEnd = paraEnd
+            )
+        }
+        state
+    }
+)
+
+/**
+ * v3.5.1: one reader's lookup state, owned above its scroll-column / open-book switch so an open meaning card (and
+ * its word) survives folding, unfolding and turning; [key] (the story) starts it afresh.
+ */
+@Composable
+internal fun rememberWordLookupState(key: Any?): WordLookupState =
+    rememberSaveable(key, saver = WordLookupStateSaver) { WordLookupState() }
+
 /**
  * Wrap reading text in this: every [LookupText] inside becomes long-pressable and the meaning card opens over
  * the reader. [content] is emitted straight into the caller's layout.
+ * v3.5.1: with a hoisted [state] the host only provides it; the reader shows the card with [WordLookupCard] above
+ * anything a layout change swaps, so the card is never disposed by a fold/unfold.
  */
 @Composable
-internal fun WordLookupHost(palette: ThemePalette, content: @Composable () -> Unit) {
-    val state = remember { WordLookupState() }
-    state.highlight = palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.34f else 0.26f)
-    CompositionLocalProvider(LocalWordLookup provides state) {
+internal fun WordLookupHost(palette: ThemePalette, state: WordLookupState? = null, content: @Composable () -> Unit) {
+    val own = remember { WordLookupState() }
+    val active = state ?: own
+    active.highlight = palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.34f else 0.26f)
+    CompositionLocalProvider(LocalWordLookup provides active) {
         content()
     }
+    if (state == null) {
+        val req = own.request
+        if (req != null) {
+            WordMeaningDialog(palette = palette, request = req, onDismiss = { own.request = null })
+        }
+    }
+}
+
+/** v3.5.1: the meaning card of a hoisted [WordLookupState] (see [WordLookupHost]). */
+@Composable
+internal fun WordLookupCard(palette: ThemePalette, state: WordLookupState) {
+    state.highlight = palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.34f else 0.26f)
     val req = state.request
     if (req != null) {
         WordMeaningDialog(palette = palette, request = req, onDismiss = { state.request = null })
@@ -150,6 +215,8 @@ internal fun LookupText(
     mark: IntRange? = null,
     markColor: Color = Color.Transparent,
     onLayout: ((TextLayoutResult) -> Unit)? = null,
+    paragraph: Int = -1,
+    paragraphStart: Int = 0,
 ) {
     val lookup = LocalWordLookup.current
     val listening = lookup != null && LocalBookSpreadActive.current
@@ -158,7 +225,20 @@ internal fun LookupText(
     val layoutHolder = remember { arrayOfNulls<TextLayoutResult>(1) }
     val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val req = lookup?.request
-    val pressed = lookup != null && req != null && req.owner === owner && req.start < req.end && req.end <= text.length
+    // v3.5.1: the pressed word is found by its paragraph place too, so after a fold/unfold (other layout, other
+    // text pieces) the highlight stays on the same word.
+    var pressedFrom = -1
+    var pressedTo = -1
+    if (lookup != null && req != null) {
+        if (req.owner === owner) {
+            pressedFrom = req.start
+            pressedTo = req.end
+        } else if (paragraph >= 0 && req.paragraph == paragraph && req.paraStart >= 0) {
+            pressedFrom = req.paraStart - paragraphStart
+            pressedTo = req.paraEnd - paragraphStart
+        }
+    }
+    val pressed = pressedFrom >= 0 && pressedFrom < pressedTo && pressedTo <= text.length
     val markFrom = if (mark != null) mark.first.coerceIn(0, text.length) else 0
     val markTo = if (mark != null) (mark.last + 1).coerceIn(markFrom, text.length) else 0
     val plain = remember(text) { AnnotatedString(text) }
@@ -168,13 +248,13 @@ internal fun LookupText(
         buildAnnotatedString {
             this.append(text)
             if (markTo > markFrom) this.addStyle(SpanStyle(background = markColor), markFrom, markTo)
-            if (pressed && lookup != null && req != null) this.addStyle(SpanStyle(background = lookup.highlight), req.start, req.end)
+            if (pressed && lookup != null) this.addStyle(SpanStyle(background = lookup.highlight), pressedFrom, pressedTo)
         }
     }
     val gestures: Modifier = if (listening && lookup != null) {
         Modifier
             .onGloballyPositioned { coords -> coordsHolder[0] = coords }
-            .pointerInput(text, lookup) {
+            .pointerInput(text, lookup, paragraph, paragraphStart) {
                 detectTapGestures(
                     onLongPress = { pos ->
                         val layout = layoutHolder[0]
@@ -199,7 +279,10 @@ internal fun LookupText(
                                 owner = owner,
                                 start = start,
                                 end = end,
-                                lowerHalf = lowerHalf
+                                lowerHalf = lowerHalf,
+                                paragraph = paragraph,
+                                paraStart = if (paragraph >= 0) paragraphStart + start else -1,
+                                paraEnd = if (paragraph >= 0) paragraphStart + end else -1
                             )
                         }
                     }

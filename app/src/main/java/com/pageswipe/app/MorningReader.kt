@@ -185,6 +185,9 @@ internal fun MorningReader(
         }
     }
     val readAloudText = remember(text) { (listOf(text.title) + text.paragraphs).joinToString("\n\n") }
+    // v3.5.1: the open meaning card (its word) lives here, above the column / open-book switch, and is saved: a
+    // fold or unfold swaps the layout under it but the card stays open, refits and keeps its meaning.
+    val lookup = rememberWordLookupState(text.kicker + "|" + text.title)
     var readPlan by remember(text) { mutableStateOf<ReadAlongPlan?>(null) }
     LaunchedEffect(text) {
         readPlan = withContext(Dispatchers.Default) { ReadAlongPlan.build(text.title, text.paragraphs) }
@@ -324,6 +327,7 @@ internal fun MorningReader(
                         anchorFromBook = anchorFromBook,
                         pixelPlace = pixelPlace,
                         readState = readState,
+                        lookup = lookup,
                         readAloud = { readAloud(MorningReadArgs(readAloudText, palette, calmMotion, false)) },
                         onClose = { finish() },
                         onSmaller = { setSize(textSize - 1.5f) },
@@ -454,7 +458,8 @@ internal fun MorningReader(
                                 }
                                 MorningOrnament(palette, Modifier.padding(vertical = 22.dp))
                                 // v2.9.0: long-press a word for its meaning (WordLookupHost / LookupText in DictionaryCard.kt).
-                                WordLookupHost(palette) {
+                                // v3.5.1: the lookup state and its card belong to the reader (see [lookup]).
+                                WordLookupHost(palette, lookup) {
                                     val plan = readPlan
                                     for ((index, paragraph) in text.paragraphs.withIndex()) {
                                         if (morningIsHeading(paragraph)) {
@@ -473,6 +478,7 @@ internal fun MorningReader(
                                         } else {
                                             ReadAlongParagraph(
                                                 paragraph = paragraph,
+                                                paragraphIndex = index,
                                                 firstSentence = plan?.firstIndex?.getOrNull(index) ?: -1,
                                                 spans = plan?.spans?.getOrNull(index),
                                                 state = readState,
@@ -531,6 +537,8 @@ internal fun MorningReader(
                     )
                 }
             }
+            // v3.5.1: composed above the switch, so folding / unfolding never closes an open meaning card.
+            WordLookupCard(palette, lookup)
         }
     }
 }
@@ -560,6 +568,7 @@ private class ReadAlongPlan(val firstIndex: IntArray, val spans: List<List<IntRa
 @Composable
 private fun ReadAlongParagraph(
     paragraph: String,
+    paragraphIndex: Int,
     firstSentence: Int,
     spans: List<IntRange>?,
     state: ReadAloudState,
@@ -589,7 +598,8 @@ private fun ReadAlongParagraph(
         modifier = if (span != null) spacing.onGloballyPositioned { coords -> coordsHolder[0] = coords } else spacing,
         mark = span,
         markColor = palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.22f else 0.18f),
-        onLayout = { result -> layoutHolder[0] = result }
+        onLayout = { result -> layoutHolder[0] = result },
+        paragraph = paragraphIndex
     )
     if (span != null) {
         LaunchedEffect(local, paragraph) {
@@ -749,6 +759,7 @@ private fun MorningBookView(
     anchorFromBook: BooleanArray,
     pixelPlace: IntArray,
     readState: ReadAloudState,
+    lookup: WordLookupState,
     readAloud: @Composable () -> Unit,
     onClose: () -> Unit,
     onSmaller: () -> Unit,
@@ -927,7 +938,7 @@ private fun MorningBookView(
                 }
             }
             CompositionLocalProvider(LocalTextStyle provides base) {
-                WordLookupHost(palette) {
+                WordLookupHost(palette, lookup) {
                     OpenBook(
                         palette = palette,
                         geometry = geometry,

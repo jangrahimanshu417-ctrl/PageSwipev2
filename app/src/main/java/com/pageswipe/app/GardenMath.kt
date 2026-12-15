@@ -1,8 +1,11 @@
 package com.pageswipe.app
 
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -134,7 +137,10 @@ internal object GardenMath {
     fun treeH(): Float = 0.43f
     fun benchH(): Float = 2.4f * flowerH(BENCH_Y)
     fun birdbathH(): Float = 1.6f * flowerH(BIRDBATH_Y)
-    fun bunnyH(): Float = 0.6f * flowerH(BUNNY_Y)
+    fun bunnyH(): Float = bunnyH(BUNNY_Y)
+
+    /** The sitting bunny's height (plate-height units) for a base at [y]: perspective, like the flowers. */
+    fun bunnyH(y: Float): Float = 0.6f * flowerH(y)
 
     /** Where the bunny sleeps at night (base point): by the bench, else by the lantern. */
     fun sleepX(level: Int): Float = if (level >= LEVEL_TREE) BENCH_X + 0.03f else LANTERN_X - 0.03f
@@ -142,6 +148,306 @@ internal object GardenMath {
 
     /** The sleeping bunny's height for a base at [y]. */
     fun sleepH(y: Float): Float = 0.9f * flowerH(y)
+
+    // ---- v3.5.1 the bunny hops away from the water ------------------------------------------------------------
+
+    /** The sleeping sprite's drawn height for the same bunny as a sitting sprite 1 tall (matched by eye and head). */
+    const val BUNNY_SLEEP_PER_SIT = 0.62f
+
+    /** The mid-leap sprite's (lw_g_bunny_hop) drawn height for the same bunny as a sitting sprite 1 tall. */
+    const val BUNNY_HOP_PER_SIT = 0.77f
+
+    /** How high a hop rises at its top (fraction of the sitting height). */
+    const val BUNNY_HOP_LIFT = 0.22f
+
+    /** How far a watered bunny goes (plate fractions, x and y alike). */
+    const val BUNNY_HOP_MIN = 0.06f
+    const val BUNNY_HOP_MAX = 0.10f
+
+    /**
+     * The awake bunny's sitting height at [y]: [bunnyH] by day ([night] 0); by night (1) the sitting pose that matches
+     * the sleeping one ([sleepH]), so waking and lying down again never change its size.
+     */
+    fun bunnyAwakeH(y: Float, night: Float): Float =
+        flowerH(y) * (0.6f + (0.9f / BUNNY_SLEEP_PER_SIT - 0.6f) * clamp01(night))
+
+    /** A place the bunny may sit or sleep: well on the meadow, off the milestone pieces and the plate's rocks. */
+    fun bunnyOk(x: Float, y: Float): Boolean {
+        if (!inMeadow(x, y)) return false
+        if (x < VIEW_LO + 0.03f || x > maxX(y) - 0.02f || y < minY(x) + 0.02f || y > 0.95f) return false
+        return !bunnyBlocked(x, y)
+    }
+
+    /** The milestone pieces (grown or not) and the plate's rocks, with room for the bunny's body. */
+    fun bunnyBlocked(x: Float, y: Float): Boolean {
+        for (i in 0 until STONES) {
+            if (near(x, y, STONE_X[i], STONE_Y[i], 0.75f * stoneW(STONE_Y[i]) + 0.012f)) return true
+        }
+        if (near(x, y, LANTERN_X, LANTERN_Y, 0.045f)) return true
+        if (near(x, y, TREE_X, TREE_Y, 0.05f)) return true
+        if (x > BENCH_X - 0.08f && x < BENCH_X + 0.08f && y > BENCH_Y - 0.04f && y < BENCH_Y + 0.025f) return true
+        if (near(x, y, BIRDBATH_X, BIRDBATH_Y, 0.07f)) return true
+        var r = 0
+        while (r < ROCKS.size) {
+            if (near(x, y, ROCKS[r], ROCKS[r + 1], ROCKS[r + 2] + 0.015f)) return true
+            r += 3
+        }
+        return false
+    }
+
+    /** How clear of the flower stems a bunny at ([x], [y]) sits: the nearest base in units of the room it needs (>= 1: clear). */
+    fun bunnyClearance(x: Float, y: Float, lay: GardenLayout?, shown: Int): Float {
+        if (lay == null) return 9f
+        val need = 0.02f + 0.25f * flowerH(y)
+        val n = min(shown, lay.n)
+        var best = 9f
+        for (i in 0 until n) {
+            val dx = (x - lay.x[i]) * 1.5f
+            val dy = (y - lay.y[i]) * 2f
+            val d = sqrt(dx * dx + dy * dy) / need
+            if (d < best) best = d
+        }
+        return best
+    }
+
+    /**
+     * A dry spot for a bunny watered at ([fromX], [fromY]) by water coming from ([wetX], [wetY]) (the can): a meadow
+     * point [BUNNY_HOP_MIN]..[BUNNY_HOP_MAX] away, mostly sideways (within 48 degrees of level), away from the water,
+     * clear of the flowers ([shown] of [lay]), the milestone pieces, the rocks and the can at ([avoidX], [avoidY]) (< 0:
+     * none). [seed] varies the choice between equally good spots. Writes x, y to [out]; false when there is none.
+     */
+    fun bunnyDrySpot(
+        fromX: Float,
+        fromY: Float,
+        wetX: Float,
+        wetY: Float,
+        lay: GardenLayout?,
+        shown: Int,
+        avoidX: Float,
+        avoidY: Float,
+        seed: Int,
+        out: FloatArray,
+    ): Boolean {
+        var ax = (fromX - wetX) * 1.5f
+        var ay = fromY - wetY
+        val al = sqrt(ax * ax + ay * ay)
+        if (al < 1e-4f) {
+            // Nothing to go by: towards the open meadow (left).
+            ax = -1f
+            ay = 0f
+        } else {
+            ax /= al
+            ay /= al
+        }
+        var bestScore = -Float.MAX_VALUE
+        var found = false
+        for (d in 0 until 3) {
+            val dist = BUNNY_HOP_MIN + (BUNNY_HOP_MAX - BUNNY_HOP_MIN) * d * 0.5f
+            for (a in 0 until 18) {
+                val side = if (a < 9) -1f else 1f
+                val r = ((a % 9) - 4) * 12f * 0.017453292f
+                val ux = side * cos(r)
+                val uy = sin(r)
+                val x = fromX + ux * dist
+                val y = fromY + uy * dist
+                if (!bunnyOk(x, y)) continue
+                val vx = ux * 1.5f
+                val vl = sqrt(vx * vx + uy * uy)
+                val away = (vx * ax + uy * ay) / vl
+                val clear = bunnyClearance(x, y, lay, shown)
+                var score = 1.2f * away + 0.8f * min(clear, 1.5f) + (if (clear >= 1f) 0.6f else 0f) -
+                    2f * abs(uy * dist) + 0.3f * hash01(seed * 131 + d * 31 + a)
+                if (avoidX >= 0f && near(x, y, avoidX, avoidY, 0.06f)) score -= 1.5f
+                if (score > bestScore) {
+                    bestScore = score
+                    out[0] = x
+                    out[1] = y
+                    found = true
+                }
+            }
+        }
+        return found
+    }
+
+    /** Two small hops, or three for the longer ways. */
+    fun bunnyHops(dist: Float): Int = if (dist > 0.085f) 3 else 2
+
+    /** How far along its hop the bunny is at [p] (0..1 of the hop's time in the air): eased, never backwards. */
+    fun hopAlong(p: Float): Float {
+        val c = clamp01(p)
+        return 0.4f * c + 0.6f * c * c * (3f - 2f * c)
+    }
+
+    /** How high it is at [p] (0 on the ground at both ends, 1 at the top): a soft arc. */
+    fun hopLift(p: Float): Float {
+        val c = clamp01(p)
+        return 4f * c * (1f - c)
+    }
+
+    // The bunny's pose at a moment of its reaction (see [bunnyPose]); slots of its out array.
+    const val POSE_PATH = 0
+    const val POSE_LIFT = 1
+    const val POSE_AWAKE = 2
+    const val POSE_HOP = 3
+    const val POSE_SX = 4
+    const val POSE_SY = 5
+    const val POSE_ROT = 6
+    const val POSE_TURN = 7
+    const val POSE_ALPHA = 8
+    const val POSE_SIZE = 9
+
+    // One hop: a crouch, the leap, the landing (a little squash that settles).
+    const val HOP_CROUCH = 0.1f
+    const val HOP_AIR = 0.42f
+    const val HOP_LAND = 0.22f
+    const val HOP_CYCLE = HOP_CROUCH + HOP_AIR + HOP_LAND
+
+    /** The asleep <-> sitting cross-fades (night). */
+    const val BUNNY_POSE_FADE = 0.15f
+
+    /** By night it lies down this long before its reaction ends (then breathes again). */
+    const val BUNNY_LIE_AT = 0.5f
+
+    /** Turning round: a quick squash flip about its feet. */
+    const val BUNNY_TURN = 0.18f
+
+    /**
+     * The horizontal scale while turning ([turn] 0..1, eased): 1 -> 0.1 at half way (where the sprite is mirrored) -> 1.
+     */
+    fun bunnyTurnScaleX(turn: Float): Float = max(0.1f, abs(cos(clamp01(turn) * 3.1415927f)))
+
+    /** A tiny stretch while turning (1 at both ends). */
+    fun bunnyTurnScaleY(turn: Float): Float = 1f + 0.04f * bell(turn)
+
+    /** When the first hop starts: after waking and a little ear shake (night), after the startle (day). */
+    fun bunnyHopStart(night: Boolean): Float = if (night) 1.1f else 0.6f
+
+    /** The whole reaction (s): wake / startle, [hops] hops, and (night) lying down again; calm: a fade out and in. */
+    fun bunnyReactionLength(night: Boolean, hops: Int, calm: Boolean): Float =
+        if (calm) 2f else bunnyHopStart(night) + max(hops, 1) * HOP_CYCLE + (if (night) 0.95f else 0.3f)
+
+    /** The resting pose (asleep at night, sitting by day), on the spot it started from. */
+    fun bunnyRestPose(out: FloatArray) {
+        out[POSE_PATH] = 0f
+        out[POSE_LIFT] = 0f
+        out[POSE_AWAKE] = 0f
+        out[POSE_HOP] = 0f
+        out[POSE_SX] = 1f
+        out[POSE_SY] = 1f
+        out[POSE_ROT] = 0f
+        out[POSE_TURN] = 0f
+        out[POSE_ALPHA] = 1f
+    }
+
+    /**
+     * The bunny's pose [tau] s into its reaction to water (pure; nothing allocated), written to [out] ([POSE_SIZE]):
+     * PATH how far along its way (0..1), LIFT how high off the ground (fraction of the sitting height), AWAKE the
+     * awake (sitting / leaping) weight against the resting pose, HOP the leaping sprite's weight while awake, SX / SY
+     * squash about its feet, ROT nose-up degrees, TURN how far it has turned to face its way, ALPHA (calm: the fade).
+     * [night]: it starts and ends asleep (wakes, shakes its ears, hops, lies down); by day it startles, hops and sits.
+     * Every value is continuous in [tau] and the pose at 0 and at [bunnyReactionLength] is the resting one.
+     */
+    fun bunnyPose(tau: Float, night: Boolean, hops: Int, calm: Boolean, out: FloatArray) {
+        bunnyRestPose(out)
+        if (calm) {
+            if (tau < 1f) {
+                out[POSE_ALPHA] = 1f - smooth(tau / 0.9f)
+            } else {
+                out[POSE_PATH] = 1f
+                out[POSE_TURN] = 1f
+                out[POSE_ALPHA] = smooth((tau - 1.1f) / 0.9f)
+            }
+            return
+        }
+        val n = max(hops, 1)
+        val start = bunnyHopStart(night)
+        val end = bunnyReactionLength(night, n, false)
+        // Asleep <-> sitting: short cross-fades (the two shapes overlap), lying down [BUNNY_LIE_AT] s before the end.
+        val lie = if (night) smooth((tau - (end - BUNNY_LIE_AT)) / BUNNY_POSE_FADE) else smooth((tau - (end - 0.3f)) / 0.28f)
+        out[POSE_AWAKE] = smooth(tau / BUNNY_POSE_FADE) * (1f - lie)
+        var sx = 1f
+        var sy = 1f
+        var rot = 0f
+        var lift = 0f
+        if (night) {
+            // Waking: a little stretch, then the ears shake.
+            sy += 0.035f * bell(tau / 0.35f)
+            val sp = (tau - 0.35f) / 0.5f
+            if (sp > 0f && sp < 1f) {
+                rot = 4f * sin(sp * 3f * TAU) * bell(sp)
+                sy += 0.025f * bell(sp)
+            }
+        } else {
+            // Startled: a quick little jump and twitch.
+            val sp = tau / 0.35f
+            if (sp > 0f && sp < 1f) {
+                lift = 0.1f * bell(sp)
+                rot = 5f * sin(sp * TAU)
+                sy += 0.04f * bell(sp)
+            }
+        }
+        // The turn (a squash flip, see [bunnyTurnScaleX]) ends just before the first crouch.
+        out[POSE_TURN] = smooth((tau - (start - 0.04f - BUNNY_TURN)) / BUNNY_TURN)
+        val hk = tau - start
+        if (hk >= n * HOP_CYCLE) {
+            out[POSE_PATH] = 1f
+        } else if (hk >= 0f) {
+            var k = (hk / HOP_CYCLE).toInt()
+            if (k > n - 1) k = n - 1
+            val c = hk - k * HOP_CYCLE
+            // Sitting <-> leaping: a clean swap (never a double image) at the squash peaks, on the ground: the end of
+            // the crouch and the moment it lands. Both sprites stand on the same foot line there and are size-matched.
+            out[POSE_HOP] = if (c >= HOP_CROUCH && c < HOP_CROUCH + HOP_AIR) 1f else 0f
+            if (c < HOP_CROUCH) {
+                val q = smooth(c / HOP_CROUCH)
+                out[POSE_PATH] = k.toFloat() / n
+                sy -= 0.07f * q
+                sx += 0.035f * q
+            } else if (c < HOP_CROUCH + HOP_AIR) {
+                val p = (c - HOP_CROUCH) / HOP_AIR
+                out[POSE_PATH] = (k + hopAlong(p)) / n
+                lift = BUNNY_HOP_LIFT * hopLift(p)
+                val up = 1f - smooth(p / 0.2f)
+                val down = smooth((p - 0.8f) / 0.2f)
+                sy -= 0.07f * up + 0.08f * down
+                sx += 0.035f * up + 0.04f * down
+                rot = 6f * sin(p * TAU)
+            } else {
+                val q = 1f - back((c - HOP_CROUCH - HOP_AIR) / HOP_LAND)
+                out[POSE_PATH] = (k + 1f) / n
+                sy -= 0.08f * q
+                sx += 0.04f * q
+            }
+        }
+        out[POSE_LIFT] = lift
+        out[POSE_SX] = sx
+        out[POSE_SY] = sy
+        out[POSE_ROT] = rot
+    }
+
+    private const val TAU = 6.2831855f
+
+    private fun smooth(v: Float): Float {
+        val c = clamp01(v)
+        return c * c * (3f - 2f * c)
+    }
+
+    /** 0 -> 1 -> 0 over [0, 1]. */
+    private fun bell(v: Float): Float = if (v <= 0f || v >= 1f) 0f else sin(v * 3.1415927f)
+
+    /** Ease-out with a soft overshoot (~8 %) that settles at 1. */
+    private fun back(v: Float): Float {
+        val c = clamp01(v) - 1f
+        return 1f + c * c * (2.9f * c + 1.9f)
+    }
+
+    private fun hash01(i: Int): Float {
+        var h = i * 0x27d4eb2d
+        h = h xor (h ushr 15)
+        h *= 0x165667b1
+        h = h xor (h ushr 13)
+        return (h and 0xffff) / 65535f
+    }
 
     /** The plate's own mossy rocks that flowers keep off: x, y, radius. */
     private val ROCKS = floatArrayOf(

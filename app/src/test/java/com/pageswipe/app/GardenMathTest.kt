@@ -191,4 +191,150 @@ class GardenMathTest {
         assertEquals(27, GardenMath.fireflies(38))
         assertEquals(40, GardenMath.fireflies(500))
     }
+
+    @Test
+    fun aWateredBunnyFindsADrySpotNearby() {
+        val lay = GardenLayout.build(40, null)
+        val out = FloatArray(2)
+        // Watered from the can at its right: it goes left, 0.06-0.10 away, onto the meadow, clear of the pieces.
+        for (seed in 0 until 6) {
+            val fx = GardenMath.BUNNY_X
+            val fy = GardenMath.BUNNY_Y
+            assertTrue(GardenMath.bunnyDrySpot(fx, fy, fx + 0.08f, fy + 0.05f, lay, lay.n, GardenMath.CAN_X, GardenMath.CAN_Y, seed, out))
+            val d = kotlin.math.sqrt((out[0] - fx) * (out[0] - fx) + (out[1] - fy) * (out[1] - fy))
+            assertTrue("distance $d", d >= GardenMath.BUNNY_HOP_MIN - 0.0001f && d <= GardenMath.BUNNY_HOP_MAX + 0.0001f)
+            assertTrue("x ${out[0]} not away from the water", out[0] < fx)
+            assertTrue(GardenMath.bunnyOk(out[0], out[1]))
+            assertFalse(GardenMath.bunnyBlocked(out[0], out[1]))
+            assertTrue("on a flower", GardenMath.bunnyClearance(out[0], out[1], lay, lay.n) >= 1f)
+        }
+        // Watered from the left: it goes right. From its night spots it always finds a place on the meadow too.
+        assertTrue(GardenMath.bunnyDrySpot(GardenMath.BUNNY_X, GardenMath.BUNNY_Y, GardenMath.BUNNY_X - 0.1f, GardenMath.BUNNY_Y, lay, lay.n, -1f, -1f, 0, out))
+        assertTrue(out[0] > GardenMath.BUNNY_X)
+        val big = GardenLayout.build(320, null)
+        val starts = floatArrayOf(
+            GardenMath.sleepX(GardenMath.LEVEL_TREE), GardenMath.sleepY(GardenMath.LEVEL_TREE),
+            GardenMath.sleepX(GardenMath.LEVEL_LANTERN), GardenMath.sleepY(GardenMath.LEVEL_LANTERN),
+            0.45f, 0.8f, 0.7f, 0.93f,
+        )
+        var k = 0
+        while (k < starts.size) {
+            val fx = starts[k]
+            val fy = starts[k + 1]
+            for (seed in 0 until 3) {
+                assertTrue(GardenMath.bunnyDrySpot(fx, fy, fx + 0.05f, fy, big, big.n, -1f, -1f, seed, out))
+                assertTrue("($fx, $fy) -> (${out[0]}, ${out[1]})", GardenMath.bunnyOk(out[0], out[1]))
+                val d = kotlin.math.sqrt((out[0] - fx) * (out[0] - fx) + (out[1] - fy) * (out[1] - fy))
+                assertTrue(d >= GardenMath.BUNNY_HOP_MIN - 0.0001f && d <= GardenMath.BUNNY_HOP_MAX + 0.0001f)
+                // Mostly sideways (within 48 degrees of level).
+                assertTrue(kotlin.math.abs(out[1] - fy) <= 0.75f * d)
+            }
+            k += 2
+        }
+        // Off the meadow and on the pieces is never a dry spot.
+        assertFalse(GardenMath.bunnyOk(0.9f, 0.5f))
+        assertFalse(GardenMath.bunnyOk(GardenMath.BIRDBATH_X, GardenMath.BIRDBATH_Y))
+        assertFalse(GardenMath.bunnyOk(GardenMath.STONE_X[4], GardenMath.STONE_Y[4]))
+        assertEquals(2, GardenMath.bunnyHops(0.06f))
+        assertEquals(3, GardenMath.bunnyHops(0.1f))
+    }
+
+    @Test
+    fun theBunnyKeepsItsSizeAcrossPosesAndDepth() {
+        // By day the awake bunny is the sitting one; by night the sitting pose matches the sleeping sprite exactly.
+        assertEquals(GardenMath.bunnyH(), GardenMath.bunnyH(GardenMath.BUNNY_Y), 0f)
+        assertEquals(GardenMath.bunnyH(0.8f), GardenMath.bunnyAwakeH(0.8f, 0f), 0.00001f)
+        assertEquals(GardenMath.sleepH(0.8f), GardenMath.bunnyAwakeH(0.8f, 1f) * GardenMath.BUNNY_SLEEP_PER_SIT, 0.00001f)
+        assertTrue(GardenMath.bunnyAwakeH(0.6f, 1f) < GardenMath.bunnyAwakeH(0.9f, 1f))
+        assertTrue(GardenMath.bunnyH(0.6f) < GardenMath.bunnyH(0.9f))
+    }
+
+    @Test
+    fun aHopIsASoftArc() {
+        assertEquals(0f, GardenMath.hopLift(0f), 0f)
+        assertEquals(0f, GardenMath.hopLift(1f), 0f)
+        assertEquals(1f, GardenMath.hopLift(0.5f), 0.0001f)
+        assertEquals(0f, GardenMath.hopAlong(0f), 0f)
+        assertEquals(1f, GardenMath.hopAlong(1f), 0.0001f)
+        var prev = 0f
+        for (i in 1..100) {
+            val a = GardenMath.hopAlong(i / 100f)
+            assertTrue(a >= prev)
+            prev = a
+        }
+        // Turning round: a squash flip, full width at both ends, thinnest (never zero) half way, a tiny stretch.
+        assertEquals(1f, GardenMath.bunnyTurnScaleX(0f), 0.0001f)
+        assertEquals(1f, GardenMath.bunnyTurnScaleX(1f), 0.0001f)
+        assertEquals(0.1f, GardenMath.bunnyTurnScaleX(0.5f), 0.0001f)
+        assertEquals(1f, GardenMath.bunnyTurnScaleY(0f), 0f)
+        assertEquals(1f, GardenMath.bunnyTurnScaleY(1f), 0f)
+        for (i in 0..100) {
+            assertTrue(GardenMath.bunnyTurnScaleX(i / 100f) >= 0.1f)
+            assertTrue(GardenMath.bunnyTurnScaleY(i / 100f) >= 1f)
+        }
+    }
+
+    @Test
+    fun sittingAndLeapingSwapWithoutADoubleImage() {
+        val pose = FloatArray(GardenMath.POSE_SIZE)
+        for (night in booleanArrayOf(true, false)) {
+            val len = GardenMath.bunnyReactionLength(night, 3, false)
+            var prevHop = 0f
+            var swaps = 0
+            for (i in 0..(len * 1000f).toInt()) {
+                GardenMath.bunnyPose(i / 1000f, night, 3, false, pose)
+                val h = pose[GardenMath.POSE_HOP]
+                // Never both at once: sitting or leaping.
+                assertTrue("hop $h", h == 0f || h == 1f)
+                if (h != prevHop) {
+                    swaps++
+                    // On the ground, at a squash peak.
+                    assertTrue("lift ${pose[GardenMath.POSE_LIFT]}", pose[GardenMath.POSE_LIFT] < 0.02f)
+                    assertTrue("sy ${pose[GardenMath.POSE_SY]}", pose[GardenMath.POSE_SY] < 0.95f)
+                }
+                prevHop = h
+            }
+            // Take-off and landing for each of the three hops.
+            assertEquals(6, swaps)
+        }
+    }
+
+    @Test
+    fun theBunnysReactionNeverJumps() {
+        val pose = FloatArray(GardenMath.POSE_SIZE)
+        val prev = FloatArray(GardenMath.POSE_SIZE)
+        // Largest change allowed per 1/240 s for each slot (path, lift, awake, hop, sx, sy, rot, turn, alpha); the
+        // sitting <-> leaping swap is a clean cut on purpose (no double image; checked below), the rest are eased.
+        val limit = floatArrayOf(0.02f, 0.02f, 0.05f, 1f, 0.01f, 0.015f, 1.2f, 0.04f, 0.02f)
+        for (night in booleanArrayOf(true, false)) for (hops in 2..3) for (calm in booleanArrayOf(false, true)) {
+            val len = GardenMath.bunnyReactionLength(night, hops, calm)
+            GardenMath.bunnyRestPose(prev)
+            GardenMath.bunnyPose(0f, night, hops, calm, pose)
+            for (s in 0 until GardenMath.POSE_SIZE) assertEquals("start slot $s", prev[s], pose[s], 0.0001f)
+            var lifted = false
+            var leapt = false
+            val steps = (len * 240f).toInt() + 24
+            for (i in 1..steps) {
+                GardenMath.bunnyPose(i / 240f, night, hops, calm, pose)
+                for (s in 0 until GardenMath.POSE_SIZE) {
+                    val jump = kotlin.math.abs(pose[s] - prev[s])
+                    // calmMotion moves (and turns) it only while it is faded out.
+                    val hidden = calm && pose[GardenMath.POSE_ALPHA] == 0f && prev[GardenMath.POSE_ALPHA] == 0f
+                    if (!hidden) assertTrue("night $night hops $hops calm $calm slot $s at ${i / 240f}: $jump", jump <= limit[s])
+                }
+                if (pose[GardenMath.POSE_LIFT] > 0.15f) lifted = true
+                if (pose[GardenMath.POSE_HOP] > 0.99f) leapt = true
+                System.arraycopy(pose, 0, prev, 0, GardenMath.POSE_SIZE)
+            }
+            // It ends at rest on its new spot, facing its way.
+            assertEquals(1f, pose[GardenMath.POSE_PATH], 0f)
+            assertEquals(0f, pose[GardenMath.POSE_AWAKE], 0.0001f)
+            assertEquals(0f, pose[GardenMath.POSE_LIFT], 0f)
+            assertEquals(1f, pose[GardenMath.POSE_ALPHA], 0f)
+            assertEquals(1f, pose[GardenMath.POSE_TURN], 0f)
+            assertEquals(1f, pose[GardenMath.POSE_SY], 0.0001f)
+            assertEquals(!calm, lifted)
+            assertEquals(!calm, leapt)
+        }
+    }
 }

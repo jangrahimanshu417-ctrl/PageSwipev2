@@ -1300,7 +1300,7 @@ private fun DrawScope.lifeScriptorium(c: LifeCache, p: LifeParticles, t: Float, 
 }
 
 // ---------------------------------------------------------------------------
-// Art Deco Salon: sweeping gleam on the sunburst, fan lamp, travelling glints on gold lines,
+// Art Deco Salon: sweeping gleam on the sunburst, lamp glow, travelling glints on gold lines,
 // skyline lights, floor reflections, drifting gold dust
 // ---------------------------------------------------------------------------
 
@@ -1308,7 +1308,6 @@ private fun DrawScope.lifeArtDecoSalon(c: LifeCache, p: LifeParticles, t: Float,
     val f = c.fit
     val sun = c.a[AD_SUN]
     val lamp = c.a[AD_LAMP]
-    val fan = c.a[AD_FAN]
     val ft = c.a[AD_FOUNTAIN]
     val lines = c.a[AD_LINES]
     val sky = c.a[AD_SKY]
@@ -1338,18 +1337,7 @@ private fun DrawScope.lifeArtDecoSalon(c: LifeCache, p: LifeParticles, t: Float,
     glow(c.gold, sx, sy, 0.08f * f.dw, 0.25f + 0.15f * n)
     // Fan lamp.
     glow(c.amber, f.x(lamp[0]), f.y(lamp[1]), 0.13f * f.dw, 0.25f + 0.45f * n)
-    // The slow shadow of a ceiling fan turning across the upper wall.
-    val fanX = f.x(fan[0])
-    val fanY = f.y(fan[1])
-    val fanAngle = if (calm) 20f else (t * 360f / 14f) % 360f
-    val bladeLen = fan[2] * f.dw
-    val bladeW = 0.035f * f.dw
-    for (k in 0 until 3) {
-        rotate(degrees = fanAngle + k * 120f, pivot = Offset(fanX, fanY)) {
-            drawOval(Color.Black.copy(alpha = 0.035f + 0.02f * n), topLeft = Offset(fanX, fanY - bladeW * 0.9f), size = Size(bladeLen * 1.08f, bladeW * 1.8f))
-            drawOval(Color.Black.copy(alpha = 0.05f + 0.03f * n), topLeft = Offset(fanX, fanY - bladeW / 2f), size = Size(bladeLen, bladeW))
-        }
-    }
+    // (3.5.1: the code-drawn ceiling-fan shadow was removed; the user found it ghostly.)
     // The fountain: droplets arcing from the spout, rings glinting in the basin.
     val fx0 = f.x(ft[0])
     val fy0 = f.y(ft[1])
@@ -1693,7 +1681,7 @@ private const val SC_PAGE = 3
 private const val SC_INK = 4
 private const val AD_SUN = 1
 private const val AD_LAMP = 2
-private const val AD_FAN = 3
+@Suppress("unused") private const val AD_FAN = 3 // anchor slot kept; the fan shadow was removed in 3.5.1
 private const val AD_FOUNTAIN = 4
 private const val AD_LINES = 5
 private const val AD_SKY = 6

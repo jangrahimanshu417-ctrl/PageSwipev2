@@ -155,6 +155,11 @@ private const val CAN_HOVER = 0.85f
 private const val CAN_TAP_LIFT = 0.3f
 private const val CAN_POUR_TILT = -35f
 
+// The bunny's mid-leap sprite (lw_g_bunny_hop, 384 x 250, faces left): the point that follows the hop's arc, under
+// its body's centre at the line of its hind feet (so it leaves and meets the ground where the sitting bunny sits).
+private const val BUNNY_HOP_AX = 0.47f
+private const val BUNNY_HOP_AY = 1.0f
+
 private val GardenCream = Color(0xFFFFF4DE)
 private val GardenInk = Color(0xFF2A1C10)
 private val GardenSepia = Color(0xFF6B4A2E)
@@ -312,6 +317,8 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
     val pdVy = FloatArray(G_POUR)
     val pdG = FloatArray(G_POUR)
     val pdS = FloatArray(G_POUR)
+    /** The drop already landed on the bunny (counted once). */
+    val pdHit = BooleanArray(G_POUR)
     var pdNext = 0
     var emitAcc = 0f
     // Glistening: a ring of small groups of drops, each on one flower ([glintOf] points a flower at its group).
@@ -352,6 +359,50 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
     var sPeckAt = -10f
     var bathPeckAt = -10f
     var bunnyTwitchAt = -10f
+
+    // The bunny (v3.5.1): drops landing on it wake it (night) or startle it (day); it hops to a dry spot nearby and
+    // stays there for the rest of the visit (both poses), then may be watered again once it has settled.
+    /** lw_g_bunny_hop (mid-leap, faces left), decoded with the life art. */
+    var bunnyHop: ImageBitmap? = null
+    var bunMoved = false
+    var bunX = GardenMath.BUNNY_X
+    var bunY = GardenMath.BUNNY_Y
+    /** Which way it faces: 1 left (as painted), -1 right (mirrored). */
+    var bunFace = 1f
+    var bunAct = false
+    var bunAt = -100f
+    var bunLen = 0f
+    var bunNightAct = false
+    var bunHops = 2
+    var bunFromX = 0f
+    var bunFromY = 0f
+    var bunToX = 0f
+    var bunToY = 0f
+    var bunFaceFrom = 1f
+    var bunFaceTo = 1f
+    var bunWet = 0f
+    var bunCool = 0f
+    var bunBreathAt = -100f
+    var bunSeed = 0
+    var bunHitX = 0f
+    var bunHitY = 0f
+    val bunSpot = FloatArray(2)
+    /** The painted body (scene px: left, top, right, bottom) of the pose being watered. */
+    val bunRect = FloatArray(4)
+    /** This frame's pose (GardenMath.bunnyPose) and where it stands, for the draw (set in prepare()). */
+    val bunPose = FloatArray(GardenMath.POSE_SIZE)
+    var bnOn = false
+    var bnX = 0f
+    var bnY = 0f
+    /** Not moved yet: the night pose sleeps at its own spot ([bnNX], [bnNY]), apart from the day pose. */
+    var bnSplit = false
+    var bnNightOk = false
+    var bnNX = 0f
+    var bnNY = 0f
+    var bnFaceA = 1f
+    var bnFaceB = 1f
+    var bnTurn = 0f
+    var bnBreath = 1f
 
     // Fireflies (screen space, wrapping with the pan), season particles, brushed-off petals.
     var fireflies = 0
@@ -559,6 +610,7 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
         if (dragging || abs(vel) > 0f || abs(velY) > 0f || animating || plantPending || revealPending) return true
         if (pan < panMin || pan > panMax || top < topMin || top > topMax) return true
         if (canHeld || canFree || canLift > 0.001f || abs(tilt) > 0.01f || canToWrite) return true
+        if (bunAct) return true
         if (t - lastWetAt < 3.2f) return true
         if (plateB != null || (plateAt >= 0f && t - plateAt < 0.6f) || (artAt >= 0f && t - artAt < 0.6f)) return true
         if (growAt >= 0f && t < growAt + 1.6f) return true
@@ -912,6 +964,7 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
         stepPan(dt)
         stepFlowers(dt)
         stepCan(dt)
+        stepBunny(dt)
         stepWater()
         if (!calm) {
             stepButterflies(dt)
@@ -1139,7 +1192,7 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
             canVx = 0f
         }
         // Over flowers? (the untipped spout, so tipping never flickers it on and off)
-        if (canHeld && canLifted && lay != null && streamScan(lay, false)) pourUntil = t + 0.25f
+        if (canHeld && canLifted && lay != null && (streamScan(lay, false) || bunnyUnderSpout())) pourUntil = t + 0.25f
         val wantPour = if (canHeld) t < pourUntil else tapP >= 0.2f && tapP < 2.1f
         if (calm && !canHeld && tapPour) pourUntil = t + 0.1f
         // Tip (and the gentle swing of a can carried by its handle).
@@ -1245,6 +1298,7 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
         val speed = (70f + 60f * rnd.nextFloat()) * dpx * s
         val across = (rnd.nextFloat() - 0.5f) * 0.07f * ch
         pdAt[k] = t
+        pdHit[k] = false
         pdX[k] = tip[0] - tip[3] * across
         pdY[k] = tip[1] + tip[2] * across
         pdVx[k] = dx * speed
@@ -1321,6 +1375,183 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
             if (best < wetAt.size) wetAt[best] = t
             glisten(best)
         }
+    }
+
+    // ---- the bunny: watered, it hops to a dry spot nearby (v3.5.1) -------------------------------------------
+
+    /** Its night spot while it has not moved (by the bench, by the lantern, else beside the first flower) into [bnNX], [bnNY]. */
+    private fun sleepHome(): Boolean {
+        val lay = layout
+        if (level >= GardenMath.LEVEL_LANTERN) {
+            bnNX = GardenMath.sleepX(level)
+            bnNY = GardenMath.sleepY(level)
+        } else if (lay != null && lay.n > 0) {
+            bnNX = lay.x[0] + 0.035f
+            bnNY = lay.y[0] + 0.004f
+        } else {
+            return false
+        }
+        return true
+    }
+
+    /** The painted body of the resting pose ([nightPose]: asleep) into [bunRect] (scene px); its spot into [bunHitX], [bunHitY]. */
+    private fun bunnyBounds(nightPose: Boolean): Boolean {
+        val art = lArt ?: return false
+        var x = bunX
+        var y = bunY
+        if (!bunMoved) {
+            if (nightPose) {
+                if (!sleepHome()) return false
+                x = bnNX
+                y = bnNY
+            } else {
+                x = GardenMath.BUNNY_X
+                y = GardenMath.BUNNY_Y
+            }
+        }
+        val img = if (nightPose) art.bunnySleep else art.bunnySit
+        val bh = (if (nightPose) GardenMath.sleepH(y) else GardenMath.bunnyH(y)) * ph
+        val bw = bh * img.width / img.height
+        val ax = if (nightPose) 0.55f else 0.5f
+        val ay = if (nightPose) 0.95f else 0.97f
+        val cx = x * pw + (0.5f - ax) * bw * bunFace
+        val bottom = y * ph + (1f - ay) * bh
+        bunRect[0] = cx - 0.42f * bw
+        bunRect[1] = bottom - 0.9f * bh
+        bunRect[2] = cx + 0.42f * bw
+        bunRect[3] = bottom
+        bunHitX = x
+        bunHitY = y
+        return true
+    }
+
+    /** Does the spout's stream zone (the untipped one of [streamScan]) reach [bunRect]? */
+    private fun spoutOverBunny(): Boolean {
+        canTip(0f)
+        val ch = canGroundH()
+        val cw = ch * CAN_ASPECT
+        val zx = tip[0] - 0.3f * cw
+        val zr = 0.6f * cw
+        val y0 = tip[1] - 0.25f * ch
+        val y1 = tip[1] + 3.2f * ch
+        return zx + zr > bunRect[0] && zx - zr < bunRect[2] && y1 > bunRect[1] && y0 < bunRect[3]
+    }
+
+    /** The carried can is over the resting bunny (so it pours there even with no flower under it). */
+    private fun bunnyUnderSpout(): Boolean {
+        if (bunAct || count < 14 || lArt == null || !placed) return false
+        if (!bunnyBounds(night > 0.5f)) return false
+        return spoutOverBunny()
+    }
+
+    /** A few drops landing on its painted body (calmMotion: the pour over it a moment) wake it; a short cooldown after. */
+    private fun stepBunny(dt: Float) {
+        if (bunAct) {
+            if (t - bunAt >= bunLen) {
+                bunAct = false
+                bunMoved = true
+                bunX = bunToX
+                bunY = bunToY
+                bunFace = bunFaceTo
+                bunCool = t + 0.8f
+                bunWet = 0f
+            }
+            return
+        }
+        if (bunWet > 0f) bunWet = max(0f, bunWet - dt * 2.5f)
+        if (count < 14 || lArt == null || !placed || t < bunCool || plateB != null) return
+        val nightPose = night > 0.5f
+        if (calm) {
+            if (!pouring() || !bunnyBounds(nightPose)) return
+            if (spoutOverBunny()) bunWet += dt * 12f
+        } else {
+            var any = false
+            for (k in 0 until G_POUR) {
+                if (!pdHit[k] && t - pdAt[k] <= G_POUR_LIFE) {
+                    any = true
+                    break
+                }
+            }
+            if (!any || !bunnyBounds(nightPose)) return
+            for (k in 0 until G_POUR) {
+                if (pdHit[k]) continue
+                val age = t - pdAt[k]
+                if (age < 0.05f || age > G_POUR_LIFE) continue
+                if (pdVy[k] + pdG[k] * age <= 0f) continue
+                val x = pdX[k] + pdVx[k] * age
+                val y = pdY[k] + pdVy[k] * age + 0.5f * pdG[k] * age * age
+                if (x > bunRect[0] && x < bunRect[2] && y > bunRect[1] && y < bunRect[3]) {
+                    pdHit[k] = true
+                    bunWet += 1f
+                }
+            }
+        }
+        if (bunWet >= 3f) wakeBunny(nightPose)
+    }
+
+    /** Off to a dry spot away from the can (none: it stays, and may be watered again in a little while). */
+    private fun wakeBunny(nightPose: Boolean) {
+        bunWet = 0f
+        val fx = bunHitX
+        val fy = bunHitY
+        canTip(0f)
+        val wx = if (pw > 0f) tip[0] / pw else fx
+        val wy = if (ph > 0f) canBaseY() / ph else fy
+        val ax = if (pw > 0f) canBaseX() / pw else -1f
+        val ay = if (ph > 0f) canBaseY() / ph else -1f
+        val found = GardenMath.bunnyDrySpot(fx, fy, wx, wy, layout, shown, ax, ay, bunSeed, bunSpot)
+        bunSeed++
+        if (!found) {
+            bunCool = t + 2f
+            return
+        }
+        bunFromX = fx
+        bunFromY = fy
+        bunToX = bunSpot[0]
+        bunToY = bunSpot[1]
+        val dx = bunToX - fx
+        val dy = bunToY - fy
+        bunHops = GardenMath.bunnyHops(sqrt(dx * dx + dy * dy))
+        bunFaceFrom = bunFace
+        bunFaceTo = if (dx < 0f) 1f else -1f
+        bunNightAct = nightPose
+        bunLen = GardenMath.bunnyReactionLength(nightPose, bunHops, calm)
+        bunAt = t
+        bunAct = true
+        // Breathing fades as it wakes and comes back as it lies down again.
+        bunBreathAt = t + bunLen - (if (nightPose && !calm) GardenMath.BUNNY_LIE_AT else 0f)
+    }
+
+    /** This frame's pose and spot for the draw. */
+    private fun bunnyFrame() {
+        bnOn = count >= 14 && lArt != null && layout != null
+        if (!bnOn) return
+        bnNightOk = sleepHome()
+        if (bunAct) {
+            GardenMath.bunnyPose(t - bunAt, bunNightAct, bunHops, calm, bunPose)
+            val f = bunPose[GardenMath.POSE_PATH]
+            bnX = gLerp(bunFromX, bunToX, f)
+            bnY = gLerp(bunFromY, bunToY, f)
+            bnSplit = false
+            bnFaceA = bunFaceFrom
+            bnFaceB = bunFaceTo
+            bnTurn = if (bunFaceFrom == bunFaceTo) 0f else bunPose[GardenMath.POSE_TURN]
+        } else {
+            GardenMath.bunnyRestPose(bunPose)
+            if (bunMoved) {
+                bnX = bunX
+                bnY = bunY
+                bnSplit = false
+            } else {
+                bnX = GardenMath.BUNNY_X
+                bnY = GardenMath.BUNNY_Y
+                bnSplit = true
+            }
+            bnFaceA = bunFace
+            bnFaceB = bunFace
+            bnTurn = 0f
+        }
+        bnBreath = if (t < bunBreathAt) 1f - gSmooth((t - bunAt) / 0.35f) else gSmooth((t - bunBreathAt) / 1.2f)
     }
 
     private fun wanderX(b: Int): Float =
@@ -1480,7 +1711,7 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
     }
 
     private fun stepParticles(dt: Float) {
-        if (count >= 14 && t > bunnyTwitchAt + 3f && rnd.nextFloat() < 0.01f) bunnyTwitchAt = t
+        if (count >= 14 && !bunAct && t > bunnyTwitchAt + 3f && rnd.nextFloat() < 0.01f) bunnyTwitchAt = t
         for (k in 0 until G_PETALS) {
             val age = t - pAt[k]
             if (age > 3f) continue
@@ -1537,6 +1768,7 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
             else -> null
         }
         stoneDay = stoneTints[dayBand.coerceIn(0, 3)]
+        bunnyFrame()
     }
 
     /** The stepping stones' filter at ([x], [y]): the day tint, or the night / lantern tint. */
@@ -1639,24 +1871,32 @@ private fun DrawScope.drawGardenItems(s: GardenSim, art: GardenStaticArt, life: 
         }
     }
 
-    // Where the sleeping bunny goes tonight: by the bench, else by the lantern, else beside the first flower.
-    val bunnyNight = life != null && s.count >= 14 && s.night > 0.01f
-    val sleepAfter = when {
-        s.level >= GardenMath.LEVEL_TREE -> -1 - GardenLayout.EXTRA_BENCH
-        s.level >= GardenMath.LEVEL_LANTERN -> -1 - GardenLayout.EXTRA_LANTERN
-        else -> 0
-    }
+    // The bunny stands in depth order at its CURRENT ground y (it may hop in front of or behind flowers). Until it
+    // has moved, its day pose (sitting at GardenMath.BUNNY_*) and night pose (asleep by the bench, else by the
+    // lantern, else beside the first flower) stand apart, each at its own depth.
+    var bunnyDone = life == null || !s.bnOn
+    var bunnyNightDone = bunnyDone || !s.bnSplit || !s.bnNightOk
 
     // The resting watering can stands in the meadow in depth order (flowers in front of it overlap it).
-    var canDone = life == null || s.canFree
+    // Carried or settling (canFree) it is NOT placed in depth order: it is drawn after the loop, above everything.
+    // (3.5.1: the old `canDone = ... || s.canFree` also skipped that final draw, so a held can vanished.)
+    var canDone = life == null
     val order = lay.order
     for (k in order.indices) {
         val id = order[k]
-        if (!canDone) {
+        if (life != null && (!canDone || !bunnyDone || !bunnyNightDone)) {
             val ky = if (id >= 0) lay.y[id] else GardenLayout.extraY(-1 - id)
-            if (ky > s.canY && life != null) {
+            if (!canDone && !s.canFree && ky > s.canY) {
                 drawGardenCan(s, art, life, aa)
                 canDone = true
+            }
+            if (!bunnyDone && ky > s.bnY) {
+                drawGardenBunny(s, art, life, aa, if (s.bnSplit) 1 else 0)
+                bunnyDone = true
+            }
+            if (!bunnyNightDone && ky > s.bnNY) {
+                drawGardenBunny(s, art, life, aa, 2)
+                bunnyNightDone = true
             }
         }
         if (id >= 0) {
@@ -1667,10 +1907,11 @@ private fun DrawScope.drawGardenItems(s: GardenSim, art: GardenStaticArt, life: 
         } else {
             drawGardenExtra(s, art, life, -1 - id, aa, day)
         }
-        if (bunnyNight && id == sleepAfter && life != null) drawSleepingBunny(s, life, lay, aa)
     }
-    // Carried (or settling) it is lifted above everything; then the stream.
+    // In front of everything else on the meadow; the can carried (or settling) is lifted above everything; the stream.
     if (life != null) {
+        if (!bunnyDone) drawGardenBunny(s, art, life, aa, if (s.bnSplit) 1 else 0)
+        if (!bunnyNightDone) drawGardenBunny(s, art, life, aa, 2)
         if (!canDone) drawGardenCan(s, art, life, aa)
         drawGardenStream(s, life, aa)
     }
@@ -1890,12 +2131,7 @@ private fun DrawScope.drawGardenExtra(s: GardenSim, art: GardenStaticArt, life: 
             }
         }
         else -> {
-            // The bunny sits in the meadow by day with a tiny twitch (night: asleep, see drawSleepingBunny).
-            if (life == null || s.count < 14 || day <= 0.01f) return
-            val bh = GardenMath.bunnyH() * s.ph
-            val p = (s.t - s.bunnyTwitchAt) / 0.35f
-            val tw = if (s.calm || p <= 0f || p >= 1f) 0f else sin(p * G_TAU)
-            drawGardenSprite(life.bunnySit, GardenMath.BUNNY_X * pw, GardenMath.BUNNY_Y * ph, bh, 0.5f, 0.97f, 3f * tw, false, 1f, 1f + 0.02f * abs(tw), day * aa, s.filterAt(GardenMath.BUNNY_X * pw, GardenMath.BUNNY_Y * ph))
+            // EXTRA_BUNNY only keeps the flowers off its spot: the bunny is drawn by drawGardenBunny at its current depth.
         }
     }
 }
@@ -1994,26 +2230,104 @@ private fun DrawScope.drawGardenStream(s: GardenSim, life: GardenLifeArt, aa: Fl
     }
 }
 
-private fun DrawScope.drawSleepingBunny(s: GardenSim, life: GardenLifeArt, lay: GardenLayout, aa: Float) {
-    var x: Float
-    var y: Float
-    // Curled up by the bench (or by the lantern before the bench grows), in the lantern's warm light (concept 2).
-    when {
-        s.level >= GardenMath.LEVEL_LANTERN -> {
-            x = GardenMath.sleepX(s.level)
-            y = GardenMath.sleepY(s.level)
-        }
-        lay.n > 0 -> {
-            x = lay.x[0] + 0.035f
-            y = lay.y[0] + 0.004f
-        }
-        else -> return
+/**
+ * The bunny (v3.5.1), at its ground point in depth order. [part] 0: the whole bunny (moved, or hopping); 1: only its
+ * day pose at its own spot; 2: only its night pose at its night spot (1 and 2 while it has not moved). Asleep by night
+ * (curled up by the bench or the lantern, in the lantern's warm light; concept 2), sitting by day with a tiny twitch;
+ * watered, it wakes, hops and settles (GardenMath.bunnyPose). Asleep <-> sitting cross-fade briefly (the shapes overlap);
+ * sitting <-> leaping swap cleanly at a squash peak; the lower layer is held up so a cross-fade never thins the bunny.
+ * All three are sized to match each other and the depth it stands at.
+ */
+private fun DrawScope.drawGardenBunny(s: GardenSim, art: GardenStaticArt, life: GardenLifeArt, aa: Float, part: Int) {
+    val pose = s.bunPose
+    val vis = pose[GardenMath.POSE_ALPHA] * aa
+    if (vis <= 0.004f) return
+    val gx = if (part == 2) s.bnNX else s.bnX
+    val gy = if (part == 2) s.bnNY else s.bnY
+    val ph = s.ph
+    val nt = s.night
+    val awake = pose[GardenMath.POSE_AWAKE]
+    val hopW = pose[GardenMath.POSE_HOP]
+    val wSleep = if (part == 1) 0f else (1f - awake) * nt
+    val wSit = if (part == 2) 0f else (1f - awake) * (1f - nt) + awake * (1f - hopW)
+    val wHop = awake * hopW
+    val aSleep = min(1f, wSleep + min(wSleep, wSit + wHop)) * vis
+    val aSit = min(1f, wSit + min(wSit, wHop)) * vis
+    val aHop = wHop * vis
+    val awakeH = GardenMath.bunnyAwakeH(gy, nt) * ph
+    val sitH = gLerp(GardenMath.bunnyH(gy) * ph, awakeH, awake)
+    val lift = pose[GardenMath.POSE_LIFT] * awakeH
+    val x = gx * s.pw
+    val y = gy * ph
+    val filter = s.filterAt(x, y)
+    val turn = s.bnTurn
+    val face = if (turn >= 0.5f) s.bnFaceB else s.bnFaceA
+    val sx = pose[GardenMath.POSE_SX]
+    val sy = pose[GardenMath.POSE_SY]
+    val noseUp = pose[GardenMath.POSE_ROT]
+    // A soft shade on the grass while it is up and about (smaller and lighter under a leap).
+    if (awake > 0.01f) {
+        val lf = gClamp(pose[GardenMath.POSE_LIFT] / GardenMath.BUNNY_HOP_LIFT)
+        val shrink = 1f - 0.25f * lf
+        drawGardenEllipse(art.shade, x, y - 0.01f * awakeH, 0.3f * awakeH * shrink, 0.06f * awakeH * shrink, (if (nt > 0.5f) 0.16f else 0.24f) * awake * (1f - 0.4f * lf) * vis, false)
     }
-    val bh = GardenMath.sleepH(y) * s.ph
-    x *= s.pw
-    y *= s.ph
-    val breathe = if (s.calm) 1f else 1f + 0.018f * sin(s.t * 1.5f)
-    drawGardenSprite(life.bunnySleep, x, y, bh, 0.55f, 0.95f, 0f, false, 1f, breathe, s.night * aa, s.filterAt(x, y))
+    if (aSleep > 0.004f) {
+        val breathe = if (s.calm) 1f else 1f + 0.018f * sin(s.t * 1.5f) * s.bnBreath
+        drawBunnySprite(life.bunnySleep, x, y, GardenMath.sleepH(gy) * ph, 0.55f, 0.95f, 0f, face < 0f, 1f, breathe, aSleep, filter)
+    }
+    if (aSit > 0.004f) {
+        var twRot = 0f
+        var twSy = 1f
+        if (!s.calm) {
+            // The sitting bunny's tiny twitch (none start while it hops; one under way just finishes).
+            val p = (s.t - s.bunnyTwitchAt) / 0.35f
+            val tw = if (p <= 0f || p >= 1f) 0f else sin(p * G_TAU)
+            twRot = 3f * tw
+            twSy = 1f + 0.02f * abs(tw)
+        }
+        // Turning to face its way (bnTurn 0..1): a squash flip about its feet, mirrored at the thinnest moment (one
+        // sprite, never a cross-fade). 1 at rest, so nothing changes when it is not turning.
+        val tsx = GardenMath.bunnyTurnScaleX(turn)
+        val tsy = GardenMath.bunnyTurnScaleY(turn)
+        drawBunnySprite(life.bunnySit, x, y - lift, sitH, 0.5f, 0.97f, -noseUp * face + twRot, face < 0f, sx * tsx, sy * twSy * tsy, aSit, filter)
+    }
+    if (aHop > 0.004f) {
+        val hop = s.bunnyHop
+        if (hop != null) {
+            drawBunnySprite(hop, x, y - lift, awakeH * GardenMath.BUNNY_HOP_PER_SIT, BUNNY_HOP_AX, BUNNY_HOP_AY, -noseUp * face, face < 0f, sx, sy, aHop, filter)
+        } else {
+            drawBunnySprite(life.bunnySit, x, y - lift, awakeH, 0.5f, 0.97f, -noseUp * face, face < 0f, sx, sy, aHop, filter)
+        }
+    }
+}
+
+/**
+ * [drawGardenSprite] placed to the sub-pixel: that rounds its rectangle to whole pixels, which a slowly moving bunny
+ * would show as a shimmer. The fraction is moved into a translation (inline: nothing allocated).
+ */
+private fun DrawScope.drawBunnySprite(
+    img: ImageBitmap,
+    x: Float,
+    y: Float,
+    h: Float,
+    ax: Float,
+    ay: Float,
+    rot: Float,
+    flip: Boolean,
+    sx: Float,
+    sy: Float,
+    alpha: Float,
+    filter: ColorFilter?,
+) {
+    if (alpha <= 0.004f || h < 0.5f) return
+    val w = h * img.width.toFloat() / img.height.toFloat()
+    val left = x - w * ax
+    val topY = y - h * ay
+    val fx = left - left.roundToInt()
+    val fy = topY - topY.roundToInt()
+    translate(fx, fy) {
+        drawGardenSprite(img, x - fx, y - fy, h, ax, ay, rot, flip, sx, sy, alpha, filter)
+    }
 }
 
 private fun DrawScope.drawWanderingSparrow(s: GardenSim, life: GardenLifeArt, alpha: Float) {
@@ -2211,6 +2525,8 @@ internal fun GardenScene(calmMotion: Boolean, plant: Boolean, hold: Boolean, onC
         }
         val lf: GardenLifeArt? = withContext(Dispatchers.IO) { GardenArt.loadLife(context) }
         if (lf != null) {
+            // The bunny's mid-leap pose, decoded with the rest of the life art (missing: it leaps in its sitting pose).
+            sim.bunnyHop = withContext(Dispatchers.IO) { PharmSprites.load(context, R.drawable.lw_g_bunny_hop) }
             sim.lArt = lf
             redraw()
         }

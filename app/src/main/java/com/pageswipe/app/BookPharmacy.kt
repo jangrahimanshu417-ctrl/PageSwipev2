@@ -697,6 +697,10 @@ internal fun PharmacyStoryReader(
     val configuration = LocalConfiguration.current
     val bookMode = readerWantsBook(configuration.screenWidthDp.toFloat(), configuration.screenHeightDp.toFloat())
     val shortScreen = configuration.screenHeightDp < 480
+    // v3.5.1: the open meaning card (its word) lives here, above the column / open-book switch, and is saved: a fold
+    // or unfold swaps the layout under it but the card stays open, refits and keeps its meaning. A new story starts
+    // with no card.
+    val lookup = rememberWordLookupState(story.id)
 
     fun setSize(newSize: Float) {
         val s = newSize.coerceIn(PHARMACY_TEXT_MIN, PHARMACY_TEXT_MAX)
@@ -748,6 +752,7 @@ internal fun PharmacyStoryReader(
                                 anchorFromBook = anchorFromBook,
                                 anchorStory = anchorStory,
                                 readState = readState,
+                                lookup = lookup,
                                 readAloud = { readAloud(PharmacyReadArgs(readAloudText, palette, calmMotion, false)) },
                                 isFavourite = isFavourite,
                                 onToggleFavourite = onToggleFavourite,
@@ -934,7 +939,8 @@ internal fun PharmacyStoryReader(
                                                 textSize,
                                                 calmMotion = calmMotion,
                                                 onShare = if (shareFeelingLabel != null) ({ sharing = true }) else null,
-                                                paraCoords = paraCoords
+                                                paraCoords = paraCoords,
+                                                lookup = lookup
                                             )
                                             Spacer(Modifier.height(30.dp))
                                             checkIn()
@@ -957,6 +963,8 @@ internal fun PharmacyStoryReader(
                             )
                         }
                     }
+                    // v3.5.1: composed above the switch, so folding / unfolding never closes an open meaning card.
+                    WordLookupCard(palette, lookup)
                 }
             }
             val revealKey = artKey
@@ -1043,6 +1051,7 @@ private fun PharmacyStoryBody(
     calmMotion: Boolean = LocalRoomEffects.current.calmMotion,
     onShare: (() -> Unit)? = null,
     paraCoords: Array<LayoutCoordinates?>? = null,
+    lookup: WordLookupState? = null,
 ) {
     Text(
         text = story.title,
@@ -1067,7 +1076,7 @@ private fun PharmacyStoryBody(
     )
     MorningOrnament(palette, Modifier.padding(vertical = 22.dp))
     // v2.9.0: long-press a word for its meaning (DictionaryCard.kt).
-    WordLookupHost(palette) {
+    WordLookupHost(palette, lookup) {
         for ((index, paragraph) in story.paragraphs.withIndex()) {
             LookupText(
                 text = paragraph,
@@ -1076,7 +1085,8 @@ private fun PharmacyStoryBody(
                 fontSize = textSize.sp,
                 lineHeight = (textSize * 1.6f).sp,
                 modifier = (if (paraCoords != null) Modifier.onPlaced { c -> if (index < paraCoords.size) paraCoords[index] = c } else Modifier)
-                    .padding(bottom = (textSize * 0.8f).dp)
+                    .padding(bottom = (textSize * 0.8f).dp),
+                paragraph = index
             )
         }
     }
@@ -1375,6 +1385,7 @@ private fun PharmacyBookView(
     anchorFromBook: BooleanArray,
     anchorStory: Array<String>,
     readState: ReadAloudState,
+    lookup: WordLookupState,
     readAloud: @Composable () -> Unit,
     isFavourite: Boolean,
     onToggleFavourite: (() -> Unit)?,
@@ -1569,7 +1580,7 @@ private fun PharmacyBookView(
                 }
             }
             CompositionLocalProvider(LocalTextStyle provides base) {
-                WordLookupHost(palette) {
+                WordLookupHost(palette, lookup) {
                     OpenBook(
                         palette = palette,
                         geometry = geometry,

@@ -846,6 +846,8 @@ private fun BookTextPiece(
         fontSize = textSize.sp,
         lineHeight = (textSize * 1.6f).sp,
         mark = mark,
-        markColor = palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.22f else 0.18f)
+        markColor = palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.22f else 0.18f),
+        paragraph = piece.paragraph,
+        paragraphStart = s
     )
 }

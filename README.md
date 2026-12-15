@@ -51,6 +51,13 @@ If the workflow is missing, check step 9 of the upload guide. If your branch is 
 
 This APK is debug-signed for personal testing, not a Play Store release. GitHub debug keys may change across runs. If updating fails, **export a local JSON backup before uninstalling**, reinstall, then restore. Never upload signing keys, passwords or tokens.
 
+## New in v3.5.1
+
+- **Word card stays open when you fold or unfold:** the dictionary card refits the new screen and keeps the same word.
+- **The watering can stays visible while you carry it,** by day, at dusk and at night.
+- **The Meadow bunny wakes up when you water it,** hops to a dry spot and settles down again.
+- **Art Deco room:** the ghostly ceiling-fan shadow is gone.
+
 ## New in v3.5
 
 - **Upright on phones:** on phones Leafwhirl stays upright for the best reading; tablets and foldables turn freely.
