@@ -1,5 +1,6 @@
 package com.pageswipe.app
 
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -91,7 +92,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
@@ -187,7 +187,7 @@ private fun gLerp(a: Float, b: Float, f: Float): Float = a + (b - a) * f
 // The simulation (main thread only; plain fields, stepped from the frame loop and the gesture callbacks)
 // ---------------------------------------------------------------------------------------------------------------
 
-private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolean) {
+private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolean) {
     val rnd = java.util.Random(31337L)
     var t = 0f
     var lastNanos = -1L
@@ -264,7 +264,9 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
     var captionDur = 3.5f
 
     // Watering (v3.4): the can stands where he left it (plate coords, [canX], [canY]); picked up it follows the finger
-    // with a soft lag (scene px, [canSx], [canSy]), tips when its spout is over flowers and pours.
+    // (scene px, [canSx], [canSy]), tips when its spout is over flowers and pours.
+    // v3.5: it sits exactly under the finger from the first touch (no slop, no easing; [placeCarried] solves its base
+    // so the grabbed point [grabU], [grabV] of the drawn can stays on the finger), drawn [canScale] x its 3.4 size.
     var waterAt = -100f
     var perked = true
     var canX = GardenMath.CAN_X
@@ -278,8 +280,17 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
     var canVx = 0f
     var canTx = 0f
     var canTy = 0f
-    var grabDx = 0f
-    var grabDy = 0f
+    /** Where the finger holds the drawn can (fractions of its unrotated sprite; may be just outside 0..1). */
+    var grabU = 0.5f
+    var grabV = 0.5f
+    /** Moved past the touch slop or held still: lifted off the grass (until then it only slides under the finger). */
+    var canLifted = false
+    /** The point the can tips about (fractions of the sprite): the grab point while carried, else the handle. */
+    var pivU = CAN_PIVOT_X
+    var pivV = CAN_PIVOT_Y
+    var prevSx = 0f
+    /** The drawn can's size relative to the 3.4 can (GardenMath.canScale, set on every resize). */
+    var canScale = GardenMath.CAN_SCALE_PHONE
     var fingerX = 0f
     var fingerY = 0f
     var canLift = 0f
@@ -429,6 +440,7 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         h = height
         ph = GardenMath.plateH(width, height)
         pw = ph * GardenMath.PLATE_ASPECT
+        canScale = GardenMath.canScale(width, height, ph)
         // Short, wide windows: the plate covers the width; the sky is cropped first and a little vertical pan
         // reaches the rest. Otherwise the plate fills the height exactly (topMin == topMax).
         topMin = -GardenMath.windowTopMax(height, ph) * ph
@@ -512,7 +524,7 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         if (placed || !sized || !loaded) return
         if (layout == null) return
         pan = (GardenMath.HEART_X * pw - w / 2f).coerceIn(panMin, panMax)
-        val ch = GardenMath.canH(canY) * ph
+        val ch = canRestH()
         val cw = ch * CAN_ASPECT
         val m = 12f * dpx
         val lo = canX * pw + (1f - CAN_AX) * cw + m - w
@@ -587,10 +599,10 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
     fun canBaseY(): Float = if (canFree) canSy else canY * ph
 
     /** Its height (px) before the lift's 1.08: perspective from the meadow point under it. */
-    fun canGroundH(): Float {
-        val y = if (ph > 0f) (canBaseY() / ph).coerceIn(0.42f, 0.99f) else GardenMath.CAN_Y
-        return GardenMath.canH(y) * ph
-    }
+    fun canGroundH(): Float = GardenMath.canSizePx(canBaseY(), canScale, ph)
+
+    /** Its height (px) standing at its resting spot. */
+    fun canRestH(): Float = GardenMath.canSizePx(canY * ph, canScale, ph)
 
     /**
      * The rose (spout tip) in scene px for tilt [deg], written to [tip] 0, 1; the pour direction (unit) to 2, 3.
@@ -602,10 +614,10 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         val cw = ch * CAN_ASPECT
         val dx = canBaseX()
         val dy = canBaseY() - canLift * CAN_HOVER * ch0
-        val px = dx + (CAN_PIVOT_X - CAN_AX) * cw
-        val py = dy + (CAN_PIVOT_Y - CAN_AY) * ch
-        val vx = (CAN_TIP_X - CAN_PIVOT_X) * cw
-        val vy = (CAN_TIP_Y - CAN_PIVOT_Y) * ch
+        val px = dx + (pivU - CAN_AX) * cw
+        val py = dy + (pivV - CAN_AY) * ch
+        val vx = (CAN_TIP_X - pivU) * cw
+        val vy = (CAN_TIP_Y - pivV) * ch
         val a = deg * G_RAD
         val c = cos(a)
         val s = sin(a)
@@ -745,36 +757,48 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         return true
     }
 
-    /** Is screen point ([x], [y]) on the can (a generous, at least 56 dp, target)? */
-    fun canHit(x: Float, y: Float): Boolean {
-        if (!placed || lArt == null) return false
-        val ch = canGroundH()
+    /**
+     * Is screen point ([x], [y]) on the can? 2: on the drawn can; 1: in the invisible grab margin around it (at
+     * least 72 dp across, 14 dp beyond the can); 0: no.
+     */
+    fun canHit(x: Float, y: Float): Int {
+        if (!placed || lArt == null) return 0
+        val ch0 = canGroundH()
+        val ch = ch0 * (1f + 0.08f * canLift)
         val cw = ch * CAN_ASPECT
-        val bx = canBaseX() - pan
-        val by = canBaseY() + top - canLift * CAN_HOVER * ch
-        val cx = bx + (0.5f - CAN_AX) * cw
-        val cy = by - 0.5f * ch
-        val hw = max(0.5f * cw + 8f * dpx, 28f * dpx)
-        val hh = max(0.5f * ch + 8f * dpx, 28f * dpx)
-        return abs(x - cx) < hw && abs(y - cy) < hh
+        val left = canBaseX() - pan - CAN_AX * cw
+        val topY = canBaseY() + top - canLift * CAN_HOVER * ch0 - CAN_AY * ch
+        val cx = left + 0.5f * cw
+        val cy = topY + 0.5f * ch
+        val ex = abs(x - cx)
+        val ey = abs(y - cy)
+        if (ex < 0.5f * cw && ey < 0.42f * ch) return 2
+        val hw = max(0.5f * cw + 14f * dpx, 36f * dpx)
+        val hh = max(0.5f * ch + 14f * dpx, 36f * dpx)
+        return if (ex < hw && ey < hh) 1 else 0
     }
 
-    /** The finger came down on the can and moved (or held still): it is lifted and follows the finger. */
+    /** The finger came down on the can: from now on it sits under the finger, held at that very point. */
     fun pickUp(fx: Float, fy: Float) {
         if (!canFree) {
             canSx = canX * pw
             canSy = canY * ph
         }
+        val ch0 = canGroundH()
+        val ch = ch0 * (1f + 0.08f * canLift)
+        val cw = ch * CAN_ASPECT
+        val left = canSx - pan - CAN_AX * cw
+        val topY = canSy + top - canLift * CAN_HOVER * ch0 - CAN_AY * ch
+        grabU = if (cw > 0f) (fx - left) / cw else 0.5f
+        grabV = if (ch > 0f) (fy - topY) / ch else 0.5f
         canFree = true
         canHeld = true
+        canLifted = false
         canVx = 0f
-        // The finger keeps its hold on the can's body; its shadow (the ground point) drops away below as it lifts.
-        grabDx = (canSx - pan) - fx
-        grabDy = (canSy - canLift * CAN_HOVER * canGroundH() + top) - fy
         fingerX = fx
         fingerY = fy
-        canTx = canSx
-        canTy = canSy
+        placeCarried()
+        prevSx = canSx - pan
         waterAt = -100f
         perked = true
         animating = false
@@ -784,9 +808,41 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         lastTouch = t
     }
 
+    /** It moved past the touch slop, or he held still on it: it lifts into his hand (and may pour). */
+    fun liftCan() {
+        if (canHeld) canLifted = true
+    }
+
+    /** The finger moved: the can is placed under it at once (drawn in this frame, no easing). */
     fun carryTo(fx: Float, fy: Float) {
         fingerX = fx
         fingerY = fy
+        lastTouch = t
+        if (canHeld) placeCarried()
+    }
+
+    /**
+     * Puts the carried can's base where the grabbed point of the drawn can (lifted, perspective-sized) lands
+     * exactly on the finger. Mirrors [drawGardenCan]: left = base - AX * cw, top = base - lift * hover * ground - AY * ch.
+     */
+    fun placeCarried() {
+        if (ph <= 0f) return
+        val by = GardenMath.canCarryBaseY(fingerY - top, grabV, canLift, CAN_AY, CAN_HOVER, canScale, ph)
+        val cw = GardenMath.canSizePx(by, canScale, ph) * (1f + 0.08f * canLift) * CAN_ASPECT
+        val bx = fingerX + pan - (grabU - CAN_AX) * cw
+        canSx = bx
+        canSy = by
+        canTx = bx
+        canTy = by
+    }
+
+    /** A tap on the can (no drag): it goes back exactly where it stood (it never left the finger's few pixels). */
+    fun putBack() {
+        if (!canHeld) return
+        canHeld = false
+        canLifted = false
+        canTx = canX * pw
+        canTy = canY * ph
         lastTouch = t
     }
 
@@ -794,6 +850,7 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
     fun letGo() {
         if (!canHeld) return
         canHeld = false
+        canLifted = false
         val x = if (pw > 0f) canTx / pw else canX
         val y = if (ph > 0f) canTy / ph else canY
         canX = GardenMath.canClampX(x, y)
@@ -810,7 +867,7 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
 
     /** The can chip: glide the meadow to where the can stands. */
     fun bringCan() {
-        val ch = GardenMath.canH(canY) * ph
+        val ch = canRestH()
         val tx = canX * pw + (0.5f - CAN_AX) * ch * CAN_ASPECT - w / 2f
         val ty = -GardenMath.openTop(h, ph, canY) * ph
         animatePan(tx, ty, 1.1f)
@@ -969,10 +1026,17 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         }
         if (canHeld) {
             // Carrying the can to the screen's edge walks the meadow along with it.
+            if (!canLifted) return
             val edge = 44f * dpx
             var dir = 0f
             if (fingerX < edge) dir = -(1f - fingerX / edge) else if (fingerX > w - edge) dir = (fingerX - (w - edge)) / edge
             if (dir != 0f) pan = (pan + dir * 0.4f * w * dt).coerceIn(panMin, panMax)
+            if (topMax > topMin) {
+                // A plate taller than the window: the top / bottom edge walks it up and down too.
+                var dirY = 0f
+                if (fingerY < 1.6f * edge) dirY = 1f - fingerY / (1.6f * edge) else if (fingerY > h - edge) dirY = -(fingerY - (h - edge)) / edge
+                if (dirY != 0f) top = (top + dirY * 0.4f * h * dt).coerceIn(topMin, topMax)
+            }
             return
         }
         if (dragging) return
@@ -1032,35 +1096,42 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         }
     }
 
-    // ---- the can: carried with a soft lag, tipped over flowers, settling where it is left ---------------------
+    // ---- the can: carried exactly under the finger, tipped over flowers, settling where it is left -----------
 
     private fun stepCan(dt: Float) {
         val lay = layout
-        // Lift and follow.
+        val tapP = t - waterAt
+        val tapPour = tapP >= 0f && tapP < 2.6f
+        val liftTarget = if (canHeld && canLifted) 1f else if (tapPour && !calm) CAN_TAP_LIFT else 0f
+        canLift = if (calm) liftTarget else canLift + (liftTarget - canLift) * (1f - exp(-dt * 12f))
+        if (abs(canLift - liftTarget) < 0.002f) canLift = liftTarget
         if (canHeld) {
-            canTx = fingerX + grabDx + pan
-            canTy = fingerY + grabDy - top + canLift * CAN_HOVER * canGroundH()
-        }
-        if (canFree) {
+            // Under the finger, this frame (the lift and the edge walk change where its base must be).
+            placeCarried()
+            // Its speed across the screen (not the meadow: an edge walk under a still finger does not swing it).
+            val v = if (dt > 0f) (canSx - pan - prevSx) / dt else 0f
+            canVx = if (calm) 0f else canVx + (v - canVx) * (1f - exp(-dt * 10f))
+        } else if (canFree) {
+            // Let go: it settles softly onto the grass (no jump: it starts from where it was drawn).
             if (calm) {
                 canVx = 0f
                 canSx = canTx
                 canSy = canTy
             } else {
                 val f = 1f - exp(-dt * 13f)
-                val nx = canSx + (canTx - canSx) * f
-                val ny = canSy + (canTy - canSy) * f
-                val v = if (dt > 0f) (nx - canSx) / dt else 0f
-                canVx += (v - canVx) * (1f - exp(-dt * 10f))
-                canSx = nx
-                canSy = ny
+                canSx += (canTx - canSx) * f
+                canSy += (canTy - canSy) * f
+                canVx = 0f
             }
         }
-        val tapP = t - waterAt
-        val tapPour = tapP >= 0f && tapP < 2.6f
-        val liftTarget = if (canHeld) 1f else if (tapPour && !calm) CAN_TAP_LIFT else 0f
-        canLift = if (calm) liftTarget else canLift + (liftTarget - canLift) * (1f - exp(-dt * 12f))
-        if (abs(canLift - liftTarget) < 0.002f) canLift = liftTarget
+        prevSx = canSx - pan
+        // It tips about the hand while carried, about its handle otherwise (switched only while it hangs straight).
+        val wantU = if (canHeld && canLifted) grabU else CAN_PIVOT_X
+        val wantV = if (canHeld && canLifted) grabV else CAN_PIVOT_Y
+        if (abs(tilt + swing) < 0.05f) {
+            pivU = wantU
+            pivV = wantV
+        }
         if (canFree && !canHeld && canLift <= 0.002f &&
             abs(canSx - canTx) < 0.6f && abs(canSy - canTy) < 0.6f
         ) {
@@ -1068,7 +1139,7 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
             canVx = 0f
         }
         // Over flowers? (the untipped spout, so tipping never flickers it on and off)
-        if (canHeld && lay != null && streamScan(lay, false)) pourUntil = t + 0.25f
+        if (canHeld && canLifted && lay != null && streamScan(lay, false)) pourUntil = t + 0.25f
         val wantPour = if (canHeld) t < pourUntil else tapP >= 0.2f && tapP < 2.1f
         if (calm && !canHeld && tapPour) pourUntil = t + 0.1f
         // Tip (and the gentle swing of a can carried by its handle).
@@ -1079,7 +1150,7 @@ private class GardenSim(val calm: Boolean, val dpx: Float, val plantMode: Boolea
         } else {
             tilt += (target - tilt) * (1f - exp(-dt * 7f))
             if (abs(tilt) < 0.01f && target == 0f) tilt = 0f
-            val sw = if (canHeld) (canVx / (dpx * 60f)).coerceIn(-9f, 9f) else 0f
+            val sw = if (canHeld && canLifted) (canVx / (dpx * 60f)).coerceIn(-9f, 9f) else 0f
             swing += (sw - swing) * (1f - exp(-dt * 6f))
             if (abs(swing) < 0.01f && sw == 0f) swing = 0f
         }
@@ -1856,8 +1927,8 @@ private fun DrawScope.drawGardenCan(s: GardenSim, art: GardenStaticArt, life: Ga
     val dy = by - lift * CAN_HOVER * ch0
     val left = bx - CAN_AX * cw
     val topY = dy - CAN_AY * ch
-    val px = left + CAN_PIVOT_X * cw
-    val py = topY + CAN_PIVOT_Y * ch
+    val px = left + s.pivU * cw
+    val py = topY + s.pivV * ch
     val rot = s.tilt + s.swing
     val filter = s.filterAt(bx, by - 0.5f * ch0)
     drawGardenCanImage(img, left, topY, cw, ch, px, py, rot, filter, aa)
@@ -2024,7 +2095,7 @@ private fun DrawScope.drawGardenScreenLife(s: GardenSim, life: GardenLifeArt) {
 /** The garden full screen above the app (from the Pharmacy home's "Lighter days" card). */
 @Composable
 internal fun LighterGardenDialog(calmMotion: Boolean, onClose: () -> Unit) {
-    Dialog(
+    FoldSafeDialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
@@ -2047,6 +2118,13 @@ internal fun GardenScene(calmMotion: Boolean, plant: Boolean, hold: Boolean, onC
     val scope = rememberCoroutineScope()
     val densityValue = LocalDensity.current.density
     val sim = remember { GardenSim(calmMotion, densityValue, plant) }
+    // Fold / unfold can change the density without recreating the screen: keep the sim's dp size in step.
+    SideEffect {
+        if (sim.dpx != densityValue) {
+            sim.dpx = densityValue
+            if (sim.sized) sim.resize(sim.w, sim.h)
+        }
+    }
     val screen = rememberScreenShape()
     val short = screen.isShortLandscape
     val tick = remember { mutableLongStateOf(0L) }
@@ -2217,34 +2295,43 @@ internal fun GardenScene(calmMotion: Boolean, plant: Boolean, hold: Boolean, onC
                     redraw()
                 }
                 .pointerInput(Unit) {
-                    // One gesture loop: a press-and-drag (or a press held still) on the watering can picks it up and
-                    // carries it; a drag anywhere else wanders the meadow; a tap pours from the can or opens a flower.
+                    // One gesture loop. A finger that comes down on the watering can (or its invisible margin) holds
+                    // it at once: from that first touch it sits exactly under the finger (no slop, no easing); moving
+                    // past the slop or holding still lifts it, a quick tap pours in place. A drag anywhere else
+                    // wanders the meadow (after the usual slop); a tap there opens a flower.
                     val tracker = VelocityTracker()
                     val slop = viewConfiguration.touchSlop
                     val holdMs = viewConfiguration.longPressTimeoutMillis
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val onCan = sim.canHit(down.position.x, down.position.y)
+                        val hit = sim.canHit(down.position.x, down.position.y)
+                        val onCan = hit == 2 || (hit == 1 && sim.flowerAt(down.position.x, down.position.y) < 0)
                         tracker.resetTracking()
                         tracker.addPosition(down.uptimeMillis, down.position)
-                        // 0: still a tap, 1: wandering the meadow, 2: carrying the can.
+                        // 0: still a tap, 1: wandering the meadow, 2: holding the can.
                         var mode = 0
+                        var lifted = false
                         var lastX = down.position.x
                         var lastY = down.position.y
-                        var lastTime = down.uptimeMillis
                         var finished = false
+                        if (onCan) {
+                            mode = 2
+                            down.consume()
+                            sim.pickUp(lastX, lastY)
+                            redraw()
+                        }
                         try {
                             while (true) {
-                                val remain = holdMs - (lastTime - down.uptimeMillis)
-                                val event = if (mode == 0 && onCan) {
+                                val remain = holdMs - (SystemClock.uptimeMillis() - down.uptimeMillis)
+                                val event = if (mode == 2 && !lifted) {
                                     if (remain <= 0L) null else withTimeoutOrNull(remain) { awaitPointerEvent() } // kt_check:ignore (AwaitPointerEventScope member)
                                 } else {
                                     awaitPointerEvent() // kt_check:ignore (AwaitPointerEventScope member)
                                 }
                                 if (event == null) {
                                     // Held still on the can: it lifts into his hand.
-                                    mode = 2
-                                    sim.pickUp(lastX, lastY)
+                                    lifted = true
+                                    sim.liftCan()
                                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                     wake.trySend(Unit)
                                     continue
@@ -2253,57 +2340,61 @@ internal fun GardenScene(calmMotion: Boolean, plant: Boolean, hold: Boolean, onC
                                 if (!change.pressed) {
                                     when (mode) {
                                         0 -> {
-                                            val px = change.position.x
-                                            val py = change.position.y
-                                            if (onCan) {
-                                                water()
-                                            } else {
-                                                val i = sim.flowerAt(px, py)
-                                                if (i >= 0) openCard(i)
-                                            }
+                                            val i = sim.flowerAt(change.position.x, change.position.y)
+                                            if (i >= 0) openCard(i)
                                         }
                                         1 -> {
                                             val v = tracker.calculateVelocity()
                                             sim.dragEnd(v.x, v.y)
                                         }
-                                        else -> sim.letGo()
+                                        else -> {
+                                            change.consume()
+                                            if (lifted) {
+                                                sim.letGo()
+                                            } else {
+                                                // A tap on the can: back on its spot, and a short pour there.
+                                                sim.putBack()
+                                                water()
+                                            }
+                                        }
                                     }
                                     finished = true
-                                    wake.trySend(Unit)
+                                    redraw()
                                     break
                                 }
                                 val px = change.position.x
                                 val py = change.position.y
                                 tracker.addPosition(change.uptimeMillis, change.position)
-                                lastTime = change.uptimeMillis
-                                if (mode == 0) {
-                                    val ex = px - down.position.x
-                                    val ey = py - down.position.y
-                                    if (ex * ex + ey * ey > slop * slop) {
-                                        if (onCan) {
-                                            mode = 2
-                                            sim.pickUp(lastX, lastY)
-                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        } else {
-                                            mode = 1
-                                            sim.dragStart()
-                                        }
-                                    }
+                                val ex = px - down.position.x
+                                val ey = py - down.position.y
+                                val pastSlop = ex * ex + ey * ey > slop * slop
+                                if (mode == 0 && pastSlop) {
+                                    mode = 1
+                                    sim.dragStart()
                                 }
                                 if (mode == 1) {
                                     change.consume()
                                     sim.dragBy(px - lastX, py - lastY, px, py)
+                                    wake.trySend(Unit)
                                 } else if (mode == 2) {
                                     change.consume()
+                                    if (!lifted && pastSlop) {
+                                        lifted = true
+                                        sim.liftCan()
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    }
+                                    // Placed now and drawn in this very frame (a draw-only invalidation).
                                     sim.carryTo(px, py)
+                                    redraw()
                                 }
                                 lastX = px
                                 lastY = py
-                                wake.trySend(Unit)
                             }
                         } finally {
                             if (!finished) {
-                                if (mode == 1) sim.dragEnd(0f, 0f) else if (mode == 2) sim.letGo()
+                                if (mode == 1) sim.dragEnd(0f, 0f) else if (mode == 2) {
+                                    if (lifted) sim.letGo() else sim.putBack()
+                                }
                                 wake.trySend(Unit)
                             }
                         }

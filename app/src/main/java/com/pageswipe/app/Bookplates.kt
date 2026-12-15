@@ -78,7 +78,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
@@ -629,7 +628,7 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
     val total = remember(earned) { Bookplates.earnedCount(earned) }
     // v3.4: sideways phones get a one-line header and smaller plates (more per row) so a whole row fits the height.
     val shortLand = LocalScreenShape.current.isShortLandscape
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -761,7 +760,7 @@ fun BookplateCloseUpDialog(palette: ThemePalette, def: BookplateDef, earnedAt: L
     val screen = LocalScreenShape.current
     val sideways = screen.isShortLandscape
     val plateWidth = if (sideways) ((screen.heightDp - 56f) * 0.74f).coerceIn(150f, 250f).dp else 250.dp
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -869,7 +868,7 @@ fun BookplateEnvelopeReveal(
     val sideways = screen.isShortLandscape
     val stageScale = if (sideways) ((screen.heightDp - 24f) / 380f).coerceIn(0.6f, 1f) else 1f
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()

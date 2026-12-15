@@ -215,9 +215,13 @@ fun LivingRoom(
     val mix: State<Float> = nightMix ?: fallbackMix
     // v3.4: which painting shows. [shownWide] follows the window only once the new painting has loaded.
     val wantWide = LocalScreenShape.current.isLandscape
-    var shownWide by remember { mutableStateOf(wantWide) }
+    val shownWideState = remember { mutableStateOf(wantWide) }
+    var shownWide by shownWideState
     var readyWide by remember { mutableStateOf<Boolean?>(null) }
     val incoming = remember { Animatable(0f) }
+    // v3.5: the room's life and magic fade out with the outgoing painting and back in over the new one,
+    // so nothing snaps to the new painting's anchors after the cross-fade.
+    val settle = remember { Animatable(1f) }
     LaunchedEffect(wantWide, readyWide) {
         if (wantWide == shownWide || readyWide != wantWide) {
             // Nothing to show yet: the incoming painting waits, invisible, until it has decoded.
@@ -227,8 +231,16 @@ fun LivingRoom(
         incoming.snapTo(0f)
         incoming.animateTo(1f, tween(if (calmMotion) 120 else 320, easing = LinearEasing))
         // The incoming painting becomes the shown one (same keyed composition, so nothing reloads).
+        settle.snapTo(0f)
         shownWide = wantWide
         incoming.snapTo(0f)
+    }
+    LaunchedEffect(shownWide) {
+        if (settle.value < 1f) settle.animateTo(1f, tween(if (calmMotion) 150 else 450, easing = LinearEasing))
+    }
+    val wantWideNow = rememberUpdatedState(wantWide)
+    val effectsFade: State<Float> = remember {
+        derivedStateOf { if (wantWideNow.value != shownWideState.value) 1f - incoming.value else settle.value }
     }
     val frame = remember(theme, shownWide) { RoomFrame.of(theme, shownWide) }
     Box(modifier = modifier.fillMaxSize()) {
@@ -281,20 +293,21 @@ fun LivingRoom(
                         applyRoomCamera(clock.seconds, tilt, calmMotion, parallaxPx, driftPx, scroll?.shift(scrollMaxPx * k) ?: 0f, k, scrollMaxPx, tour, frame)
                         val life = RoomGlass.lifeAlpha(view.glass)
                         // v3.2: in the room view the life shows at full strength.
-                        alpha = life + (1f - life) * (tour?.reveal ?: 0f)
+                        alpha = (life + (1f - life) * (tour?.reveal ?: 0f)) * effectsFade.value
                     }
             )
         }
         // v3.2 Room View: storybook magic in the same camera, composed only while the room view shows.
         // v3.4: never with calm motion (the room view then shows only the room's light).
         if (tour != null && tour.showing && !calmMotion) {
-            // Keyed on the room only: a rotation keeps the decoded sprites and the moment that is playing.
+            // Keyed on the room only: a rotation keeps the decoded art and the moment that is playing.
             key(theme) {
                 RoomMagicLayer(
                     theme = theme,
                     frame = frame,
                     tour = tour,
                     nightMix = mix,
+                    fade = effectsFade,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {

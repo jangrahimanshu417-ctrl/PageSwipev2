@@ -27,12 +27,16 @@
         android:enableOnBackInvokedCallback="true"
         android:usesCleartextTraffic="false"
         android:networkSecurityConfig="@xml/network_security_config">
+        <!-- v3.5: folding, unfolding, rotating, a keyboard cover, a display with another colour mode and dark mode are
+             handled in place (no recreation, no reload, the open screen, story and page stay); every screen re-lays
+             out from the live configuration. Bar phones are held upright from MainActivity (not here: a fixed lock
+             would also hold the foldable's inner screen and tablets). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:resizeableActivity="true"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|density|uiMode|colorMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

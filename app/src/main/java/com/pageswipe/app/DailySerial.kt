@@ -32,6 +32,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +47,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -519,7 +519,8 @@ fun DailySerialCard(
     var progress by remember { mutableStateOf(SerialProgress(0, false, 0L)) }
     var reloadTick by remember { mutableIntStateOf(0) }
     var showShelf by remember { mutableStateOf(false) }
-    var reading by remember { mutableStateOf(false) }
+    // v3.5: an open story stays open if Android recreates the screen.
+    var reading by rememberSaveable { mutableStateOf(false) }
     var openCount by remember { mutableIntStateOf(0) }
     var firstDownload by remember { mutableStateOf(false) }
 
@@ -831,7 +832,7 @@ private fun SerialShelfDialog(
     // v3.4: landscape and wide windows set the shelf in two columns (a short phone screen sees twice as many books).
     val screen = LocalScreenShape.current
     val twoCol = screen.isLandscape && screen.widthDp >= 700f
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             Modifier
                 .fillMaxSize()

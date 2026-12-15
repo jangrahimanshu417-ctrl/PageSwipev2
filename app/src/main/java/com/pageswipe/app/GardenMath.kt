@@ -1,5 +1,7 @@
 package com.pageswipe.app
 
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -298,6 +300,81 @@ internal object GardenMath {
 
     /** The can's height (plate-height units) when it stands with its base at [y]: perspective, like the flowers. */
     fun canH(y: Float): Float = 0.48f * flowerH(y)
+
+    // ---- v3.5 a bigger can that scales with the screen, carried exactly under the finger -----------------
+
+    /** The can's scale on a phone in portrait (1.5 x its 3.4 size). */
+    const val CAN_SCALE_PHONE = 1.5f
+
+    /** The can's scale on wide windows (an unfolded foldable, a tablet in landscape). */
+    const val CAN_SCALE_WIDE = 1.85f
+
+    /** Smallest can height (plate units, before the scale): high on the hill it stops shrinking (still easy to grab). */
+    const val CAN_MIN_H = 0.03f
+
+    /** The tallest the can may be drawn at the front of the meadow (fraction of the window height). */
+    const val CAN_MAX_SCREEN = 0.24f
+
+    /** Below this the perspective size of a carried can stops following its base (mirrors GardenSim.canGroundH). */
+    const val CAN_PERSPECTIVE_LO = 0.42f
+    const val CAN_PERSPECTIVE_HI = 0.99f
+
+    /**
+     * The can's scale for a [w] x [h] window showing a plate [ph] tall (any one unit): [CAN_SCALE_PHONE] while the
+     * window shows half the plate's height or less across (phones, a foldable's cover screen), growing to
+     * [CAN_SCALE_WIDE] as more of the meadow shows across (unfolded foldables, tablets), so it keeps its presence
+     * relative to the screen; capped so that at the front it is never taller than [CAN_MAX_SCREEN] of the window
+     * (but never below its 3.4 size).
+     */
+    fun canScale(w: Float, h: Float, ph: Float): Float {
+        if (w <= 0f || h <= 0f || ph <= 0f) return CAN_SCALE_PHONE
+        val across = w / ph
+        var s = CAN_SCALE_PHONE + (CAN_SCALE_WIDE - CAN_SCALE_PHONE) * clamp01((across - 0.5f) / 0.4f)
+        val cap = CAN_MAX_SCREEN * h / (canH(CAN_MAX_Y) * ph)
+        if (s > cap) s = cap
+        return if (s < 1f) 1f else s
+    }
+
+    /** The can's height (plate-height units) with its base at [y], at [scale]: perspective, with a floor. */
+    fun canSize(y: Float, scale: Float): Float {
+        val v = canH(y)
+        return scale * (if (v < CAN_MIN_H) CAN_MIN_H else v)
+    }
+
+    /** [canSize] for a base point [by] px down a plate [ph] px tall, clamped like a carried can's perspective. */
+    fun canSizePx(by: Float, scale: Float, ph: Float): Float {
+        if (ph <= 0f) return 0f
+        val y = (by / ph).coerceIn(CAN_PERSPECTIVE_LO, CAN_PERSPECTIVE_HI)
+        return canSize(y, scale) * ph
+    }
+
+    /**
+     * Carrying (v3.5): the base y (px) that puts the point at fraction [gv] of the can's drawn height (0 its top,
+     * 1 its bottom) exactly at [fy] (px, same space), when the drawn can is `ground * (1 + 0.08 * lift)` tall,
+     * anchored at [ay] of its height and floating `lift * hover * ground` above its base, where ground =
+     * [canSizePx] at that base. Solved exactly (the size is piecewise linear in the base), so there is no lag and no
+     * drift while the perspective changes under the finger.
+     */
+    fun canCarryBaseY(fy: Float, gv: Float, lift: Float, ay: Float, hover: Float, scale: Float, ph: Float): Float {
+        if (ph <= 0f) return fy
+        // by = fy + k * ground(by)
+        val k = lift * hover + (ay - gv) * (1f + 0.08f * lift)
+        // 1) the floor / the top clamp: ground is constant.
+        val lowGround = canSizePx(0f, scale, ph)
+        val byLow = fy + k * lowGround
+        val yKnee = max(CAN_PERSPECTIVE_LO, 0.25f + CAN_MIN_H / (0.48f * 0.255f))
+        if (byLow / ph <= yKnee) return byLow
+        val highGround = canSizePx(ph, scale, ph)
+        val byHigh = fy + k * highGround
+        if (byHigh / ph >= CAN_PERSPECTIVE_HI) return byHigh
+        // 2) the slope: ground = a * (by - b).
+        val a = scale * 0.48f * 0.255f
+        val b = 0.25f * ph
+        val d = 1f - k * a
+        if (abs(d) < 1e-4f) return byLow
+        val by = (fy - k * a * b) / d
+        return by.coerceIn(yKnee * ph, CAN_PERSPECTIVE_HI * ph)
+    }
 
     /** Highest base y the can may stand on at [x]: well down on the grass, never against the trees. */
     fun canMinY(x: Float): Float = minY(x) + 0.08f

@@ -129,6 +129,49 @@ class GardenMathTest {
     }
 
     @Test
+    fun theCanIsBiggerAndScalesWithTheScreen() {
+        // Phone portrait (411 x 891 dp; the plate fills the height): 1.5 x the 3.4 can.
+        val phone = GardenMath.canScale(411f, 891f, GardenMath.plateH(411f, 891f))
+        assertEquals(GardenMath.CAN_SCALE_PHONE, phone, 0.0001f)
+        assertEquals(1.5f * GardenMath.canH(GardenMath.CAN_Y), GardenMath.canSize(GardenMath.CAN_Y, phone), 0.0001f)
+        // A foldable's cover screen is a phone too; unfolded (840 x 900 dp) and tablets it grows, never past the cap.
+        assertEquals(GardenMath.CAN_SCALE_PHONE, GardenMath.canScale(360f, 800f, GardenMath.plateH(360f, 800f)), 0.0001f)
+        val unfolded = GardenMath.canScale(840f, 900f, GardenMath.plateH(840f, 900f))
+        val tabletP = GardenMath.canScale(800f, 1280f, GardenMath.plateH(800f, 1280f))
+        val tabletL = GardenMath.canScale(1280f, 800f, GardenMath.plateH(1280f, 800f))
+        assertTrue(unfolded > 1.75f && unfolded <= GardenMath.CAN_SCALE_WIDE)
+        assertTrue(tabletP > phone && tabletP < unfolded)
+        assertEquals(GardenMath.CAN_SCALE_WIDE, tabletL, 0.0001f)
+        // A short landscape window never gets a can taller than a quarter of its height (and never smaller than 3.4).
+        val shortPh = GardenMath.plateH(891f, 411f)
+        val short = GardenMath.canScale(891f, 411f, shortPh)
+        assertTrue(short >= 1f)
+        assertTrue(GardenMath.canSize(0.975f, short) * shortPh <= GardenMath.CAN_MAX_SCREEN * 411f + 0.01f)
+        // High on the hill it stops shrinking, so it stays easy to see and grab.
+        assertEquals(GardenMath.CAN_MIN_H * phone, GardenMath.canSize(0.42f, phone), 0.0001f)
+        assertTrue(GardenMath.canSize(0.6f, phone) > GardenMath.canSize(0.45f, phone))
+    }
+
+    @Test
+    fun aCarriedCanStaysExactlyUnderTheFinger() {
+        val ay = 0.965f
+        val hover = 0.85f
+        val ph = 2400f
+        val ys = floatArrayOf(-200f, 150f, 700f, 1100f, 1500f, 1900f, 2300f, 2600f)
+        val gvs = floatArrayOf(-0.2f, 0.1f, 0.5f, 0.9f, 1.25f)
+        val lifts = floatArrayOf(0f, 0.3f, 0.77f, 1f)
+        val scales = floatArrayOf(1f, 1.5f, 1.85f)
+        for (fy in ys) for (gv in gvs) for (lift in lifts) for (scale in scales) {
+            val by = GardenMath.canCarryBaseY(fy, gv, lift, ay, hover, scale, ph)
+            // Mirrors drawGardenCan: the drawn top, then the grabbed point on it.
+            val ground = GardenMath.canSizePx(by, scale, ph)
+            val ch = ground * (1f + 0.08f * lift)
+            val grabbed = by - lift * hover * ground - ay * ch + gv * ch
+            assertEquals("fy $fy gv $gv lift $lift scale $scale", fy, grabbed, 0.05f)
+        }
+    }
+
+    @Test
     fun timeOfDayMilestonesAndVisitors() {
         assertEquals(GardenMath.BAND_NIGHT, GardenMath.band(4))
         assertEquals(GardenMath.BAND_MORNING, GardenMath.band(5))

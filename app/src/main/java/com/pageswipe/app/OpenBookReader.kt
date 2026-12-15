@@ -23,7 +23,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,18 +44,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ExperimentalTextApi
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.Hyphens
@@ -92,9 +95,69 @@ internal const val BOOK_PAGE_END = 5
 internal const val BOOK_CLOSE_PHARMACY = 0
 internal const val BOOK_CLOSE_MORNING = 1
 
-/** Wide enough for two facing pages: tablets, the foldable's inner screen, and landscape windows >= 700 dp wide. */
+/**
+ * Wide enough for two facing pages: the foldable's inner screen, tablets in both orientations (v3.5: a tablet held
+ * upright, about 800 dp wide, reads as a book too: a spread needs about 700 dp) and landscape windows >= 700 dp wide.
+ */
 internal fun readerWantsBook(widthDp: Float, heightDp: Float): Boolean =
-    widthDp >= 840f || (widthDp >= 700f && widthDp > heightDp)
+    widthDp >= 840f || (widthDp >= 700f && (widthDp > heightDp || min(widthDp, heightDp) >= 600f))
+
+/**
+ * v3.5: the character offset at the top of a scrolling column, from the placed coordinates of its [paragraphs]
+ * ([coords], one per paragraph; [viewportTop] is the column's top in root coordinates). Paragraphs are counted as
+ * the open book counts them (each followed by one separator). Null when nothing is laid out.
+ */
+internal fun columnCharAtTop(paragraphs: List<String>, coords: Array<LayoutCoordinates?>, viewportTop: Float): Int? {
+    var start = 0
+    for (i in paragraphs.indices) {
+        val len = paragraphs[i].length
+        val c = coords.getOrNull(i)
+        if (c != null && c.isAttached && len > 0) {
+            val top = c.positionInRoot().y - viewportTop
+            val h = c.size.height.toFloat()
+            if (top + h > 1f) {
+                val f = if (top >= 0f || h <= 0f) 0f else (-top / h).coerceIn(0f, 1f)
+                return start + (f * len).toInt()
+            }
+        }
+        start += len + 1
+    }
+    return null
+}
+
+/**
+ * v3.5: the scroll position (pixels) that brings character [char] to the top of a scrolling column, from the placed
+ * coordinates of its [paragraphs] (see [columnCharAtTop]); [scrollValue] is the column's current scroll. Null when
+ * the paragraph holding it is not laid out.
+ */
+internal fun columnScrollForChar(
+    paragraphs: List<String>,
+    coords: Array<LayoutCoordinates?>,
+    viewportTop: Float,
+    scrollValue: Int,
+    char: Int,
+): Int? {
+    var start = 0
+    for (i in paragraphs.indices) {
+        val len = paragraphs[i].length
+        val end = start + len + 1
+        if (char < end || i == paragraphs.size - 1) {
+            val c = coords.getOrNull(i) ?: return null
+            if (!c.isAttached) return null
+            val top = c.positionInRoot().y - viewportTop + scrollValue
+            val f = if (len <= 0) 0f else ((char - start).toFloat() / len.toFloat()).coerceIn(0f, 1f)
+            return (top + f * c.size.height).roundToInt().coerceAtLeast(0)
+        }
+        start = end
+    }
+    return null
+}
+
+/**
+ * v3.5: true only inside the open book's settled (visible) spread. The neighbour spreads the pager keeps composed
+ * build their text and edge zones without any pointer input, so they can never take a long-press or a tap.
+ */
+internal val LocalBookSpreadActive = compositionLocalOf { true }
 
 /** A run of one paragraph [start, end) placed on a page. */
 internal class BookPiece(val paragraph: Int, val start: Int, val end: Int, val heading: Boolean)
@@ -587,15 +650,22 @@ internal fun OpenBook(
                 beyondViewportPageCount = 1,
                 key = { it }
             ) { spread ->
+                // v3.5: only the settled spread takes long-presses and edge taps (recomposes once per turn).
+                val active by remember(spread, pagerState) { derivedStateOf { pagerState.settledPage == spread } }
+                CompositionLocalProvider(LocalBookSpreadActive provides active) {
                 Box(
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer {
                             // The paper stays still: the text glides only a fifth of the way and cross-fades.
                             val off = (pagerState.currentPage - spread) + pagerState.currentPageOffsetFraction
-                            translationX = off * size.width * 0.8f
-                            alpha = (1f - abs(off) * 1.25f).coerceIn(0f, 1f)
+                            val a = (1f - abs(off) * 1.25f).coerceIn(0f, 1f)
+                            alpha = a
+                            // v3.5: a neighbour that has faded out goes back to its own place beside the visible
+                            // spread (off screen), instead of lying invisibly over it where it took the touches.
+                            translationX = if (a <= 0f) 0f else off * size.width * 0.8f
                         }
+                        .then(if (active) Modifier else Modifier.clearAndSetSemantics { })
                 ) {
                     val left = spread * 2
                     val right = left + 1
@@ -637,20 +707,26 @@ internal fun OpenBook(
                             }
                         }
                     }
-                    // Tap the outer page edges to turn.
+                    // Tap the outer page edges to turn (the settled spread only).
                     val zoneW = geometry.outer + (8f * LocalDensity.current.density).roundToInt()
                     if (spread > 0) {
                         Box(
                             Modifier
                                 .bookExact(zoneW, geometry.bookH)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    role = Role.Button,
-                                    onClickLabel = "Previous pages"
-                                ) {
-                                    scope.launch { bookTurnTo(pagerState, spread - 1, latestCalm, fade) }
-                                }
+                                .then(
+                                    if (active) {
+                                        Modifier.clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClickLabel = "Previous pages"
+                                        ) {
+                                            scope.launch { bookTurnTo(pagerState, spread - 1, latestCalm, fade) }
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         )
                     }
                     if (spread < pages.spreadCount - 1) {
@@ -658,16 +734,23 @@ internal fun OpenBook(
                             Modifier
                                 .offset { IntOffset(geometry.bookW - zoneW, 0) }
                                 .bookExact(zoneW, geometry.bookH)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    role = Role.Button,
-                                    onClickLabel = "Next pages"
-                                ) {
-                                    scope.launch { bookTurnTo(pagerState, spread + 1, latestCalm, fade) }
-                                }
+                                .then(
+                                    if (active) {
+                                        Modifier.clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClickLabel = "Next pages"
+                                        ) {
+                                            scope.launch { bookTurnTo(pagerState, spread + 1, latestCalm, fade) }
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         )
                     }
+                }
                 }
             }
         }
@@ -747,31 +830,22 @@ private fun BookTextPiece(
             }
         }
     }
-    if (local < 0 || spans == null) {
-        LookupText(
-            text = fragment,
-            color = palette.primaryText,
-            fontFamily = FontFamily.Serif,
-            fontSize = textSize.sp,
-            lineHeight = (textSize * 1.6f).sp
-        )
-    } else {
+    // v3.5: the sentence being read aloud is a soft wash on the same long-pressable text (one call site, so the
+    // voice moving on never rebuilds the text node, and a word can be looked up while it reads).
+    var mark: IntRange? = null
+    if (local >= 0 && spans != null) {
         val span = spans[local]
-        val wash = palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.22f else 0.18f)
         val from = (span.first - s).coerceIn(0, fragment.length)
         val to = (span.last + 1 - s).coerceIn(from, fragment.length)
-        val shown = remember(fragment, from, to, wash) {
-            buildAnnotatedString {
-                this.append(fragment)
-                if (to > from) this.addStyle(SpanStyle(background = wash), from, to)
-            }
-        }
-        Text(
-            text = shown,
-            color = palette.primaryText,
-            fontFamily = FontFamily.Serif,
-            fontSize = textSize.sp,
-            lineHeight = (textSize * 1.6f).sp
-        )
+        if (to > from) mark = IntRange(from, to - 1)
     }
+    LookupText(
+        text = fragment,
+        color = palette.primaryText,
+        fontFamily = FontFamily.Serif,
+        fontSize = textSize.sp,
+        lineHeight = (textSize * 1.6f).sp,
+        mark = mark,
+        markColor = palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.22f else 0.18f)
+    )
 }

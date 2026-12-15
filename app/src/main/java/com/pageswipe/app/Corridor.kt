@@ -81,7 +81,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import coil.compose.AsyncImage
@@ -314,7 +313,7 @@ fun CorridorDialog(
     val ink = Color(0xFFF4ECDD)
     val gold = Color(0xFFE6C77E)
 
-    Dialog(
+    FoldSafeDialog(
         onDismissRequest = { if (chosen == null) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {

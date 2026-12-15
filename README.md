@@ -51,6 +51,15 @@ If the workflow is missing, check step 9 of the upload guide. If your branch is 
 
 This APK is debug-signed for personal testing, not a Play Store release. GitHub debug keys may change across runs. If updating fails, **export a local JSON backup before uninstalling**, reinstall, then restore. Never upload signing keys, passwords or tokens.
 
+## New in v3.5
+
+- **Upright on phones:** on phones Leafwhirl stays upright for the best reading; tablets and foldables turn freely.
+- **New room magic:** in the room view (triple tap), four quiet, living moments: a book that opens itself and turns its pages, a quill that writes a glowing line in the air, a sunbeam or moonbeam with drifting dust, and golden letters that lift off a page, swirl and return. Built from hand-painted pieces with real movement.
+- **Dictionary on the open book:** a long-press now always opens the exact word under your finger, on either page.
+- **Fold and unfold freely:** the same story stays open at the same place, and every screen refits instantly to the cover or inner screen.
+- **Tablets read as an open book** in both orientations.
+- **Watering can:** follows your finger with no lag, and is bigger, sharper and easier to grab.
+
 ## New in v3.4
 
 - **Works beautifully on every device:** bar phones held sideways, tablets in both orientations and foldables. Every screen was laid out again for short, wide screens (a slim side rail for the tabs, side-by-side card and details, two-column dialogs), and turning the phone keeps your place without reloading.

@@ -74,7 +74,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.Dispatchers
@@ -135,6 +134,9 @@ private fun pressOffset(layout: TextLayoutResult, pos: Offset): Int? {
 /**
  * A paragraph of reading text. Inside a [WordLookupHost] a long-press picks the word under the finger
  * (soft gold highlight, light haptic) and opens its meaning; taps, scrolls and swipes pass through as before.
+ * v3.5: [mark] (with [markColor]) washes a range, the sentence being read aloud, so that text stays long-pressable
+ * too; [onLayout] passes the text layout on. In the open book only the visible spread listens for presses
+ * ([LocalBookSpreadActive]); the same Text node is kept either way, so turning a page never re-lays the text out.
  */
 @Composable
 internal fun LookupText(
@@ -145,75 +147,80 @@ internal fun LookupText(
     modifier: Modifier = Modifier,
     fontFamily: FontFamily? = FontFamily.Serif,
     fontStyle: FontStyle? = null,
+    mark: IntRange? = null,
+    markColor: Color = Color.Transparent,
+    onLayout: ((TextLayoutResult) -> Unit)? = null,
 ) {
     val lookup = LocalWordLookup.current
-    if (lookup == null) {
-        Text(
-            text = text,
-            color = color,
-            fontFamily = fontFamily,
-            fontStyle = fontStyle,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            modifier = modifier
-        )
+    val listening = lookup != null && LocalBookSpreadActive.current
+    val view = LocalView.current
+    val owner = remember { Any() }
+    val layoutHolder = remember { arrayOfNulls<TextLayoutResult>(1) }
+    val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val req = lookup?.request
+    val pressed = lookup != null && req != null && req.owner === owner && req.start < req.end && req.end <= text.length
+    val markFrom = if (mark != null) mark.first.coerceIn(0, text.length) else 0
+    val markTo = if (mark != null) (mark.last + 1).coerceIn(markFrom, text.length) else 0
+    val plain = remember(text) { AnnotatedString(text) }
+    val shown: AnnotatedString = if (!pressed && markTo <= markFrom) {
+        plain
     } else {
-        val view = LocalView.current
-        val owner = remember { Any() }
-        val layoutHolder = remember { arrayOfNulls<TextLayoutResult>(1) }
-        val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
-        val req = lookup.request
-        val shown: AnnotatedString = if (req != null && req.owner === owner && req.start < req.end && req.end <= text.length) {
-            buildAnnotatedString {
-                this.append(text)
-                this.addStyle(SpanStyle(background = lookup.highlight), req.start, req.end)
-            }
-        } else {
-            AnnotatedString(text)
+        buildAnnotatedString {
+            this.append(text)
+            if (markTo > markFrom) this.addStyle(SpanStyle(background = markColor), markFrom, markTo)
+            if (pressed && lookup != null && req != null) this.addStyle(SpanStyle(background = lookup.highlight), req.start, req.end)
         }
-        Text(
-            text = shown,
-            color = color,
-            fontFamily = fontFamily,
-            fontStyle = fontStyle,
-            fontSize = fontSize,
-            lineHeight = lineHeight,
-            onTextLayout = { result -> layoutHolder[0] = result },
-            modifier = modifier
-                .onGloballyPositioned { coords -> coordsHolder[0] = coords }
-                .pointerInput(text, lookup) {
-                    detectTapGestures(
-                        onLongPress = { pos ->
-                            val layout = layoutHolder[0]
-                            val offset = if (layout != null && layout.layoutInput.text.length == text.length) pressOffset(layout, pos) else null
-                            val range = if (offset != null) DictionaryWords.wordRangeAt(text, offset) else null
-                            if (layout != null && offset != null && range != null) {
-                                val start = range.first
-                                val end = range.last + 1
-                                val partRange = DictionaryWords.wordRangeAt(text, offset, joinHyphens = false) ?: range
-                                val box = layout.getBoundingBox(start.coerceIn(0, text.length - 1))
-                                val coords = coordsHolder[0]
-                                val windowY = if (coords != null && coords.isAttached) {
-                                    coords.localToWindow(Offset(0f, box.center.y)).y
-                                } else {
-                                    pos.y
-                                }
-                                val lowerHalf = view.height > 0 && windowY > view.height * 0.5f
-                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                lookup.request = WordLookupRequest(
-                                    word = text.substring(start, end),
-                                    part = text.substring(partRange.first, partRange.last + 1),
-                                    owner = owner,
-                                    start = start,
-                                    end = end,
-                                    lowerHalf = lowerHalf
-                                )
-                            }
-                        }
-                    )
-                }
-        )
     }
+    val gestures: Modifier = if (listening && lookup != null) {
+        Modifier
+            .onGloballyPositioned { coords -> coordsHolder[0] = coords }
+            .pointerInput(text, lookup) {
+                detectTapGestures(
+                    onLongPress = { pos ->
+                        val layout = layoutHolder[0]
+                        val offset = if (layout != null && layout.layoutInput.text.length == text.length) pressOffset(layout, pos) else null
+                        val range = if (offset != null) DictionaryWords.wordRangeAt(text, offset) else null
+                        if (layout != null && offset != null && range != null) {
+                            val start = range.first
+                            val end = range.last + 1
+                            val partRange = DictionaryWords.wordRangeAt(text, offset, joinHyphens = false) ?: range
+                            val box = layout.getBoundingBox(start.coerceIn(0, text.length - 1))
+                            val coords = coordsHolder[0]
+                            val windowY = if (coords != null && coords.isAttached) {
+                                coords.localToWindow(Offset(0f, box.center.y)).y
+                            } else {
+                                pos.y
+                            }
+                            val lowerHalf = view.height > 0 && windowY > view.height * 0.5f
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            lookup.request = WordLookupRequest(
+                                word = text.substring(start, end),
+                                part = text.substring(partRange.first, partRange.last + 1),
+                                owner = owner,
+                                start = start,
+                                end = end,
+                                lowerHalf = lowerHalf
+                            )
+                        }
+                    }
+                )
+            }
+    } else {
+        Modifier
+    }
+    Text(
+        text = shown,
+        color = color,
+        fontFamily = fontFamily,
+        fontStyle = fontStyle,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        onTextLayout = { result ->
+            layoutHolder[0] = result
+            if (onLayout != null) onLayout(result)
+        },
+        modifier = modifier.then(gestures)
+    )
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -290,7 +297,7 @@ private fun WordMeaningDialog(palette: ThemePalette, request: WordLookupRequest,
         attempt += 1
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect { runCatching { dialogWindow?.setDimAmount(0.22f) } }
         val appear = remember { Animatable(if (calm) 1f else 0f) }

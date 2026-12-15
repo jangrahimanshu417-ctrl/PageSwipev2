@@ -61,22 +61,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -165,6 +164,10 @@ internal fun MorningReader(
     val anchor = remember { intArrayOf(if (initialScroll < 0) -initialScroll - 1 else 0) }
     val anchorFromBook = remember { booleanArrayOf(initialScroll < 0) }
     val pixelPlace = remember { intArrayOf(initialScroll.coerceAtLeast(0)) }
+    // v3.5: where each paragraph of the scrolling column sits, so the place converts exactly between the column and
+    // the open book when the screen folds, unfolds or turns; [refinedAt] is the scroll value the exact place was read at.
+    val paraCoords = remember(text) { arrayOfNulls<LayoutCoordinates>(text.paragraphs.size) }
+    val refinedAt = remember { intArrayOf(-1) }
 
     // v3.1.0: "Read it to me" reads the title, then the text; the sentence being read is softly highlighted
     // and kept in view.
@@ -247,7 +250,7 @@ internal fun MorningReader(
             fraction = f
             if (f > maxFraction) maxFraction = f
             if (!anchorFromBook[0]) {
-                anchor[0] = (f * textChars).roundToInt()
+                if (value != refinedAt[0]) anchor[0] = (f * textChars).roundToInt()
                 pixelPlace[0] = value
             }
             if (f >= 0.985f && !endReported[0]) {
@@ -299,7 +302,7 @@ internal fun MorningReader(
         if (s == TEXT_SIZE_DEFAULT) prefs.edit().remove(KEY_TEXT_SIZE).apply() else prefs.edit().putFloat(KEY_TEXT_SIZE, s).apply()
     }
 
-    Dialog(onDismissRequest = { finish() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FoldSafeDialog(onDismissRequest = { finish() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -332,12 +335,30 @@ internal fun MorningReader(
             } else {
                 // Portrait and narrow screens: the scrolling column, as before; back from the book it opens near the
                 // same text.
+                // v3.5: coming from the book, the column stays clear until it stands at the book's place (no jump).
+                val columnAlpha = remember { Animatable(if (anchorFromBook[0] && anchor[0] > 0) 0f else 1f) }
                 LaunchedEffect(Unit) {
                     if (anchorFromBook[0] && anchor[0] > 0) {
-                        val max = snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE && it > 0 }
-                        scroll.scrollTo((anchor[0].toFloat() / textChars.toFloat() * max.toFloat()).roundToInt().coerceIn(0, max))
+                        snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE }
+                        withFrameNanos { }
+                        // v3.5: to the paragraph that holds the book's place (the proportional guess only as a fallback).
+                        val exact = columnScrollForChar(text.paragraphs, paraCoords, viewport[0], scroll.value, anchor[0])
+                        val target = exact ?: (anchor[0].toFloat() / textChars.toFloat() * scroll.maxValue.toFloat()).roundToInt()
+                        if (scroll.maxValue in 1 until Int.MAX_VALUE) scroll.scrollTo(target.coerceIn(0, scroll.maxValue))
+                        refinedAt[0] = scroll.value
                     }
                     anchorFromBook[0] = false
+                    if (columnAlpha.value < 1f) columnAlpha.animateTo(1f, tween(durationMillis = if (calmMotion) 120 else 220))
+                    // v3.5: whenever the column comes to rest, the place is read exactly from the paragraph at its top.
+                    snapshotFlow { scroll.isScrollInProgress }.collect { moving ->
+                        if (!moving) {
+                            val c = columnCharAtTop(text.paragraphs, paraCoords, viewport[0])
+                            if (c != null) {
+                                anchor[0] = c
+                                refinedAt[0] = scroll.value
+                            }
+                        }
+                    }
                 }
                 Column(Modifier.fillMaxSize()) {
                     Row(
@@ -390,6 +411,7 @@ internal fun MorningReader(
                                 viewport[0] = c.positionInRoot().y
                                 viewport[1] = c.size.height.toFloat()
                             }
+                            .graphicsLayer { alpha = columnAlpha.value }
                     ) {
                         Column(
                             Modifier
@@ -444,6 +466,7 @@ internal fun MorningReader(
                                                 letterSpacing = 1.4.sp,
                                                 textAlign = TextAlign.Center,
                                                 modifier = Modifier
+                                                    .onPlaced { c -> paraCoords[index] = c }
                                                     .fillMaxWidth()
                                                     .padding(top = 18.dp, bottom = 14.dp)
                                             )
@@ -455,7 +478,8 @@ internal fun MorningReader(
                                                 state = readState,
                                                 palette = palette,
                                                 textSize = textSize,
-                                                onFollow = follow
+                                                onFollow = follow,
+                                                modifier = Modifier.onPlaced { c -> paraCoords[index] = c }
                                             )
                                         }
                                     }
@@ -542,6 +566,7 @@ private fun ReadAlongParagraph(
     palette: ThemePalette,
     textSize: Float,
     onFollow: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val local by remember(state, firstSentence, spans) {
         derivedStateOf {
@@ -549,38 +574,24 @@ private fun ReadAlongParagraph(
             if (spans != null && firstSentence >= 0 && c >= firstSentence && c < firstSentence + spans.size) c - firstSentence else -1
         }
     }
-    val spacing = Modifier.padding(bottom = (textSize * 0.75f).dp)
-    if (local < 0 || spans == null) {
-        LookupText(
-            text = paragraph,
-            color = palette.primaryText,
-            fontFamily = FontFamily.Serif,
-            fontSize = textSize.sp,
-            lineHeight = (textSize * 1.6f).sp,
-            modifier = spacing
-        )
-    } else {
-        val span = spans[local]
-        val wash = palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.22f else 0.18f)
-        val shown = remember(paragraph, span, wash) {
-            buildAnnotatedString {
-                this.append(paragraph)
-                if (span.first >= 0 && span.last < paragraph.length) {
-                    this.addStyle(SpanStyle(background = wash), span.first, span.last + 1)
-                }
-            }
-        }
-        val layoutHolder = remember { arrayOfNulls<TextLayoutResult>(1) }
-        val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
-        Text(
-            text = shown,
-            color = palette.primaryText,
-            fontFamily = FontFamily.Serif,
-            fontSize = textSize.sp,
-            lineHeight = (textSize * 1.6f).sp,
-            onTextLayout = { result -> layoutHolder[0] = result },
-            modifier = spacing.onGloballyPositioned { coords -> coordsHolder[0] = coords }
-        )
+    val spacing = modifier.padding(bottom = (textSize * 0.75f).dp)
+    val span: IntRange? = if (local >= 0 && spans != null) spans.getOrNull(local) else null
+    val layoutHolder = remember { arrayOfNulls<TextLayoutResult>(1) }
+    val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    // v3.5: one long-pressable text either way; the sentence being read is a wash on it (a word can be looked up
+    // while the voice reads).
+    LookupText(
+        text = paragraph,
+        color = palette.primaryText,
+        fontFamily = FontFamily.Serif,
+        fontSize = textSize.sp,
+        lineHeight = (textSize * 1.6f).sp,
+        modifier = if (span != null) spacing.onGloballyPositioned { coords -> coordsHolder[0] = coords } else spacing,
+        mark = span,
+        markColor = palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.22f else 0.18f),
+        onLayout = { result -> layoutHolder[0] = result }
+    )
+    if (span != null) {
         LaunchedEffect(local, paragraph) {
             withFrameNanos { }
             val coords = coordsHolder[0]
@@ -588,8 +599,8 @@ private fun ReadAlongParagraph(
             if (coords != null && coords.isAttached) {
                 val y = coords.positionInRoot().y
                 val len = layout?.layoutInput?.text?.length ?: 0
-                val top = if (layout != null && span.first < len) layout.getLineTop(layout.getLineForOffset(span.first)) else 0f
-                val bottom = if (layout != null && span.last < len) {
+                val top = if (layout != null && span.first >= 0 && span.first < len) layout.getLineTop(layout.getLineForOffset(span.first)) else 0f
+                val bottom = if (layout != null && span.last >= 0 && span.last < len) {
                     layout.getLineBottom(layout.getLineForOffset(span.last))
                 } else {
                     coords.size.height.toFloat()

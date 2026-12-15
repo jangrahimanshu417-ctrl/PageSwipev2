@@ -57,6 +57,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,9 +65,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -79,7 +82,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -554,6 +556,12 @@ internal fun PharmacyStoryReader(
     val anchorStory = remember { arrayOf(story.id) }
     val storyChars = remember(story.id) { story.paragraphs.sumOf { it.length + 1 }.coerceAtLeast(1) }
     val latestChars by rememberUpdatedState(storyChars)
+    // v3.5: where each paragraph of the scrolling column sits (and the column's top), so the place converts exactly
+    // between the column and the open book when the screen folds, unfolds or turns; [refinedAt] is the scroll value
+    // the exact place was read at.
+    val paraCoords = remember(story.id) { arrayOfNulls<LayoutCoordinates>(story.paragraphs.size) }
+    val columnTop = remember { floatArrayOf(0f) }
+    val refinedAt = remember { intArrayOf(-1) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumed by remember {
@@ -592,7 +600,7 @@ internal fun PharmacyStoryReader(
             val f = if (max <= 0) 1f else (value.toFloat() / max.toFloat()).coerceIn(0f, 1f)
             fraction = f
             if (f > maxFraction[0]) maxFraction[0] = f
-            if (!anchorFromBook[0]) anchor[0] = (f * latestChars).roundToInt()
+            if (!anchorFromBook[0] && value != refinedAt[0]) anchor[0] = (f * latestChars).roundToInt()
         }
     }
     LaunchedEffect(Unit) {
@@ -603,6 +611,7 @@ internal fun PharmacyStoryReader(
             anchorStory[0] = story.id
             anchor[0] = 0
             anchorFromBook[0] = false
+            refinedAt[0] = -1
         }
         scroll.scrollTo(0)
         fraction = 0f
@@ -697,7 +706,7 @@ internal fun PharmacyStoryReader(
         if (s == PHARMACY_TEXT_DEFAULT) prefs.edit().remove(PHARMACY_TEXT_KEY).apply() else prefs.edit().putFloat(PHARMACY_TEXT_KEY, s).apply()
     }
 
-    Dialog(onDismissRequest = { close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FoldSafeDialog(onDismissRequest = { close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize()) {
             if (!readerHidden) {
                 Box(
@@ -758,12 +767,34 @@ internal fun PharmacyStoryReader(
                     } else {
                         // Portrait and narrow screens: the scrolling column, as before. Coming back from the open book
                         // (a rotation), it scrolls to about the same place.
+                        // v3.5: coming from the book, the column stays clear until it stands at the book's place (no jump).
+                        val columnAlpha = remember { Animatable(if (anchorFromBook[0] && anchor[0] > 0) 0f else 1f) }
                         LaunchedEffect(Unit) {
                             if (anchorFromBook[0] && anchor[0] > 0) {
-                                val max = snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE && it > 0 }
-                                scroll.scrollTo((anchor[0].toFloat() / storyChars.toFloat() * max.toFloat()).roundToInt().coerceIn(0, max))
+                                snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE }
+                                withFrameNanos { }
+                                // v3.5: to the paragraph that holds the book's place (the proportional guess as a fallback).
+                                val exact = columnScrollForChar(story.paragraphs, paraCoords, columnTop[0], scroll.value, anchor[0])
+                                val target = exact ?: (anchor[0].toFloat() / storyChars.toFloat() * scroll.maxValue.toFloat()).roundToInt()
+                                if (scroll.maxValue in 1 until Int.MAX_VALUE) scroll.scrollTo(target.coerceIn(0, scroll.maxValue))
+                                refinedAt[0] = scroll.value
                             }
                             anchorFromBook[0] = false
+                            if (columnAlpha.value < 1f) columnAlpha.animateTo(1f, tween(durationMillis = if (calmMotion) 120 else 220))
+                        }
+                        // v3.5: whenever the column comes to rest, the place is read exactly from the paragraph at its top.
+                        LaunchedEffect(story.id) {
+                            val paragraphs = story.paragraphs
+                            val coords = paraCoords
+                            snapshotFlow { scroll.isScrollInProgress }.collect { moving ->
+                                if (!moving && !anchorFromBook[0]) {
+                                    val c = columnCharAtTop(paragraphs, coords, columnTop[0])
+                                    if (c != null) {
+                                        anchor[0] = c
+                                        refinedAt[0] = scroll.value
+                                    }
+                                }
+                            }
                         }
                         Column(Modifier.fillMaxSize()) {
                             Row(
@@ -848,6 +879,8 @@ internal fun PharmacyStoryReader(
                                 Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
+                                    .onGloballyPositioned { c -> columnTop[0] = c.positionInRoot().y }
+                                    .graphicsLayer { alpha = columnAlpha.value }
                             ) {
                                 Column(
                                     Modifier
@@ -900,7 +933,8 @@ internal fun PharmacyStoryReader(
                                                 story,
                                                 textSize,
                                                 calmMotion = calmMotion,
-                                                onShare = if (shareFeelingLabel != null) ({ sharing = true }) else null
+                                                onShare = if (shareFeelingLabel != null) ({ sharing = true }) else null,
+                                                paraCoords = paraCoords
                                             )
                                             Spacer(Modifier.height(30.dp))
                                             checkIn()
@@ -1008,6 +1042,7 @@ private fun PharmacyStoryBody(
     textSize: Float,
     calmMotion: Boolean = LocalRoomEffects.current.calmMotion,
     onShare: (() -> Unit)? = null,
+    paraCoords: Array<LayoutCoordinates?>? = null,
 ) {
     Text(
         text = story.title,
@@ -1033,14 +1068,15 @@ private fun PharmacyStoryBody(
     MorningOrnament(palette, Modifier.padding(vertical = 22.dp))
     // v2.9.0: long-press a word for its meaning (DictionaryCard.kt).
     WordLookupHost(palette) {
-        for (paragraph in story.paragraphs) {
+        for ((index, paragraph) in story.paragraphs.withIndex()) {
             LookupText(
                 text = paragraph,
                 color = palette.primaryText,
                 fontFamily = FontFamily.Serif,
                 fontSize = textSize.sp,
                 lineHeight = (textSize * 1.6f).sp,
-                modifier = Modifier.padding(bottom = (textSize * 0.8f).dp)
+                modifier = (if (paraCoords != null) Modifier.onPlaced { c -> if (index < paraCoords.size) paraCoords[index] = c } else Modifier)
+                    .padding(bottom = (textSize * 0.8f).dp)
             )
         }
     }

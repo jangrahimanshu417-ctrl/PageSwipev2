@@ -77,7 +77,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1213,7 +1212,7 @@ private fun PharmacyReadListDialog(
         out
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         // v3.4.0: on wide screens the list stays a comfortable reading column, centred on the page colour.
         Box(
             Modifier
@@ -1360,7 +1359,7 @@ private fun PharmFilterPill(palette: ThemePalette, label: String, selected: Bool
 
 @Composable
 private fun PharmacyWritingOverlay(palette: ThemePalette, feeling: PharmacyFeeling, calmMotion: Boolean, onCancel: () -> Unit) {
-    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FoldSafeDialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()

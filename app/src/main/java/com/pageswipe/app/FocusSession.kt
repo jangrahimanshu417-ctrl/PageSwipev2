@@ -71,7 +71,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -258,7 +257,7 @@ fun FocusSessionDialog(
     val twoCol = screen.isShortLandscape
     val ringSize = if (twoCol) (screen.heightDp - 96f).coerceIn(170f, 270f).dp else 270.dp
 
-    Dialog(
+    FoldSafeDialog(
         onDismissRequest = {
             when (phase) {
                 PHASE_RUNNING -> finish()

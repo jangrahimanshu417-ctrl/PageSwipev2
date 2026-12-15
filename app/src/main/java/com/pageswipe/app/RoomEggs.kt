@@ -64,7 +64,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
@@ -81,6 +80,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -298,14 +298,19 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
     var lanternLit by remember { mutableStateOf(false) }
     var cardOpen by remember { mutableStateOf(false) }
     val travel = widthPx + 2f * sizePx
+    // v3.5: on wide screens (unfolded, tablet, wide paintings) the bunny takes more hops of the same size and
+    // the same pace instead of a few giant leaps across the whole width.
+    val phoneTravel = with(density) { 411.dp.toPx() } + 2f * sizePx
+    val hopCount = max(HOP_COUNT, floor(HOP_COUNT * travel / phoneTravel + 0.5f))
+    val hopSeconds = HOP_SECONDS * hopCount / HOP_COUNT
     val calmX = widthPx * 0.30f
 
     fun hopX(e: Float): Float {
-        val p = (e / HOP_SECONDS).coerceIn(0f, 1f) * HOP_COUNT
+        val p = (e / hopSeconds).coerceIn(0f, 1f) * hopCount
         val i = floor(p)
         val u = p - i
         val ease = u * u * (3f - 2f * u)
-        return -sizePx + travel * (i + ease) / HOP_COUNT
+        return -sizePx + travel * (i + ease) / hopCount
     }
 
     LaunchedEffect(Unit) {
@@ -315,7 +320,7 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
             if (tapped) delay(1500L)
             fade.animateTo(0f, tween(450))
         } else {
-            snapshotFlow { clock.seconds >= HOP_SECONDS + (if (landAt.floatValue >= 0f) WAVE_SECONDS else 0f) }.first { it }
+            snapshotFlow { clock.seconds >= hopSeconds + (if (landAt.floatValue >= 0f) WAVE_SECONDS else 0f) }.first { it }
         }
         gone = true
     }
@@ -332,8 +337,8 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
             lanternX.floatValue = calmX - sizePx * 0.55f
         } else {
             val t = clock.seconds
-            val hopDur = HOP_SECONDS / HOP_COUNT
-            val land = min(ceil(t / hopDur) * hopDur, HOP_SECONDS)
+            val hopDur = hopSeconds / hopCount
+            val land = min(ceil(t / hopDur) * hopDur, hopSeconds)
             landAt.floatValue = land
             lanternX.floatValue = hopX(land) - sizePx * 0.55f
         }
@@ -384,9 +389,9 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
                             IntOffset(calmX.roundToInt(), 0)
                         } else {
                             val e = bunnyHopTime(clock.seconds, landAt.floatValue)
-                            val p = (e / HOP_SECONDS).coerceIn(0f, 1f) * HOP_COUNT
+                            val p = (e / hopSeconds).coerceIn(0f, 1f) * hopCount
                             val u = p - floor(p)
-                            val y = if (e >= HOP_SECONDS) 0f else -sin(u * PI.toFloat()) * hopPx
+                            val y = if (e >= hopSeconds) 0f else -sin(u * PI.toFloat()) * hopPx
                             IntOffset(hopX(e).roundToInt(), y.roundToInt())
                         }
                     }
@@ -395,7 +400,7 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
                         alpha = fade.value
                         if (!calmMotion) {
                             val e = bunnyHopTime(clock.seconds, landAt.floatValue)
-                            val p = (e / HOP_SECONDS).coerceIn(0f, 1f) * HOP_COUNT
+                            val p = (e / hopSeconds).coerceIn(0f, 1f) * hopCount
                             val air = sin((p - floor(p)) * PI.toFloat())
                             scaleY = 0.93f + 0.11f * air
                             scaleX = 1.05f - 0.07f * air
@@ -685,7 +690,7 @@ fun AnshConstellationMoment(calmMotion: Boolean, onDone: () -> Unit) {
     val look = remember { SkyLook(true) }
     val totalSec = total / 1000f
 
-    Dialog(
+    FoldSafeDialog(
         onDismissRequest = { finishing = true },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {

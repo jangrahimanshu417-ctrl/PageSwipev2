@@ -66,7 +66,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
@@ -294,7 +293,7 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
     val ink = Color(0xFFF4ECDD)
     val gold = lerp(palette.accentHighlight, palette.accentGold, 0.35f)
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         // v2.7.3: some phones and tablets don't hand a dialog its system-bar sizes, so the buttons slid under the
         // gesture bar. Use the real insets when present, and never less than a comfortable minimum.
         val density = LocalDensity.current

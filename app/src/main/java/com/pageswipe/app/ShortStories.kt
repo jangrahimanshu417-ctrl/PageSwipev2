@@ -14,6 +14,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -192,7 +193,8 @@ fun ShortStoryCard(
     var entry by remember { mutableStateOf<StoryEntry?>(null) }
     var text by remember { mutableStateOf<MorningText?>(null) }
     var loadFailed by remember { mutableStateOf(false) }
-    var reading by remember { mutableStateOf(false) }
+    // v3.5: an open story stays open if Android recreates the screen.
+    var reading by rememberSaveable { mutableStateOf(false) }
     var readToday by remember { mutableStateOf(false) }
     var openCount by remember { mutableIntStateOf(0) }
 

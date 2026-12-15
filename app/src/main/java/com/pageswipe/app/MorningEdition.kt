@@ -48,7 +48,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -59,7 +58,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -180,8 +178,9 @@ fun MorningEditionDialog(
     onOpenPharmacy: (() -> Unit)? = null
 ) {
     val dateLabel = remember { MorningEditionDay.dateLabel() }
-    val twoColumns = LocalConfiguration.current.screenWidthDp >= 840
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // v3.5: wide screens (the foldable's inner screen, tablets in both orientations) set two newspaper columns.
+    val twoColumns = LocalScreenShape.current.isWide
+    FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val entrance = remember { Animatable(if (calmMotion) 1f else 0f) }
         LaunchedEffect(Unit) {
             if (!calmMotion) entrance.animateTo(1f, tween(durationMillis = 900, easing = FastOutSlowInEasing))
@@ -293,28 +292,23 @@ fun MorningEditionDialog(
                             DictionarySettingsRow(palette = palette, modifier = Modifier.fillMaxWidth())
                         }
                     }
-                    if (twoColumns) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(28.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                                serialSection()
-                                storySection()
-                            }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                                pharmacySection()
-                                timeSection()
-                                dictionarySection()
-                            }
+                    // v3.5: the same two columns side by side or stacked (never a different tree), so an open serial or
+                    // story, and its reading place, stay open through a fold, an unfold or a rotation.
+                    AdaptiveColumns(
+                        sideBySide = twoColumns,
+                        gap = 28.dp,
+                        stackGap = 18.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                            serialSection()
+                            storySection()
                         }
-                    } else {
-                        serialSection()
-                        storySection()
-                        pharmacySection()
-                        timeSection()
-                        dictionarySection()
+                        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                            pharmacySection()
+                            timeSection()
+                            dictionarySection()
+                        }
                     }
 
                     GoldButton(

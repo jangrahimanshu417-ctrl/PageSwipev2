@@ -104,7 +104,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.delay
@@ -300,7 +299,7 @@ fun RateBookVibeDialog(
         }
     }
 
-    Dialog(
+    FoldSafeDialog(
         onDismissRequest = { if (!sealing) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {

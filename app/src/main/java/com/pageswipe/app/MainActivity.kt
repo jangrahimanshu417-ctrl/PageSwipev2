@@ -1,6 +1,7 @@
 package com.pageswipe.app
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Paint
@@ -198,6 +199,7 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyOrientationPolicy(resources.configuration)
         enableEdgeToEdge()
         ReadingReminder.ensureChannel(this)
         val freshOpen = savedInstanceState == null
@@ -228,9 +230,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             val config = LocalConfiguration.current
-            val layoutInfo by WindowInfoTracker.getOrCreate(this)
-                .windowLayoutInfo(this)
-                .collectAsState(initial = null)
+            // v3.5: one flow for the whole session (a new flow per recomposition restarted the collection).
+            val layoutFlow = remember { WindowInfoTracker.getOrCreate(this).windowLayoutInfo(this) }
+            val layoutInfo by layoutFlow.collectAsState(initial = null)
             val foldingFeature = layoutInfo?.displayFeatures
                 ?.filterIsInstance<FoldingFeature>()
                 ?.firstOrNull()
@@ -261,12 +263,31 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        // v3.5: a fold / unfold can move between a phone-sized and a tablet-sized screen.
+        applyOrientationPolicy(newConfig)
         val night = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
         if (night != lastNightMode) {
             lastNightMode = night
             enableEdgeToEdge()
             applySystemBarIcons()
         }
+    }
+
+    /**
+     * v3.5: bar phones, and a foldable's cover screen (smallest width under 600 dp), stay upright: Leafwhirl reads
+     * best that way. Tablets and unfolded foldables (600 dp and wider) turn freely, as does any split-screen window.
+     * Checked at start and after every configuration change (fold, unfold); only set when it differs, so it never
+     * loops. Not in the manifest: a fixed lock there would hold the inner screen too.
+     */
+    private fun applyOrientationPolicy(config: Configuration) {
+        val sw = config.smallestScreenWidthDp
+        if (sw == Configuration.SMALLEST_SCREEN_WIDTH_DP_UNDEFINED) return
+        val want = if (sw < 600 && !isInMultiWindowMode) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (requestedOrientation != want) requestedOrientation = want
     }
 
     /** Remembers the resting bar-icon colours and, while the opening plays, shows light icons over it. */
@@ -413,7 +434,8 @@ fun PageSwipeV14App(
         tasteReady = true
     }
 
-    var activeTab by remember { mutableIntStateOf(0) }
+    // v3.5: the open tab survives anything that recreates the screen.
+    var activeTab by rememberSaveable { mutableIntStateOf(0) }
     var discoveryCycle by remember { mutableIntStateOf(0) }
     var isRefreshingDeck by remember { mutableStateOf(false) }
     // v2.8.2 discovery: the latest dealt cards (deck first, then the For You rows) and whether a deal is running.

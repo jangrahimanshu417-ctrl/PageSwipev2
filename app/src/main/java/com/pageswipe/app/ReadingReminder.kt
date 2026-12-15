@@ -57,7 +57,6 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -632,7 +631,7 @@ fun ReadingReminderDialog(
 
     val blocked = draft.anyOn() && (denied || !ReadingReminder.notificationsAllowed(context))
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -878,7 +877,7 @@ private fun NotifyTimeDialog(
     // v3.4: a short landscape window (phone held sideways) gets the side-by-side clock, in a wider card.
     val screen = LocalScreenShape.current
     val sideways = screen.isLandscape && screen.height != HeightClass.EXPANDED && screen.widthDp >= 600f
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val shape = RoundedCornerShape(24.dp)
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(

@@ -68,7 +68,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -238,7 +237,7 @@ private fun easeOut(x: Float): Float = 1f - (1f - x) * (1f - x) * (1f - x)
 @Composable
 fun DesignerSignatureMoment(palette: ThemePalette, calmMotion: Boolean, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    Dialog(
+    FoldSafeDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
