@@ -41,8 +41,10 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TimePickerLayoutType
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,6 +63,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.Duration
@@ -410,22 +415,25 @@ object ReadingReminder {
  * date with a step coprime to the list size, so a list of N lines never repeats within N days.
  */
 object EveningLines {
+    /** v3.5.2: an invitation, never a check-up ("Did you read today?" read as a quiz about missed days). */
+    private const val EVENING_TITLE = "A quiet page or two tonight"
+
     private val PAGE_LINES: List<String> = listOf(
         "{title} left a candle on for you. Page {page} is waiting.",
         "Ten quiet minutes with {title} tonight? You're on page {page}.",
         "Page {page} of {title} has kept your place all day.",
-        "Your bookmark in {title} is wondering where you went. Page {page}, whenever you're ready.",
+        "Your bookmark in {title} is keeping page {page} warm, whenever you're ready.",
         "One more chapter of {title}? Page {page} is right where you left it.",
         "The kettle's on, the lamp is low, and {title} is open at page {page}.",
-        "Did you read today? {title} is waiting on page {page}.",
+        "{title} is open at page {page}, if tonight feels like a reading night.",
         "Plot twist: page {page} of {title} turns much faster with you there.",
-        "{title} has been very patient. Page {page}, a few minutes, no pressure.",
+        "{title} is in no hurry. Page {page}, a few minutes, no pressure.",
         "A gentle evening for page {page} of {title}?",
         "Your reading chair called. It says {title}, page {page}.",
         "Before the screen goes dark: {title}, page {page}, five minutes?",
         "The characters in {title} are frozen mid-sentence on page {page}. Rescue them?",
         "Slow down with {title} tonight. Page {page} is a soft place to land.",
-        "Did {title} get a moment today? Page {page} still has your name on it.",
+        "Page {page} of {title} still has your name on it.",
         "Tea, a blanket, and page {page} of {title}. That's the whole plan.",
         "{title} saved you a seat at page {page}.",
         "A page or two of {title} counts. You're on {page}.",
@@ -433,7 +441,7 @@ object EveningLines {
         "The best part of today might be on page {page} of {title}.",
         "Quiet house, warm light, {title} at page {page}. Shall we?",
         "Somebody folded the corner of page {page} in {title}. (It was you.)",
-        "Five minutes with {title} beats five more minutes of scrolling. Page {page} awaits.",
+        "Five quiet minutes with {title} could be a lovely way to end the day. Page {page} awaits.",
         "Let the day end gently: {title}, from page {page}.",
         "{title} would like a word. Several, actually, starting on page {page}.",
         "No rush, no goals. Just {title} and page {page}, if you feel like it.",
@@ -449,7 +457,7 @@ object EveningLines {
         "Ten quiet minutes with {title} tonight?",
         "{title} is on your desk. Open it for a page or two?",
         "{title} left a candle on for you.",
-        "Did you read today? {title} is waiting.",
+        "{title} is right where you left it, whenever you'd like it.",
         "Tea, a blanket, and {title}. That's the whole plan.",
         "{title} saved you a seat.",
         "A gentle evening for a few pages of {title}?",
@@ -483,20 +491,20 @@ object EveningLines {
         "Your Daily Serial is ready: {serial}, part {part}. A small, perfect dose.",
         "{serial} continues tonight with part {part}. Curl up?",
         "Five minutes, one instalment: part {part} of {serial}.",
-        "Did you read today? Part {part} of {serial} takes about five minutes.",
+        "Part {part} of {serial} takes about five minutes, if you fancy it.",
         "The next part of {serial} is warm and waiting. Part {part}, whenever you're ready."
     )
 
     private val STORY_LINES: List<String> = listOf(
         "Today's short story, {story}, is waiting. One sitting, one cup of tea.",
-        "Did you read today? {story} is short enough for tonight.",
+        "{story} is short enough for tonight, if you'd like it.",
         "A whole story before bed: {story}.",
         "Tonight's tiny escape: {story}, today's short story."
     )
 
     private val GENERIC_LINES: List<String> = listOf(
         "A few minutes with a book tonight? Your reading room is lit.",
-        "Did you read today? A handful of picks are waiting on For You.",
+        "A handful of picks are waiting on For You, whenever you'd like a look.",
         "Tonight could be page one of something good.",
         "Your reading room is quiet and the lamp is on. A few pages?"
     )
@@ -520,19 +528,19 @@ object EveningLines {
         }
         if (hasBook) {
             val text = if (page > 0) fill(pick(PAGE_LINES, day), title, page) else fill(pick(TITLE_LINES, day), title, page)
-            return DailyNote("Did you read today?", text, listOf(text), opensMorning = false)
+            return DailyNote(EVENING_TITLE, text, listOf(text), opensMorning = false)
         }
         if (serial != null) {
             val text = pick(SERIAL_LINES, day).replace("{serial}", serial.first).replace("{part}", serial.second.toString())
-            return DailyNote("Did you read today?", text, listOf(text), opensMorning = true)
+            return DailyNote(EVENING_TITLE, text, listOf(text), opensMorning = true)
         }
         if (story != null) {
             val name = if (story.second.isNotBlank()) "${story.first} by ${story.second}" else story.first
             val text = pick(STORY_LINES, day).replace("{story}", name)
-            return DailyNote("Did you read today?", text, listOf(text), opensMorning = true)
+            return DailyNote(EVENING_TITLE, text, listOf(text), opensMorning = true)
         }
         val text = pick(GENERIC_LINES, day)
-        return DailyNote("Did you read today?", text, listOf(text), opensMorning = false)
+        return DailyNote(EVENING_TITLE, text, listOf(text), opensMorning = false)
     }
 
     private fun fill(line: String, title: String, page: Int): String =
@@ -584,14 +592,22 @@ class ReadingReminderReceiver : BroadcastReceiver() {
     }
 }
 
-/** Alarms are cleared by a reboot (and may be by an app update); put the daily ones back. */
+/**
+ * Alarms are cleared by a reboot (and may be by an app update); put the daily ones back. The alarms are set for
+ * an absolute instant, so a clock or time-zone change re-aims them at the reader's local time too.
+ */
 class ReadingReminderBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            ReadingReminder.rescheduleFromPrefs(context)
+        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED
+        ) {
+            val app = context.applicationContext
+            ReadingReminder.rescheduleFromPrefs(app)
             // v2.7: Lock Screen Line's quiet daily alarm (only when the reader turned it on).
-            LockScreenLine.rescheduleFromPrefs(context)
+            LockScreenLine.rescheduleFromPrefs(app)
+            // v3.5.2: Today's dose renews a few minutes after local midnight (only when the widget is placed).
+            TodaysDoseWidget.refreshIfStale(app)
         }
     }
 }
@@ -617,10 +633,25 @@ fun ReadingReminderDialog(
         morningPreview = withContext(Dispatchers.IO) { runCatching { ReadingReminder.morningNote(context, preview = true) }.getOrNull() }
         eveningPreview = withContext(Dispatchers.IO) { runCatching { ReadingReminder.eveningNote(context) }.getOrNull() }
     }
+    // Bumped by the permission answer and by coming back from Android's settings, so the "notifications are off"
+    // note is re-checked then (a grant leaves [denied] false → false, which alone would not recompose).
+    var permissionTick by remember { mutableIntStateOf(0) }
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         denied = !granted
+        permissionTick++
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (ReadingReminder.notificationsAllowed(context)) denied = false
+                permissionTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun askIfNeeded() {
@@ -629,7 +660,7 @@ fun ReadingReminderDialog(
         }
     }
 
-    val blocked = draft.anyOn() && (denied || !ReadingReminder.notificationsAllowed(context))
+    val blocked = draft.anyOn() && permissionTick >= 0 && (denied || !ReadingReminder.notificationsAllowed(context))
 
     FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(

@@ -426,8 +426,8 @@ class ReadingDnaPersonaTest {
 
     /** Calls slow books too slow: fast picks from untried genres beat slow ones. */
     @Test
-    fun tooSlowHater() = assertPersona(
-        "tooSlowHater",
+    fun briskPaceReader() = assertPersona(
+        "briskPaceReader",
         listOf(
             rated("thriller_0", ShelfVibe.LOVED, days = 10),
             rated("thriller_1", ShelfVibe.LOVED, days = 10),
@@ -691,5 +691,62 @@ class ReadingDnaPersonaTest {
         assertTrue(acc.ready)
         assertEquals(50, acc.keptPercent)
         assertFalse(DnaAccuracy.of(books.take(2)).ready)
+    }
+
+    // ---- v3.5.2: Year in Books across the year boundary, garbled taste codes ----------------------
+
+    private fun finishedOn(id: String, date: java.time.LocalDate): BookVolume =
+        catalogue().first { it.id == id }.copy(
+            vibe = ShelfVibe.GOOD,
+            // Midday local time, so no time zone or DST shift can move it to another day.
+            finishedAt = date.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() + 12L * 3_600_000L
+        )
+
+    @Test
+    fun yearInBooksKeepsLastYearUntilSomethingIsFinishedInJanuary() {
+        val books = listOf(finishedOn("fantasy_0", java.time.LocalDate.of(2026, 12, 20)))
+        assertEquals(2026, YearInBooksEngine.storyYear(books, java.time.LocalDate.of(2026, 12, 31)))
+        assertEquals(2026, YearInBooksEngine.storyYear(books, java.time.LocalDate.of(2027, 1, 1)))
+        assertEquals(1, YearInBooksEngine.compute(books, 2026).finished.size)
+        val newYear = books + finishedOn("thriller_0", java.time.LocalDate.of(2027, 1, 3))
+        assertEquals(2027, YearInBooksEngine.storyYear(newYear, java.time.LocalDate.of(2027, 1, 4)))
+        assertEquals(2027, YearInBooksEngine.storyYear(books, java.time.LocalDate.of(2027, 2, 1)))
+        assertEquals(2027, YearInBooksEngine.storyYear(emptyList(), java.time.LocalDate.of(2027, 1, 1)))
+    }
+
+    @Test
+    fun yearInBooksCountsFocusOnlyDaysAndSurvivesCorruptDays() {
+        val day = java.time.LocalDate.of(2026, 3, 1).toEpochDay()
+        val b = catalogue().first().copy(
+            readingLog = listOf(
+                ReadingLogEntry(day = day, pages = 10),
+                ReadingLogEntry(day = day + 1, pages = 0, focusMinutes = 20),
+                ReadingLogEntry(day = day + 2, pages = 5),
+                ReadingLogEntry(day = Long.MAX_VALUE / 2, pages = 3)
+            )
+        )
+        val s = YearInBooksEngine.compute(listOf(b), 2026)
+        assertEquals(3, s.readingDays)
+        assertEquals(3, s.longestStreak)
+        assertEquals(15, s.pagesLogged)
+    }
+
+    @Test
+    fun garbledOrHostileTasteCodesNeverCrash() {
+        val v = TasteVector(FloatArray(9) { 0.5f }, FloatArray(3) { -0.3f }, FloatArray(4) { 1f }, intArrayOf(10, 20, 30, 40, 50), 12)
+        val code = TasteCode.encode(v)
+        assertEquals(12, TasteCode.decode("Here is mine: $code, enjoy!")?.signals)
+        val samples = ArrayList<String>()
+        samples += listOf("", "PS1-", "PS1-" + "A".repeat(21), "PS1-" + "!".repeat(22), "ps1-" + "_".repeat(22), "x".repeat(5000), "\u0000PS1-\uFFFF")
+        val alphabet = "AZaz09-_"
+        for (i in 4 until code.length) alphabet.forEach { c -> samples += code.substring(0, i) + c + code.substring(i + 1) }
+        samples.forEach { raw ->
+            val d = TasteCode.decode(raw)
+            if (d != null) {
+                assertTrue(d.genres.all { it in -1f..1f } && d.paces.all { it in -1f..1f } && d.moods.all { it in -1f..1f })
+                assertTrue(d.traits.size == 5 && d.traits.all { it in 0..100 } && d.signals in 0..255)
+            }
+        }
+        assertNull(TasteCode.decode("PS1-" + "!".repeat(22)))
     }
 }

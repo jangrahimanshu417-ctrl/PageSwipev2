@@ -428,7 +428,7 @@ private fun FocusSetup(
                 Text("Do Not Disturb while I read", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.primaryText)
                 Text(
                     when {
-                        dndGranted -> "Only priority calls and alarms come through. Your usual setting returns when the session ends."
+                        dndGranted -> "Only priority calls and alarms come through. Your own setting comes back when the session ends."
                         dndAsked -> "Leafwhirl needs Do Not Disturb access for this. Turn it on to open Android's settings, or read without it."
                         else -> "Leafwhirl will ask Android for Do Not Disturb access once."
                     },
@@ -636,7 +636,7 @@ private fun FocusRunning(
             )
         }
         Text(
-            if (dndOn) "Do Not Disturb is on. Your usual setting returns when you finish." else "The screen stays awake while you read.",
+            if (dndOn) "Do Not Disturb is on. Your own setting comes back when you finish." else "The screen stays awake while you read.",
             fontSize = 11.sp,
             lineHeight = 15.sp,
             color = palette.secondaryText,

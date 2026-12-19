@@ -49,10 +49,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.sin
 import kotlin.math.PI
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
@@ -85,7 +84,7 @@ object BlindDate {
         val author = book.author.trim()
         if (author.length >= 4) premise = premise.replace(author, "the author", ignoreCase = true)
         if (premise.length <= maxChars) return premise
-        val cut = premise.take(maxChars)
+        val cut = SynopsisText.safeTake(premise, maxChars)
         val lastSpace = cut.lastIndexOf(' ')
         return (if (lastSpace > maxChars / 2) cut.take(lastSpace) else cut).trimEnd(',', ';', ':', '.', ' ') + "…"
     }
@@ -152,79 +151,92 @@ private val KraftDark = Color(0xFF8E6A43)
 private val TwineLight = Color(0xFFEDE3CB)
 private val TwineDark = Color(0xFFB9A57E)
 
-private fun DrawScope.drawKraftSheet(seed: Int) {
-    val w = size.width
-    val h = size.height
-    drawRect(Brush.linearGradient(listOf(KraftLight, KraftMid, KraftDark), start = Offset(0f, 0f), end = Offset(w, h)))
-    val rng = java.util.Random(seed.toLong())
-    // Fibres: short, slightly angled strokes in light and dark tones.
-    val fibres = ((w * h) / 900f).toInt().coerceIn(60, 260)
-    for (i in 0 until fibres) {
-        val x = rng.nextFloat() * w
-        val y = rng.nextFloat() * h
-        val len = 4f + rng.nextFloat() * 14f
-        val ang = (rng.nextFloat() - 0.5f) * 1.2f
-        val light = rng.nextBoolean()
-        drawLine(
-            color = if (light) Color(0xFFE3C79E).copy(alpha = 0.35f) else Color(0xFF6E4E2E).copy(alpha = 0.22f),
-            start = Offset(x, y),
-            end = Offset(x + len * kotlin.math.cos(ang), y + len * kotlin.math.sin(ang)),
-            strokeWidth = 0.6f + rng.nextFloat() * 0.8f
-        )
-    }
-    // Speckles.
-    for (i in 0 until fibres / 2) {
-        drawCircle(
-            color = Color(0xFF5A3E22).copy(alpha = 0.12f + rng.nextFloat() * 0.12f),
-            radius = 0.5f + rng.nextFloat() * 1.1f,
-            center = Offset(rng.nextFloat() * w, rng.nextFloat() * h)
-        )
-    }
-    // Soft folds / creases.
-    drawLine(Color.White.copy(alpha = 0.10f), Offset(0f, h * 0.18f), Offset(w, h * 0.30f), strokeWidth = 2f)
-    drawLine(Color.Black.copy(alpha = 0.08f), Offset(0f, h * 0.19f), Offset(w, h * 0.31f), strokeWidth = 1f)
-    drawLine(Color.White.copy(alpha = 0.08f), Offset(w * 0.12f, h), Offset(w * 0.88f, h * 0.62f), strokeWidth = 2f)
-    // Edge shading so it reads as a wrapped parcel.
-    drawRect(
-        Brush.horizontalGradient(
-            0f to Color.Black.copy(alpha = 0.22f),
-            0.08f to Color.Transparent,
-            0.92f to Color.Transparent,
-            1f to Color.Black.copy(alpha = 0.18f)
-        )
+private val FibreLight = Color(0xFFE3C79E).copy(alpha = 0.35f)
+private val FibreDark = Color(0xFF6E4E2E).copy(alpha = 0.22f)
+private val Speckle = Color(0xFF5A3E22)
+private val TornCore = Color(0xFFEBD9B8).copy(alpha = 0.9f)
+private val TornFibre = Color(0xFF7A5734).copy(alpha = 0.35f)
+private val TwineDarkStroke = Stroke(width = 4f, cap = StrokeCap.Round)
+private val TwineLightStroke = Stroke(width = 2f, cap = StrokeCap.Round)
+private val TailDarkStroke = Stroke(width = 3.6f, cap = StrokeCap.Round)
+private val TailLightStroke = Stroke(width = 1.8f, cap = StrokeCap.Round)
+private val TornCoreStroke = Stroke(width = 3f)
+private val TornFibreStroke = Stroke(width = 1f)
+
+/**
+ * Everything about one parcel that depends only on its size and seed (fibres, speckles, bow, tear line),
+ * built once per size so the 720 ms tear draws without allocating or re-rolling random numbers each frame.
+ * The random sequence is the same as before, so the paper looks exactly as it did.
+ */
+private class KraftArt(val w: Float, val h: Float, seed: Int) {
+    val sheet: Brush = Brush.linearGradient(listOf(KraftLight, KraftMid, KraftDark), start = Offset(0f, 0f), end = Offset(w, h))
+    val edgeShade: Brush = Brush.horizontalGradient(
+        0f to Color.Black.copy(alpha = 0.22f),
+        0.08f to Color.Transparent,
+        0.92f to Color.Transparent,
+        1f to Color.Black.copy(alpha = 0.18f)
     )
-}
+    val fibreCount: Int = ((w * h) / 900f).toInt().coerceIn(60, 260)
+    /** Per fibre: x0, y0, x1, y1, stroke width, 1 = light / 0 = dark. */
+    val fibres = FloatArray(fibreCount * 6)
+    /** Per speckle: alpha, radius, x, y. */
+    val speckles = FloatArray((fibreCount / 2) * 4)
+    val knot = Offset(w * 0.5f, h * 0.36f)
+    val dash: PathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 3f), 0f)
+    private val bowSize = minOf(w, h) * 0.16f
+    val knotOuter = bowSize * 0.22f
+    val knotInner = bowSize * 0.15f
+    val leftLoop: Path = bowLoop(-1f)
+    val rightLoop: Path = bowLoop(1f)
+    val leftTail: Path = bowTail(-1f)
+    val rightTail: Path = bowTail(1f)
+    val leftHalf: Path
+    val rightHalf: Path
+    val tearEdge: Path
 
-private fun DrawScope.drawTwine(knot: Offset) {
-    val w = size.width
-    val h = size.height
-    val dash = PathEffect.dashPathEffect(floatArrayOf(5f, 3f), 0f)
-    // Vertical and horizontal runs (two strands each).
-    for (d in listOf(-1.8f, 1.8f)) {
-        drawLine(TwineDark, Offset(knot.x + d, 0f), Offset(knot.x + d, h), strokeWidth = 2.4f)
-        drawLine(TwineLight, Offset(knot.x + d, 0f), Offset(knot.x + d, h), strokeWidth = 1.4f, pathEffect = dash)
-        drawLine(TwineDark, Offset(0f, knot.y + d), Offset(w, knot.y + d), strokeWidth = 2.4f)
-        drawLine(TwineLight, Offset(0f, knot.y + d), Offset(w, knot.y + d), strokeWidth = 1.4f, pathEffect = dash)
-    }
-}
-
-private fun DrawScope.drawBow(knot: Offset) {
-    val s = size.minDimension * 0.16f
-    // Loops.
-    for (dir in listOf(-1f, 1f)) {
-        rotate(degrees = dir * -18f, pivot = knot) {
-            val loop = Path().apply {
-                moveTo(knot.x, knot.y)
-                cubicTo(knot.x + dir * s * 0.6f, knot.y - s * 0.9f, knot.x + dir * s * 1.5f, knot.y - s * 0.5f, knot.x + dir * s * 1.25f, knot.y)
-                cubicTo(knot.x + dir * s * 1.5f, knot.y + s * 0.5f, knot.x + dir * s * 0.6f, knot.y + s * 0.6f, knot.x, knot.y)
-            }
-            drawPath(loop, color = TwineDark, style = Stroke(width = 4f, cap = StrokeCap.Round))
-            drawPath(loop, color = TwineLight, style = Stroke(width = 2f, cap = StrokeCap.Round))
+    init {
+        val rng = java.util.Random(seed.toLong())
+        for (i in 0 until fibreCount) {
+            val x = rng.nextFloat() * w
+            val y = rng.nextFloat() * h
+            val len = 4f + rng.nextFloat() * 14f
+            val ang = (rng.nextFloat() - 0.5f) * 1.2f
+            val light = rng.nextBoolean()
+            val o = i * 6
+            fibres[o] = x
+            fibres[o + 1] = y
+            fibres[o + 2] = x + len * kotlin.math.cos(ang)
+            fibres[o + 3] = y + len * kotlin.math.sin(ang)
+            fibres[o + 4] = 0.6f + rng.nextFloat() * 0.8f
+            fibres[o + 5] = if (light) 1f else 0f
+        }
+        for (i in 0 until fibreCount / 2) {
+            val o = i * 4
+            speckles[o] = 0.12f + rng.nextFloat() * 0.12f
+            speckles[o + 1] = 0.5f + rng.nextFloat() * 1.1f
+            speckles[o + 2] = rng.nextFloat() * w
+            speckles[o + 3] = rng.nextFloat() * h
+        }
+        val pts = tearPoints(w, h, seed)
+        leftHalf = halfPath(pts, w, h, left = true)
+        rightHalf = halfPath(pts, w, h, left = false)
+        tearEdge = Path().apply {
+            pts.forEachIndexed { i, o -> if (i == 0) moveTo(o.x, o.y) else lineTo(o.x, o.y) }
         }
     }
-    // Tails.
-    for (dir in listOf(-1f, 1f)) {
-        val tail = Path().apply {
+
+    private fun bowLoop(dir: Float): Path {
+        val s = bowSize
+        return Path().apply {
+            moveTo(knot.x, knot.y)
+            cubicTo(knot.x + dir * s * 0.6f, knot.y - s * 0.9f, knot.x + dir * s * 1.5f, knot.y - s * 0.5f, knot.x + dir * s * 1.25f, knot.y)
+            cubicTo(knot.x + dir * s * 1.5f, knot.y + s * 0.5f, knot.x + dir * s * 0.6f, knot.y + s * 0.6f, knot.x, knot.y)
+        }
+    }
+
+    private fun bowTail(dir: Float): Path {
+        val s = bowSize
+        return Path().apply {
             moveTo(knot.x, knot.y)
             cubicTo(
                 knot.x + dir * s * 0.2f, knot.y + s * 0.5f,
@@ -232,11 +244,72 @@ private fun DrawScope.drawBow(knot: Offset) {
                 knot.x + dir * s * 0.9f, knot.y + s * 1.5f
             )
         }
-        drawPath(tail, color = TwineDark, style = Stroke(width = 3.6f, cap = StrokeCap.Round))
-        drawPath(tail, color = TwineLight, style = Stroke(width = 1.8f, cap = StrokeCap.Round))
     }
-    drawCircle(TwineDark, radius = s * 0.22f, center = knot)
-    drawCircle(TwineLight, radius = s * 0.15f, center = knot)
+}
+
+private fun DrawScope.drawKraftSheet(art: KraftArt) {
+    val w = art.w
+    val h = art.h
+    drawRect(art.sheet)
+    // Fibres: short, slightly angled strokes in light and dark tones.
+    val f = art.fibres
+    for (i in 0 until art.fibreCount) {
+        val o = i * 6
+        drawLine(
+            color = if (f[o + 5] > 0.5f) FibreLight else FibreDark,
+            start = Offset(f[o], f[o + 1]),
+            end = Offset(f[o + 2], f[o + 3]),
+            strokeWidth = f[o + 4]
+        )
+    }
+    // Speckles.
+    val sp = art.speckles
+    for (i in 0 until art.fibreCount / 2) {
+        val o = i * 4
+        drawCircle(color = Speckle.copy(alpha = sp[o]), radius = sp[o + 1], center = Offset(sp[o + 2], sp[o + 3]))
+    }
+    // Soft folds / creases.
+    drawLine(Color.White.copy(alpha = 0.10f), Offset(0f, h * 0.18f), Offset(w, h * 0.30f), strokeWidth = 2f)
+    drawLine(Color.Black.copy(alpha = 0.08f), Offset(0f, h * 0.19f), Offset(w, h * 0.31f), strokeWidth = 1f)
+    drawLine(Color.White.copy(alpha = 0.08f), Offset(w * 0.12f, h), Offset(w * 0.88f, h * 0.62f), strokeWidth = 2f)
+    // Edge shading so it reads as a wrapped parcel.
+    drawRect(art.edgeShade)
+}
+
+private fun DrawScope.drawTwine(art: KraftArt) {
+    val w = art.w
+    val h = art.h
+    val knot = art.knot
+    // Vertical and horizontal runs (two strands each).
+    var k = 0
+    while (k < 2) {
+        val d = if (k == 0) -1.8f else 1.8f
+        drawLine(TwineDark, Offset(knot.x + d, 0f), Offset(knot.x + d, h), strokeWidth = 2.4f)
+        drawLine(TwineLight, Offset(knot.x + d, 0f), Offset(knot.x + d, h), strokeWidth = 1.4f, pathEffect = art.dash)
+        drawLine(TwineDark, Offset(0f, knot.y + d), Offset(w, knot.y + d), strokeWidth = 2.4f)
+        drawLine(TwineLight, Offset(0f, knot.y + d), Offset(w, knot.y + d), strokeWidth = 1.4f, pathEffect = art.dash)
+        k += 1
+    }
+}
+
+private fun DrawScope.drawBow(art: KraftArt) {
+    val knot = art.knot
+    // Loops.
+    rotate(degrees = 18f, pivot = knot) {
+        drawPath(art.leftLoop, color = TwineDark, style = TwineDarkStroke)
+        drawPath(art.leftLoop, color = TwineLight, style = TwineLightStroke)
+    }
+    rotate(degrees = -18f, pivot = knot) {
+        drawPath(art.rightLoop, color = TwineDark, style = TwineDarkStroke)
+        drawPath(art.rightLoop, color = TwineLight, style = TwineLightStroke)
+    }
+    // Tails.
+    drawPath(art.leftTail, color = TwineDark, style = TailDarkStroke)
+    drawPath(art.leftTail, color = TwineLight, style = TailLightStroke)
+    drawPath(art.rightTail, color = TwineDark, style = TailDarkStroke)
+    drawPath(art.rightTail, color = TwineLight, style = TailLightStroke)
+    drawCircle(TwineDark, radius = art.knotOuter, center = knot)
+    drawCircle(TwineLight, radius = art.knotInner, center = knot)
 }
 
 /** A jagged vertical tear line through the middle of the parcel. */
@@ -268,49 +341,53 @@ private fun halfPath(points: List<Offset>, w: Float, h: Float, left: Boolean): P
 
 /**
  * The wrapping itself. [progress] 0 = sealed parcel, 1 = both torn halves pulled away.
- * Reads [progress] only while drawing, so tearing does not recompose the card.
+ * Reads [progress] only while drawing, so tearing does not recompose the card; the paper, bow and tear line are
+ * built once per size ([KraftArt]), so a frame of the tear only replays draw calls.
  */
 @Composable
 fun KraftWrapping(progress: () -> Float, seed: Int, modifier: Modifier = Modifier) {
-    Canvas(
-        modifier = modifier.graphicsLayer {
-            val t = progress().coerceIn(0f, 1f)
-            alpha = (1f - t * t).coerceIn(0f, 1f)
-        }
-    ) {
-        val p = progress().coerceIn(0f, 1f)
-        if (p >= 0.999f) return@Canvas
-        val w = size.width
-        val h = size.height
-        val knot = Offset(w * 0.5f, h * 0.36f)
-        if (p <= 0.001f) {
-            drawKraftSheet(seed)
-            drawTwine(knot)
-            drawBow(knot)
-            return@Canvas
-        }
-        val pts = tearPoints(w, h, seed)
-        for (left in listOf(true, false)) {
-            val dir = if (left) -1f else 1f
-            val path = halfPath(pts, w, h, left)
-            withTransform({
-                translate(left = dir * w * 0.75f * p, top = h * 0.05f * p)
-                rotate(degrees = dir * 16f * p, pivot = Offset(if (left) 0f else w, h))
-            }) {
-                clipPath(path) {
-                    drawKraftSheet(seed)
-                    drawTwine(knot)
-                    if (!left) drawBow(knot)
-                }
-                // Torn edge: pale, fibrous paper core.
-                val edge = Path().apply {
-                    pts.forEachIndexed { i, o -> if (i == 0) moveTo(o.x, o.y) else lineTo(o.x, o.y) }
-                }
-                drawPath(edge, color = Color(0xFFEBD9B8).copy(alpha = 0.9f), style = Stroke(width = 3f))
-                drawPath(edge, color = Color(0xFF7A5734).copy(alpha = 0.35f), style = Stroke(width = 1f))
+    Spacer(
+        modifier = modifier
+            .graphicsLayer {
+                val t = progress().coerceIn(0f, 1f)
+                alpha = (1f - t * t).coerceIn(0f, 1f)
             }
-        }
-    }
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val art: KraftArt? = if (w >= 1f && h >= 1f) KraftArt(w, h, seed) else null
+                onDrawBehind { // kt_check:ignore (CacheDrawScope member)
+                    val p = progress().coerceIn(0f, 1f)
+                    if (art == null || p >= 0.999f) return@onDrawBehind
+                    if (p <= 0.001f) {
+                        drawKraftSheet(art)
+                        drawTwine(art)
+                        drawBow(art)
+                        return@onDrawBehind
+                    }
+                    // Left half, then right half (the bow rides on the right one).
+                    var k = 0
+                    while (k < 2) {
+                        val left = k == 0
+                        val dir = if (left) -1f else 1f
+                        withTransform({
+                            translate(left = dir * w * 0.75f * p, top = h * 0.05f * p)
+                            rotate(degrees = dir * 16f * p, pivot = Offset(if (left) 0f else w, h))
+                        }) {
+                            clipPath(if (left) art.leftHalf else art.rightHalf) {
+                                drawKraftSheet(art)
+                                drawTwine(art)
+                                if (!left) drawBow(art)
+                            }
+                            // Torn edge: pale, fibrous paper core.
+                            drawPath(art.tearEdge, color = TornCore, style = TornCoreStroke)
+                            drawPath(art.tearEdge, color = TornFibre, style = TornFibreStroke)
+                        }
+                        k += 1
+                    }
+                }
+            }
+    )
 }
 
 /** The handwritten tag that replaces title & author on a wrapped card. */
@@ -418,99 +495,6 @@ fun BlindDateMiniParcel(modifier: Modifier = Modifier) {
     }
 }
 
-private val RibbonWine = Color(0xFFA3242B)
-
-/**
- * The obvious way into Blind Date: a gift-wrapped toggle card at the top of For You.
- * On = every card arrives wrapped; off = about one card in six still does.
- */
-@Composable
-fun BlindDateRibbonCard(palette: ThemePalette, on: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(16.dp)
-    val wiggle = remember { Animatable(0f) }
-    LaunchedEffect(on) {
-        if (on) {
-            wiggle.snapTo(0f)
-            wiggle.animateTo(1f, tween(durationMillis = 650, easing = FastOutSlowInEasing))
-        }
-    }
-    val paperTint = lerp(palette.cardSurface, KraftMid, if (palette.isDarkTheme) 0.16f else 0.22f)
-    val ribbon = lerp(RibbonWine, palette.accentGold, 0.12f)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(Brush.horizontalGradient(listOf(paperTint, palette.cardSurface)))
-            .border(1.dp, if (on) palette.accentGold else palette.hairline(0.45f), shape)
-            .drawBehind {
-                // A satin ribbon runs down the card; the on/off tag sits on it like a knot.
-                val x = size.width - 38.dp.toPx()
-                val band = 11.dp.toPx()
-                drawRect(ribbon.copy(alpha = 0.85f), topLeft = Offset(x - band / 2f, 0f), size = Size(band, size.height))
-                drawRect(Color.White.copy(alpha = 0.18f), topLeft = Offset(x - band / 2f + 2f, 0f), size = Size(2f, size.height))
-            }
-            .clickable(
-                role = Role.Switch,
-                onClickLabel = if (on) "Turn Blind Date off" else "Turn Blind Date on",
-                onClick = onToggle
-            )
-            .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        BlindDateMiniParcel(
-            modifier = Modifier.graphicsLayer {
-                val t = wiggle.value
-                rotationZ = if (t in 0.001f..0.999f) sin(t * 3f * PI.toFloat()) * 9f * (1f - t) else 0f
-            }
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                "🎁 Blind Date with a Book",
-                fontFamily = FontFamily.Serif,
-                fontSize = 15.sp,
-                color = palette.primaryText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                "Judge it by its tag, not its cover.",
-                fontSize = 11.sp,
-                fontStyle = FontStyle.Italic,
-                color = palette.secondaryText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                if (on) "On: every card arrives wrapped" else "Tap to wrap every card (1 in 6 still surprise you)",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.accentGold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .width(56.dp)
-                .clip(RoundedCornerShape(50))
-                .background(if (on) palette.accentGold else palette.elevatedSurface)
-                .border(1.dp, palette.accentGold.copy(alpha = 0.8f), RoundedCornerShape(50))
-                .padding(vertical = 5.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                if (on) "ON" else "OFF",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.sp,
-                color = if (on) palette.onAccent else palette.primaryText
-            )
-        }
-    }
-}
-
 /**
  * v2.6.1: Blind Date as a compact masquerade-mask toggle that sits in the Filters row.
  * Off: the mask rests quietly. On: a thin gold ring, a small gold dot and a gentle tilt. No glow or shimmer.
@@ -519,8 +503,9 @@ fun BlindDateRibbonCard(palette: ThemePalette, on: Boolean, onToggle: () -> Unit
 fun BlindDateMaskButton(palette: ThemePalette, on: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(50)
     val wiggle = remember { Animatable(0f) }
+    val calmMotion = LocalRoomEffects.current.calmMotion
     LaunchedEffect(on) {
-        if (on) {
+        if (on && !calmMotion) {
             wiggle.snapTo(0f)
             wiggle.animateTo(1f, tween(durationMillis = 650, easing = FastOutSlowInEasing))
         }

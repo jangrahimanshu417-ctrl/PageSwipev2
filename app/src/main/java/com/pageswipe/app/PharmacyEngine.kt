@@ -27,16 +27,17 @@ internal class PharmacyReadItem(
 /** What to hand over next: a story, or "write a fresh one" ([writeFresh]); both empty = nothing to give. */
 internal class PharmacyPlan(val story: PharmacyStory?, val writeFresh: Boolean)
 
-/** Counts and recents for the Pharmacy home. */
+/**
+ * Recents for the Pharmacy home. v3.5.2: no per-feeling counts or "most chosen" feeling any more: the app never
+ * tallies which feelings a reader picks.
+ */
 internal class PharmacyHomeStats(
-    val readCounts: Map<String, Int>,
-    val mostChosen: String?,
     val recent: List<PharmacyReadItem>,
     val totalRead: Int,
     val favourites: Set<String>,
 ) {
     companion object {
-        val EMPTY = PharmacyHomeStats(emptyMap(), null, emptyList(), 0, emptySet())
+        val EMPTY = PharmacyHomeStats(emptyList(), 0, emptySet())
     }
 }
 
@@ -91,6 +92,8 @@ internal object PharmacyEngine {
         val result = try {
             mergePacks(library, JSONObject(packs))
         } catch (_: Exception) {
+            // A damaged merged file: drop it so the next StoryPacks.refresh rebuilds it from the stored packs.
+            StoryPacks.discardMerged(context, packs)
             library
         }
         merged = result
@@ -336,8 +339,12 @@ internal object PharmacyEngine {
             val label = f?.label ?: PharmacyGuide.labelFor(key)
             val ids = HashMap<String, PharmacyStory>()
             if (f != null) for (s in f.stories) ids[s.id] = s
-            for (h in history(context, key)) {
+            // One line per story (the newest reading): a restored or older history may list an id twice, and the
+            // Read list's lazy keys must be unique.
+            val listed = HashSet<String>()
+            for (h in history(context, key).asReversed()) {
                 val story = (if (h.first.startsWith("fresh-")) fresh[h.first] else ids[h.first]) ?: continue
+                if (!listed.add(story.id)) continue
                 out.add(PharmacyReadItem(key, label, story, h.second, isFavourite(favs, key, story.id)))
             }
         }
@@ -345,26 +352,10 @@ internal object PharmacyEngine {
         return out
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun homeStats(context: Context, feelings: List<PharmacyFeeling>): PharmacyHomeStats {
-        val prefs = morningPrefs(context)
-        val counts = HashMap<String, Int>()
-        var best: String? = null
-        var bestCount = 0
-        for (f in feelings) {
-            val hist = history(context, f.key)
-            val ids = HashSet<String>()
-            for (h in hist) ids.add(h.first)
-            val seen = prefs.getStringSet(SEEN_PREFIX + f.key, null)
-            if (seen != null) ids.addAll(seen)
-            counts[f.key] = ids.size
-            val chosen = prefs.getInt(TAPS_PREFIX + f.key, 0) + hist.size
-            if (chosen > bestCount) {
-                bestCount = chosen
-                best = f.key
-            }
-        }
         val all = readList(context)
-        return PharmacyHomeStats(counts, if (bestCount >= 2) best else null, all.take(4), all.size, favourites(context))
+        return PharmacyHomeStats(all.take(4), all.size, favourites(context))
     }
 
     // ---- Fresh store -----------------------------------------------------------------------------------------

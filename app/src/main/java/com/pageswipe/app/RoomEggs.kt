@@ -274,6 +274,21 @@ private const val HOP_SECONDS = 6f
 private const val HOP_COUNT = 9f
 private const val WAVE_SECONDS = 1.8f
 
+// v3.5.2 painted bunny: the Meadow's lw_g_bunny_sit (143 x 240) and lw_g_bunny_hop (384 x 250), both facing left
+// and mirrored here (it always travels right). One sprite at a time, hard-swapped: never a cross-fade.
+/** Part of every hop spent sitting on the shelf (landing squash, then the crouch before take-off). */
+private const val HOP_GROUND = 0.4f
+/** Squash at landing and at take-off (the sprite swaps at that peak). */
+private const val HOP_SQUASH = 0.09f
+/** The sitting sprite's feet line (fraction of its height). */
+private const val EGG_SIT_AY = 0.98f
+/** The leaping sprite's drawn height for a sitting sprite 1 tall: (250 / 240) x 0.74, matched by eye size. */
+private const val EGG_HOP_PER_SIT = 250f / 240f * 0.74f
+/** The leaping sprite's anchor (under the body, at the line of the hind feet), as in the Meadow. */
+private const val EGG_HOP_AX = 0.47f
+/** The happy wiggle after a tap: ± degrees, about the feet. */
+private const val EGG_WIGGLE_DEG = 6f
+
 /** Effective hop time: the bunny finishes the hop it is in, sits and waves, then hops on. */
 private fun bunnyHopTime(t: Float, landAt: Float): Float = when {
     landAt < 0f || t < landAt -> t
@@ -304,13 +319,31 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
     val hopCount = max(HOP_COUNT, floor(HOP_COUNT * travel / phoneTravel + 0.5f))
     val hopSeconds = HOP_SECONDS * hopCount / HOP_COUNT
     val calmX = widthPx * 0.30f
+    val context = LocalContext.current
+    // Painted sprites (sit, hop), decoded off the main thread. Nothing is drawn until they are ready (the bunny
+    // starts off screen anyway); the code-drawn bunny is only the fallback if decoding fails.
+    val art = remember { mutableStateOf<Array<ImageBitmap>?>(null) }
+    val artFailed = remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val res = context.resources
+        val loaded = withContext(Dispatchers.Default) {
+            decodeRoomSprites(res, intArrayOf(R.drawable.lw_g_bunny_sit, R.drawable.lw_g_bunny_hop))
+        }
+        if (loaded == null) artFailed.value = true else art.value = loaded
+    }
+
+    /** Hops so far (whole part) and progress through the current one (fraction) at hop time [e]. */
+    fun hopP(e: Float): Float = (e / hopSeconds).coerceIn(0f, 1f) * hopCount
+
+    /** Progress through the leap of a hop whose local time is [u] (0…1), or -1 while it sits on the shelf. */
+    fun airK(u: Float): Float = if (u < HOP_GROUND) -1f else (u - HOP_GROUND) / (1f - HOP_GROUND)
 
     fun hopX(e: Float): Float {
-        val p = (e / hopSeconds).coerceIn(0f, 1f) * hopCount
+        val p = hopP(e)
         val i = floor(p)
-        val u = p - i
-        val ease = u * u * (3f - 2f * u)
-        return -sizePx + travel * (i + ease) / hopCount
+        val k = airK(p - i)
+        val f = if (k < 0f) 0f else 0.5f * k + 0.5f * k * k * (3f - 2f * k)
+        return -sizePx + travel * (i + f) / hopCount
     }
 
     LaunchedEffect(Unit) {
@@ -338,7 +371,9 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
         } else {
             val t = clock.seconds
             val hopDur = hopSeconds / hopCount
-            val land = min(ceil(t / hopDur) * hopDur, hopSeconds)
+            val p = hopP(t)
+            // Sitting: stay right here. In the air: finish the leap and sit where it lands.
+            val land = if (airK(p - floor(p)) < 0f) t else min(ceil(t / hopDur) * hopDur, hopSeconds)
             landAt.floatValue = land
             lanternX.floatValue = hopX(land) - sizePx * 0.55f
         }
@@ -353,6 +388,7 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
         }
     }
 
+    // Code-drawn fallback colours (used only if the painted sprites fail to decode).
     val white = Color(0xFFFFFDF8)
     val outline = lerp(Color(0xFFCFC6BA), palette.secondaryText, 0.2f)
     val pink = Color(0xFFF4A6B4)
@@ -389,9 +425,9 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
                             IntOffset(calmX.roundToInt(), 0)
                         } else {
                             val e = bunnyHopTime(clock.seconds, landAt.floatValue)
-                            val p = (e / hopSeconds).coerceIn(0f, 1f) * hopCount
-                            val u = p - floor(p)
-                            val y = if (e >= hopSeconds) 0f else -sin(u * PI.toFloat()) * hopPx
+                            val p = hopP(e)
+                            val k = airK(p - floor(p))
+                            val y = if (e >= hopSeconds || k < 0f) 0f else -sin(k * PI.toFloat()) * hopPx
                             IntOffset(hopX(e).roundToInt(), y.roundToInt())
                         }
                     }
@@ -399,11 +435,33 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
                     .graphicsLayer {
                         alpha = fade.value
                         if (!calmMotion) {
+                            // Squash and stretch about the feet: a squash on landing and in the crouch before
+                            // take-off (the sprite swaps at that peak), a slight stretch through the leap.
                             val e = bunnyHopTime(clock.seconds, landAt.floatValue)
-                            val p = (e / hopSeconds).coerceIn(0f, 1f) * hopCount
-                            val air = sin((p - floor(p)) * PI.toFloat())
-                            scaleY = 0.93f + 0.11f * air
-                            scaleX = 1.05f - 0.07f * air
+                            val p = hopP(e)
+                            val u = p - floor(p)
+                            val k = airK(u)
+                            if (e >= hopSeconds) {
+                                scaleX = 1f
+                                scaleY = 1f
+                            } else if (k < 0f) {
+                                val g = u / HOP_GROUND
+                                val land = (1f - g / 0.35f).coerceIn(0f, 1f)
+                                val c = ((g - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                                var sq = HOP_SQUASH * max(land, c * c * (3f - 2f * c))
+                                // Sitting out a tap's wiggle: ease the held squash away, and back just before it hops on.
+                                val landT = landAt.floatValue
+                                val w = clock.seconds - landT
+                                if (landT >= 0f && w >= 0f && w <= WAVE_SECONDS) {
+                                    sq *= max(1f - w / 0.25f, (w - WAVE_SECONDS + 0.25f) / 0.25f).coerceIn(0f, 1f)
+                                }
+                                scaleY = 1f - sq
+                                scaleX = 1f + 0.55f * sq
+                            } else {
+                                val st = sin(k * PI.toFloat())
+                                scaleY = 1f + 0.04f * st
+                                scaleX = 1f - 0.03f * st
+                            }
                             transformOrigin = TransformOrigin(0.5f, 1f)
                         }
                     }
@@ -419,15 +477,36 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
                         val mouth = Stroke(width = 0.9f * this@drawWithCache.density, cap = StrokeCap.Round)
                         onDrawBehind { // kt_check:ignore (CacheDrawScope member)
                             val land = landAt.floatValue
-                            val wave = when {
-                                land < 0f -> 0f
-                                calmMotion -> 0.6f
-                                else -> {
-                                    val k = clock.seconds - land
-                                    if (k < 0f || k > WAVE_SECONDS) 0f else 0.55f + 0.45f * sin(k * 2f * PI.toFloat() * 1.6f)
+                            val sprites = art.value
+                            if (sprites != null) {
+                                // Sitting on the shelf, or one leap: a hard swap between the two, never both.
+                                val e = if (calmMotion) 0f else bunnyHopTime(clock.seconds, land)
+                                val p = hopP(e)
+                                val k = if (calmMotion || e >= hopSeconds) -1f else airK(p - floor(p))
+                                // A tap: a soft happy wiggle about the feet while it sits (none with calm motion).
+                                val w = clock.seconds - land
+                                val tilt = if (calmMotion || land < 0f || k >= 0f || w < 0f || w > WAVE_SECONDS) {
+                                    0f
+                                } else {
+                                    EGG_WIGGLE_DEG * sin(w * 2f * PI.toFloat() * 1.4f) * sin(w / WAVE_SECONDS * PI.toFloat())
                                 }
+                                val sit = size.height
+                                if (k >= 0f) {
+                                    drawEggSprite(sprites[1], size.width / 2f, size.height, sit * EGG_HOP_PER_SIT, EGG_HOP_AX, 1f, true, 0f)
+                                } else {
+                                    drawEggSprite(sprites[0], size.width / 2f, size.height, sit, 0.5f, EGG_SIT_AY, true, tilt)
+                                }
+                            } else if (artFailed.value) {
+                                val wave = when {
+                                    land < 0f -> 0f
+                                    calmMotion -> 0.6f
+                                    else -> {
+                                        val k = clock.seconds - land
+                                        if (k < 0f || k > WAVE_SECONDS) 0f else 0.55f + 0.45f * sin(k * 2f * PI.toFloat() * 1.6f)
+                                    }
+                                }
+                                drawChibiBunny(white, outline, pink, line, mouth, wave)
                             }
-                            drawChibiBunny(white, outline, pink, line, mouth, wave)
                         }
                     }
             )
@@ -445,7 +524,24 @@ private fun BunniwellBunny(palette: ThemePalette, calmMotion: Boolean, widthPx: 
     }
 }
 
-/** A tiny white chibi bunny with rosy cheeks, facing right, feet on the bottom edge (100-unit box). */
+/**
+ * A painted sprite whose point ([ax], [ay]) of the image (fractions) lands on (x, y), [h] px tall, turned by [rot]
+ * degrees about that point and mirrored there when [flip] (the egg sprites face left). Sub-pixel exact: the sprite is
+ * scaled, never placed in a rounded rectangle, so a slowly moving bunny never shimmers.
+ */
+private fun DrawScope.drawEggSprite(img: ImageBitmap, x: Float, y: Float, h: Float, ax: Float, ay: Float, flip: Boolean, rot: Float) {
+    if (h < 0.5f || img.height <= 0) return
+    val k = h / img.height
+    withTransform({
+        translate(left = x, top = y)
+        rotate(degrees = rot, pivot = Offset.Zero)
+        scale(scaleX = if (flip) -k else k, scaleY = k, pivot = Offset.Zero)
+    }) {
+        drawImage(img, topLeft = Offset(-ax * img.width, -ay * img.height))
+    }
+}
+
+/** The code-drawn fallback (if the painted sprites fail to decode): a chibi bunny facing right, 100-unit box. */
 private fun DrawScope.drawChibiBunny(white: Color, outline: Color, pink: Color, line: Stroke, mouth: Stroke, wave: Float) {
     val u = size.minDimension / 100f
     fun o(x: Float, y: Float) = Offset(x * u, y * u)
@@ -550,6 +646,12 @@ private fun BrighterDaysCard(palette: ThemePalette, calmMotion: Boolean, onClose
     }
 }
 
+/** How long the owl's eyes stay closed in a blink. */
+private const val OWL_BLINK_MS = 140L
+
+/** How long the owl dozes, eyes closed, before it fades away. */
+private const val OWL_DOZE_HOLD_MS = 2500L
+
 @Composable
 private fun MidnightOwl(
     palette: ThemePalette,
@@ -561,12 +663,44 @@ private fun MidnightOwl(
     val clock = rememberLifeClock(running = !calmMotion)
     val appear = remember { Animatable(0f) }
     val goneNow by rememberUpdatedState(onGone)
+    val context = LocalContext.current
+    // v3.5.2 painted owl: lw_egg_owl (eyes open) and lw_egg_owl_doze (eyes closed), identical but for the eyes, so a
+    // blink or the doze is a hard swap of one sprite (never two owls at once). Decoded off the main thread; nothing
+    // is drawn until they are ready, and the code-drawn owl is only the fallback if decoding fails.
+    val art = remember { mutableStateOf<Array<ImageBitmap>?>(null) }
+    val artFailed = remember { mutableStateOf(false) }
+    val dozing = remember { mutableStateOf(false) }
+    val blinking = remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val res = context.resources
+        val loaded = withContext(Dispatchers.Default) {
+            decodeRoomSprites(res, intArrayOf(R.drawable.lw_egg_owl, R.drawable.lw_egg_owl_doze))
+        }
+        if (loaded == null) artFailed.value = true else art.value = loaded
+    }
     LaunchedEffect(Unit) {
         appear.animateTo(1f, tween(if (calmMotion) 400 else 900, easing = FastOutSlowInEasing))
-        // The owl dozes off after a minute if nobody comes by.
+        // The owl dozes off after a minute if nobody comes by: its eyes close, and a moment later it fades.
         delay(60_000L)
+        dozing.value = true
+        delay(OWL_DOZE_HOLD_MS)
         appear.animateTo(0f, tween(700))
         goneNow()
+    }
+    LaunchedEffect(calmMotion) {
+        // A natural blink every 4–7 s while awake (none with calm motion).
+        if (calmMotion) return@LaunchedEffect
+        try {
+            while (!dozing.value) {
+                delay(4000L + kotlin.random.Random.nextLong(3001L))
+                if (dozing.value) break
+                blinking.value = true
+                delay(OWL_BLINK_MS)
+                blinking.value = false
+            }
+        } finally {
+            blinking.value = false
+        }
     }
     val feathers = lerp(palette.primaryText, palette.cardSurface, if (palette.isDarkTheme) 0.38f else 0.30f)
     val ink = palette.accentGold
@@ -591,7 +725,7 @@ private fun MidnightOwl(
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
             Text(
-                "Still reading? So are we.",
+                "A bedtime story, if you'd like",
                 fontFamily = FontFamily.Serif,
                 fontStyle = FontStyle.Italic,
                 fontSize = 12.sp,
@@ -613,7 +747,15 @@ private fun MidnightOwl(
                 }
                 .drawWithCache {
                     onDrawBehind { // kt_check:ignore (CacheDrawScope member)
-                        drawSleepingOwl(size.width / 2f, size.height, size.height / 78f, feathers, ink, 0.5f)
+                        val sprites = art.value
+                        if (sprites != null) {
+                            val img = if (dozing.value || blinking.value) sprites[1] else sprites[0]
+                            // Fitted into the box at the sprite's own aspect, centred, feet on the base.
+                            val k = min(size.width / img.width, size.height / img.height)
+                            drawEggSprite(img, size.width / 2f, size.height, img.height * k, 0.5f, 1f, false, 0f)
+                        } else if (artFailed.value) {
+                            drawSleepingOwl(size.width / 2f, size.height, size.height / 78f, feathers, ink, 0.5f)
+                        }
                     }
                 }
         )

@@ -64,3 +64,10 @@ A pack has the same shape as `app/src/main/assets/pharmacy/pharmacy.json` (the `
 - Append each new pack as a new line at the END of `packs` in `index.json`; never remove the older ones unless
   you want those stories withdrawn from phones.
 - Since v3.2.1 the app hands over unread pack stories before anything else and marks them "New arrival".
+
+## Versions and timing (v3.5.2)
+
+- Keep `version` in `index.json` at `1`. From 3.5.2, the app ignores an index with a higher version and keeps the packs it already has.
+- A damaged or half-uploaded `index.json` no longer removes anything from phones; they keep their packs and try again later.
+- Packs have no unlock date. A pack appears once it is listed in `index.json`, and each phone checks about once a day.
+  Upload the January pack on 1 January, and remember that readers west of India are still on 31 December at that moment.

@@ -20,6 +20,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,6 +85,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
 
@@ -108,10 +111,33 @@ internal class WordLookupRequest(
     val paraEnd: Int = -1,
 )
 
+/**
+ * v3.5.2: where the pressed word of [request] sits now, as fractions of the reader's window height ([top], [bottom]);
+ * [lowerHalf] says the card belongs above it.
+ */
+internal class WordPlacement(val request: WordLookupRequest, val lowerHalf: Boolean, val top: Float, val bottom: Float)
+
 /** Shared by one reader: the open request (drives the highlight and the meaning card). */
 internal class WordLookupState {
     var request by mutableStateOf<WordLookupRequest?>(null)
     var highlight: Color = Color(0x44C9A24A)
+
+    /** v3.5.2: the word's current place, re-read whenever its text moves (a fold, an unfold, a turn, a new size). */
+    var placement by mutableStateOf<WordPlacement?>(null)
+
+    /**
+     * Records where [request]'s word now sits ([top], [bottom]: fractions of the reader's window height). A word off
+     * screen leaves the card where it is; the card changes sides only once the word is clearly in the other half.
+     */
+    fun place(request: WordLookupRequest, top: Float, bottom: Float) {
+        if (top.isNaN() || bottom.isNaN() || bottom < top || bottom < 0f || top > 1f) return
+        val old = placement?.takeIf { it.request === request }
+        val wasLower = old?.lowerHalf ?: request.lowerHalf
+        val centre = (top + bottom) * 0.5f
+        val lower = if (wasLower) centre > 0.42f else centre > 0.58f
+        if (old != null && old.lowerHalf == lower && abs(old.top - top) < 0.004f && abs(old.bottom - bottom) < 0.004f) return
+        placement = WordPlacement(request, lower, top, bottom)
+    }
 }
 
 internal val LocalWordLookup = staticCompositionLocalOf<WordLookupState?> { null }
@@ -172,7 +198,15 @@ internal fun WordLookupHost(palette: ThemePalette, state: WordLookupState? = nul
     if (state == null) {
         val req = own.request
         if (req != null) {
-            WordMeaningDialog(palette = palette, request = req, onDismiss = { own.request = null })
+            WordMeaningDialog(
+                palette = palette,
+                request = req,
+                placement = own.placement?.takeIf { it.request === req },
+                onDismiss = {
+                    own.request = null
+                    own.placement = null
+                }
+            )
         }
     }
 }
@@ -183,8 +217,39 @@ internal fun WordLookupCard(palette: ThemePalette, state: WordLookupState) {
     state.highlight = palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.34f else 0.26f)
     val req = state.request
     if (req != null) {
-        WordMeaningDialog(palette = palette, request = req, onDismiss = { state.request = null })
+        WordMeaningDialog(
+            palette = palette,
+            request = req,
+            placement = state.placement?.takeIf { it.request === req },
+            onDismiss = {
+                state.request = null
+                state.placement = null
+            }
+        )
     }
+}
+
+/**
+ * v3.5.2: reports where the characters [from] until [to] of [layout] sit in the window, as fractions of [windowHeight],
+ * to [state] (see [WordLookupState.place]).
+ */
+private fun placeWord(
+    state: WordLookupState,
+    request: WordLookupRequest,
+    layout: TextLayoutResult,
+    coords: LayoutCoordinates,
+    from: Int,
+    to: Int,
+    windowHeight: Int,
+) {
+    val n = layout.layoutInput.text.length
+    if (n <= 0 || windowHeight <= 0 || !coords.isAttached) return
+    val a = from.coerceIn(0, n - 1)
+    val b = (to - 1).coerceIn(a, n - 1)
+    val top = layout.getLineTop(layout.getLineForOffset(a))
+    val bottom = layout.getLineBottom(layout.getLineForOffset(b))
+    val h = windowHeight.toFloat()
+    state.place(request, coords.localToWindow(Offset(0f, top)).y / h, coords.localToWindow(Offset(0f, bottom)).y / h)
 }
 
 /** Where a press lands in the text, or null when it is beside the line (margins, short last lines). */
@@ -219,7 +284,8 @@ internal fun LookupText(
     paragraphStart: Int = 0,
 ) {
     val lookup = LocalWordLookup.current
-    val listening = lookup != null && LocalBookSpreadActive.current
+    val spreadActive = LocalBookSpreadActive.current
+    val listening = lookup != null && spreadActive
     val view = LocalView.current
     val owner = remember { Any() }
     val layoutHolder = remember { arrayOfNulls<TextLayoutResult>(1) }
@@ -227,18 +293,27 @@ internal fun LookupText(
     val req = lookup?.request
     // v3.5.1: the pressed word is found by its paragraph place too, so after a fold/unfold (other layout, other
     // text pieces) the highlight stays on the same word.
-    var pressedFrom = -1
-    var pressedTo = -1
-    if (lookup != null && req != null) {
-        if (req.owner === owner) {
-            pressedFrom = req.start
-            pressedTo = req.end
-        } else if (paragraph >= 0 && req.paragraph == paragraph && req.paraStart >= 0) {
-            pressedFrom = req.paraStart - paragraphStart
-            pressedTo = req.paraEnd - paragraphStart
-        }
+    // v3.5.2: a numbered paragraph is always matched by its paragraph place, never by the pressed node: the open book
+    // re-sets its pages (new size, rotation) inside the same nodes, so a node's old offsets can point into other text.
+    // The highlight is only drawn where the text there is still the pressed word.
+    val pressedFrom: Int
+    val pressedTo: Int
+    if (lookup == null || req == null) {
+        pressedFrom = -1
+        pressedTo = -1
+    } else if (paragraph >= 0 && req.paragraph >= 0) {
+        val same = req.paragraph == paragraph && req.paraStart >= 0
+        pressedFrom = if (same) req.paraStart - paragraphStart else -1
+        pressedTo = if (same) req.paraEnd - paragraphStart else -1
+    } else if (req.owner === owner) {
+        pressedFrom = req.start
+        pressedTo = req.end
+    } else {
+        pressedFrom = -1
+        pressedTo = -1
     }
-    val pressed = pressedFrom >= 0 && pressedFrom < pressedTo && pressedTo <= text.length
+    val pressed = req != null && pressedFrom >= 0 && pressedFrom < pressedTo && pressedTo <= text.length &&
+        pressedTo - pressedFrom == req.word.length && text.regionMatches(pressedFrom, req.word, 0, req.word.length)
     val markFrom = if (mark != null) mark.first.coerceIn(0, text.length) else 0
     val markTo = if (mark != null) (mark.last + 1).coerceIn(markFrom, text.length) else 0
     val plain = remember(text) { AnnotatedString(text) }
@@ -273,7 +348,7 @@ internal fun LookupText(
                             }
                             val lowerHalf = view.height > 0 && windowY > view.height * 0.5f
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            lookup.request = WordLookupRequest(
+                            val made = WordLookupRequest(
                                 word = text.substring(start, end),
                                 part = text.substring(partRange.first, partRange.last + 1),
                                 owner = owner,
@@ -284,10 +359,25 @@ internal fun LookupText(
                                 paraStart = if (paragraph >= 0) paragraphStart + start else -1,
                                 paraEnd = if (paragraph >= 0) paragraphStart + end else -1
                             )
+                            lookup.placement = null
+                            lookup.request = made
+                            if (coords != null) placeWord(lookup, made, layout, coords, start, end, view.height)
                         }
                     }
                 )
             }
+    } else {
+        Modifier
+    }
+    // v3.5.2: while its card is open, the word reports where it now sits (after a fold, an unfold, a rotation or a new
+    // text size), so the card can move to the other side and never cover it. Only the visible spread reports.
+    val placing: Modifier = if (pressed && spreadActive && lookup != null && req != null) {
+        Modifier.onGloballyPositioned { coords ->
+            val layout = layoutHolder[0]
+            if (layout != null && layout.layoutInput.text.length == text.length) {
+                placeWord(lookup, req, layout, coords, pressedFrom, pressedTo, view.height)
+            }
+        }
     } else {
         Modifier
     }
@@ -302,7 +392,7 @@ internal fun LookupText(
             layoutHolder[0] = result
             if (onLayout != null) onLayout(result)
         },
-        modifier = modifier.then(gestures)
+        modifier = modifier.then(gestures).then(placing)
     )
 }
 
@@ -311,7 +401,12 @@ internal fun LookupText(
 // ---------------------------------------------------------------------------------------------------
 
 @Composable
-private fun WordMeaningDialog(palette: ThemePalette, request: WordLookupRequest, onDismiss: () -> Unit) {
+private fun WordMeaningDialog(
+    palette: ThemePalette,
+    request: WordLookupRequest,
+    placement: WordPlacement?,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
     val calm = LocalRoomEffects.current.calmMotion
     val status by DictionaryStore.status.collectAsState()
@@ -388,31 +483,19 @@ private fun WordMeaningDialog(palette: ThemePalette, request: WordLookupRequest,
             if (!calm) appear.animateTo(1f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
         }
         val rise = with(LocalDensity.current) { 18.dp.toPx() }
-        val direction = if (request.lowerHalf) -1f else 1f
+        // v3.5.2: the side follows the word's current place (see [WordLookupState.place]), not only where it was pressed.
+        val lowerHalf = placement?.lowerHalf ?: request.lowerHalf
+        val direction = if (lowerHalf) -1f else 1f
         val screen = rememberScreenShape()
         // v3.4: a phone held sideways has ~400 dp of height: the card becomes a wide two-column slip that may use
         // most of the height (header + credit on the left, the meanings scrolling on the right), never clipped.
         val split = screen.isShortLandscape
-        val maxHeight = if (split) (screen.heightDp - 24f).coerceAtLeast(160f).dp else (screen.heightDp * 0.62f).dp
+        val cardMaxHeight = if (split) (screen.heightDp - 24f).coerceAtLeast(160f).dp else (screen.heightDp * 0.62f).dp
+        val padV = if (split) 8.dp else 16.dp
         val shape = RoundedCornerShape(22.dp)
         val paperTop = lerp(palette.pageSurface, palette.accentGold, if (palette.isDarkTheme) 0.07f else 0.05f)
-        val cardModifier = Modifier
-            .widthIn(max = if (split) 780.dp else 560.dp)
-            .fillMaxWidth()
-            .heightIn(max = maxHeight)
-            .graphicsLayer {
-                alpha = appear.value
-                translationY = (1f - appear.value) * rise * direction
-            }
-            .shadow(14.dp, shape, clip = false)
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(paperTop, palette.pageSurface)))
-            .border(1.dp, palette.accentGold.copy(alpha = 0.5f), shape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { }
-        Box(
+        val cardTap = remember { MutableInteractionSource() }
+        BoxWithConstraints(
             Modifier
                 .fillMaxSize()
                 .clickable(
@@ -420,9 +503,35 @@ private fun WordMeaningDialog(palette: ThemePalette, request: WordLookupRequest,
                     indication = null,
                     onClickLabel = "Close the meaning"
                 ) { onDismiss() }
-                .padding(horizontal = 12.dp, vertical = if (split) 8.dp else 16.dp),
-            contentAlignment = if (request.lowerHalf) Alignment.TopCenter else Alignment.BottomCenter
+                .padding(horizontal = 12.dp, vertical = padV),
+            contentAlignment = if (lowerHalf) Alignment.TopCenter else Alignment.BottomCenter
         ) {
+            // v3.5.2: the card stops short of the word (it scrolls inside), so a word near the middle stays in view.
+            val fullH = maxHeight + padV * 2
+            val room: Dp? = if (placement == null || split || !constraints.hasBoundedHeight) {
+                null
+            } else if (lowerHalf) {
+                fullH * placement.top.coerceIn(0f, 1f) - padV - 10.dp
+            } else {
+                fullH * (1f - placement.bottom.coerceIn(0f, 1f)) - padV - 10.dp
+            }
+            val cardCap = if (room == null) cardMaxHeight else cardMaxHeight.coerceAtMost(room.coerceAtLeast(200.dp))
+            val cardModifier = Modifier
+                .widthIn(max = if (split) 780.dp else 560.dp)
+                .fillMaxWidth()
+                .heightIn(max = cardCap)
+                .graphicsLayer {
+                    alpha = appear.value
+                    translationY = (1f - appear.value) * rise * direction
+                }
+                .shadow(14.dp, shape, clip = false)
+                .clip(shape)
+                .background(Brush.verticalGradient(listOf(paperTop, palette.pageSurface)))
+                .border(1.dp, palette.accentGold.copy(alpha = 0.5f), shape)
+                .clickable(
+                    interactionSource = cardTap,
+                    indication = null
+                ) { }
             val body: @Composable () -> Unit = {
                 MeaningCardBody(
                     palette = palette,

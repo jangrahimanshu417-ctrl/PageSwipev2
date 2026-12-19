@@ -54,7 +54,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -393,7 +392,6 @@ private fun shelfGeom(
 internal fun ApothecaryShelf(
     group: PharmacyGroup,
     byKey: Map<String, PharmacyFeeling>,
-    counts: Map<String, Int>,
     highlighted: Boolean,
     calmMotion: Boolean,
     onFeeling: (PharmacyFeeling, Rect?) -> Unit,
@@ -447,7 +445,6 @@ internal fun ApothecaryShelf(
                         first = r == 0,
                         group = group,
                         row = row,
-                        counts = counts,
                         night = night,
                         calmMotion = calmMotion,
                         mix = mixValue,
@@ -472,7 +469,6 @@ private fun ShelfRowCell(
     first: Boolean,
     group: PharmacyGroup,
     row: List<PharmacyFeeling>,
-    counts: Map<String, Int>,
     night: Boolean,
     calmMotion: Boolean,
     mix: () -> Float,
@@ -547,7 +543,6 @@ private fun ShelfRowCell(
                     groupId = group.id,
                     shapeNo = (index % 5) + 1,
                     index = index,
-                    readCount = counts[f.key] ?: 0,
                     calmMotion = calmMotion,
                     geom = geom,
                     standY = standY,
@@ -668,7 +663,6 @@ private fun ShelfBottle(
     groupId: String,
     shapeNo: Int,
     index: Int,
-    readCount: Int,
     calmMotion: Boolean,
     geom: ShelfGeom,
     standY: Float,
@@ -700,8 +694,8 @@ private fun ShelfBottle(
     }
     val tagTop = bottleTop + hb * shelfNeckFor(shapeNo) - 4f * geom.tagU * TAG_LOOP_SCALE
     val tagTextW = geom.tagTextW[feeling.key] ?: (geom.slot - 2f * geom.tagInsetX)
-    // v3.2.1: never announce how often a feeling was opened.
-    val stateText = if (readCount <= 0) "New" else ""
+    // v3.2.1: never announce how often a feeling was opened. v3.5.2: nor whether it was ever opened (the old "New"
+    // state on unopened bottles told a screen-reader user which feelings they had picked before).
     val hitTop = (bottleTop - lift - with(localDensity) { 6.dp.toPx() }).coerceIn(0f, (cellH - 1f).coerceAtLeast(0f))
     val hitHDp = with(localDensity) { (cellH - hitTop).coerceAtLeast(1f).toDp() }
 
@@ -861,10 +855,7 @@ private fun ShelfBottle(
                 .offset { IntOffset(0, hitTop.roundToInt()) }
                 .fillMaxWidth()
                 .height(hitHDp)
-                .semantics {
-                    contentDescription = feeling.label
-                    if (stateText.isNotEmpty()) stateDescription = stateText
-                }
+                .semantics { contentDescription = feeling.label }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,

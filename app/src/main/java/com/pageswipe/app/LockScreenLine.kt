@@ -205,8 +205,12 @@ object LockScreenLine {
             } else {
                 render(quote, paletteForTheme(theme, night), w, h)
             }
-            val id = wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_LOCK)
-            bmp.recycle()
+            // The full-screen bitmap is freed even when the phone refuses it (setBitmap throws).
+            val id = try {
+                wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_LOCK)
+            } finally {
+                bmp.recycle()
+            }
             id != 0
         } catch (e: Throwable) {
             false

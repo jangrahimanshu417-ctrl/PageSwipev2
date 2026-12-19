@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -139,15 +140,26 @@ internal object GardenMath {
     fun birdbathH(): Float = 1.6f * flowerH(BIRDBATH_Y)
     fun bunnyH(): Float = bunnyH(BUNNY_Y)
 
-    /** The sitting bunny's height (plate-height units) for a base at [y]: perspective, like the flowers. */
-    fun bunnyH(y: Float): Float = 0.6f * flowerH(y)
+    /**
+     * v3.5.2: how much of the flowers' perspective the bunny follows (1 = all of it). One bunny, day and night: the
+     * sitting, leaping and sleeping sprites all derive from [bunnyH]. A gentle perspective keeps the approved day
+     * bunny exactly as it was at its spot and the night bunny by the bench / lantern close to its approved size on
+     * screen (a full perspective would shrink it to a speck there).
+     */
+    const val BUNNY_DEPTH_POW = 0.15f
+
+    /** The sitting bunny's height (plate-height units) for a base at [y]: 0.6 x a flower at its day spot, a gentle perspective elsewhere. */
+    fun bunnyH(y: Float): Float {
+        val ref = flowerH(BUNNY_Y)
+        return 0.6f * ref * (flowerH(y) / ref).pow(BUNNY_DEPTH_POW)
+    }
 
     /** Where the bunny sleeps at night (base point): by the bench, else by the lantern. */
     fun sleepX(level: Int): Float = if (level >= LEVEL_TREE) BENCH_X + 0.03f else LANTERN_X - 0.03f
     fun sleepY(level: Int): Float = if (level >= LEVEL_TREE) BENCH_Y + 0.008f else LANTERN_Y + 0.01f
 
-    /** The sleeping bunny's height for a base at [y]. */
-    fun sleepH(y: Float): Float = 0.9f * flowerH(y)
+    /** The sleeping bunny's height for a base at [y]: the same bunny as the sitting one ([bunnyH]), curled up. */
+    fun sleepH(y: Float): Float = BUNNY_SLEEP_PER_SIT * bunnyH(y)
 
     // ---- v3.5.1 the bunny hops away from the water ------------------------------------------------------------
 
@@ -165,11 +177,18 @@ internal object GardenMath {
     const val BUNNY_HOP_MAX = 0.10f
 
     /**
-     * The awake bunny's sitting height at [y]: [bunnyH] by day ([night] 0); by night (1) the sitting pose that matches
-     * the sleeping one ([sleepH]), so waking and lying down again never change its size.
+     * The bunny's sprite weights for the night level [night] (0 day … 1 night) of a plate cross-fade: the day pose
+     * fades out over the first half and the night pose in over the second (never both at once: no double bunny).
      */
-    fun bunnyAwakeH(y: Float, night: Float): Float =
-        flowerH(y) * (0.6f + (0.9f / BUNNY_SLEEP_PER_SIT - 0.6f) * clamp01(night))
+    fun bunnyDayWeight(night: Float): Float {
+        val c = clamp01((0.5f - night) / 0.5f)
+        return c * c * (3f - 2f * c)
+    }
+
+    fun bunnyNightWeight(night: Float): Float {
+        val c = clamp01((night - 0.5f) / 0.5f)
+        return c * c * (3f - 2f * c)
+    }
 
     /** A place the bunny may sit or sleep: well on the meadow, off the milestone pieces and the plate's rocks. */
     fun bunnyOk(x: Float, y: Float): Boolean {

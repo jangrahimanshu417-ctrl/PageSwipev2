@@ -1,5 +1,6 @@
 package com.pageswipe.app
 
+import java.text.Normalizer
 import java.util.Locale
 
 /**
@@ -13,6 +14,18 @@ internal object DictionaryWords {
 
     private fun isHyphen(c: Char): Boolean = c == '-' || c == '‐' || c == '‑'
 
+    /** v3.5.2: a soft hyphen (U+00AD) is an invisible break point inside a word, never a real hyphen. */
+    private const val SOFT_HYPHEN = '\u00AD'
+
+    private fun isMark(c: Char): Boolean {
+        val t = Character.getType(c)
+        return t == Character.NON_SPACING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt() ||
+            t == Character.ENCLOSING_MARK.toInt()
+    }
+
+    /** v3.5.2: letters and the combining accents that belong to them ("cafe" + U+0301 is one word). */
+    private fun isWordChar(c: Char): Boolean = c.isLetter() || isMark(c)
+
     /**
      * The word around [offset] in [text] as start (inclusive) until end (exclusive), or null when the offset
      * is not on a word. Letters make a word; an apostrophe or hyphen only joins letters on both sides
@@ -21,16 +34,16 @@ internal object DictionaryWords {
     fun wordRangeAt(text: String, offset: Int, joinHyphens: Boolean = true): IntRange? {
         if (text.isEmpty()) return null
         var i = offset.coerceIn(0, text.length)
-        if (i == text.length || !text[i].isLetter()) {
-            if (i > 0 && text[i - 1].isLetter()) i -= 1 else return null
+        if (i == text.length || !isWordChar(text[i])) {
+            if (i > 0 && isWordChar(text[i - 1])) i -= 1 else return null
         }
-        fun joins(c: Char): Boolean = isConnector(c) && (joinHyphens || !isHyphen(c))
+        fun joins(c: Char): Boolean = c == SOFT_HYPHEN || (isConnector(c) && (joinHyphens || !isHyphen(c)))
         var start = i
         while (start > 0) {
             val prev = text[start - 1]
-            if (prev.isLetter()) {
+            if (isWordChar(prev)) {
                 start -= 1
-            } else if (joins(prev) && start - 2 >= 0 && text[start - 2].isLetter()) {
+            } else if (joins(prev) && start - 2 >= 0 && isWordChar(text[start - 2])) {
                 start -= 2
             } else {
                 break
@@ -39,24 +52,33 @@ internal object DictionaryWords {
         var end = i + 1
         while (end < text.length) {
             val next = text[end]
-            if (next.isLetter()) {
+            if (isWordChar(next)) {
                 end += 1
-            } else if (joins(next) && end + 1 < text.length && text[end + 1].isLetter()) {
+            } else if (joins(next) && end + 1 < text.length && isWordChar(text[end + 1])) {
                 end += 2
             } else {
                 break
             }
         }
-        return start until end
+        // A lone accent with no letter is not a word.
+        for (k in start until end) {
+            if (text[k].isLetter()) return start until end
+        }
+        return null
     }
 
-    /** Lower case, straight apostrophes and plain hyphens; quotes and dashes at the ends are dropped. */
+    /**
+     * Lower case, straight apostrophes and plain hyphens; quotes and dashes at the ends are dropped.
+     * v3.5.2: accents are composed (NFC, as the dictionary stores them) and soft hyphens are dropped.
+     */
     fun normalize(word: String): String {
-        val sb = StringBuilder(word.length)
-        for (c in word.trim()) {
+        val composed = Normalizer.normalize(word.trim(), Normalizer.Form.NFC)
+        val sb = StringBuilder(composed.length)
+        for (c in composed) {
             when (c) {
                 '’', 'ʼ', '‘' -> sb.append('\'')
                 '‐', '‑' -> sb.append('-')
+                SOFT_HYPHEN -> Unit
                 else -> sb.append(c)
             }
         }

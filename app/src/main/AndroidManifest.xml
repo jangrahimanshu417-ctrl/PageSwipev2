@@ -74,13 +74,16 @@
             android:name=".ReadingReminderReceiver"
             android:exported="false" />
 
-        <!-- Puts the daily reminder back after a reboot or an app update. -->
+        <!-- Puts the daily alarms back after a reboot or an app update, and re-aims them at the chosen local time
+             when the clock or the time zone changes (travel, daylight saving set by hand). -->
         <receiver
             android:name=".ReadingReminderBootReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
 

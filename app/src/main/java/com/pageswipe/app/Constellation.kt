@@ -91,8 +91,10 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
@@ -197,6 +199,11 @@ private class SkyCache(scope: CacheDrawScope, look: SkyLook, sky: ReadingSky) {
     }
     /** Soft halo behind label text (night ink / parchment), built once. */
     val haloStroke: Stroke = Stroke(width = 2.8f * scope.density, join = StrokeJoin.Round)
+    /** Hairline strokes the scene draws every frame (so frames allocate no Stroke objects). */
+    val hair06: Stroke = Stroke(width = 0.6f * scope.density)
+    val hair07: Stroke = Stroke(width = 0.7f * scope.density)
+    val hair08: Stroke = Stroke(width = 0.8f * scope.density)
+    val hair11: Stroke = Stroke(width = 1.1f * scope.density)
     val frame: Path = Path()
     val ring: Path = Path()
     val roseFill: Path = Path()
@@ -377,11 +384,14 @@ fun ReadingSkyCard(
     }
     var selected by remember(sky) { mutableIntStateOf(-1) }
     var openBook by remember { mutableStateOf<BookVolume?>(null) }
+    var sharing by remember { mutableStateOf(false) }
     val zoom = remember { mutableFloatStateOf(1f) }
     val panX = remember { mutableFloatStateOf(0f) }
     val panY = remember { mutableFloatStateOf(0f) }
 
-    val time: State<Float> = if (calmMotion) {
+    // The clock only moves the night sky (twinkle, drifting wisps); the day chart ignores it, so it doesn't
+    // tick there and the parchment isn't redrawn every frame for nothing.
+    val time: State<Float> = if (calmMotion || !look.night) {
         remember { mutableFloatStateOf(0f) }
     } else {
         rememberInfiniteTransition(label = "readingSky").animateFloat(
@@ -482,7 +492,18 @@ fun ReadingSkyCard(
                 OutlineButton(
                     text = "Share",
                     onClick = {
-                        if (!ReadingSkyShare.share(context, sky, look.night)) onShareFailed()
+                        // The 1080×1680 picture is painted off the main thread so the tap never stutters.
+                        if (!sharing) {
+                            sharing = true
+                            val night = look.night
+                            scope.launch {
+                                val bmp = withContext(Dispatchers.Default) {
+                                    runCatching { ReadingSkyShare.render(sky, night) }.getOrNull()
+                                }
+                                sharing = false
+                                if (bmp == null || !ReadingSkyShare.shareRendered(context, bmp)) onShareFailed()
+                            }
+                        }
                     },
                     palette = palette,
                     icon = Icons.Rounded.Share,
@@ -1032,7 +1053,7 @@ private fun DrawScope.drawSkyScene(
     val gridAlpha = if (look.night) 0.05f else 0.13f
     for (k in 1..6) {
         val rr = (0.62f + k * 0.17f) * h * z
-        drawCircle(look.grid.copy(alpha = gridAlpha), radius = rr, center = Offset(poleX, poleY), style = Stroke(width = dp1 * 0.7f))
+        drawCircle(look.grid.copy(alpha = gridAlpha), radius = rr, center = Offset(poleX, poleY), style = cache.hair07)
     }
     for (k in -5..5) {
         val a = (PI / 2.0).toFloat() + k * 0.12f
@@ -1051,8 +1072,8 @@ private fun DrawScope.drawSkyScene(
     drawDustLayer(SKY_DUST_NEAR, 0.75f, w, h, z, px, py, t, calm, look, 0.65f, dp1)
 
     // Astrolabe ring (fixed to the frame).
-    drawCircle(look.brass.copy(alpha = if (look.night) 0.22f else 0.3f), radius = min(w, h) * 0.47f, center = Offset(w / 2f, h / 2f), style = Stroke(width = dp1 * 0.8f))
-    drawPath(cache.ring, look.brass.copy(alpha = if (look.night) 0.3f else 0.4f), style = Stroke(width = dp1 * 0.7f))
+    drawCircle(look.brass.copy(alpha = if (look.night) 0.22f else 0.3f), radius = min(w, h) * 0.47f, center = Offset(w / 2f, h / 2f), style = cache.hair08)
+    drawPath(cache.ring, look.brass.copy(alpha = if (look.night) 0.3f else 0.4f), style = cache.hair07)
 
     val stars = sky.stars
     val selCluster = stars.getOrNull(selected)?.cluster ?: -1
@@ -1135,7 +1156,7 @@ private fun DrawScope.drawSkyScene(
             }
             drawCircle(color.copy(alpha = alpha), radius = core * 0.62f, center = Offset(sx, sy))
             if (s.size >= 0.7f) {
-                drawCircle(color.copy(alpha = alpha * 0.8f), radius = core * 1.15f, center = Offset(sx, sy), style = Stroke(width = dp1 * 0.6f))
+                drawCircle(color.copy(alpha = alpha * 0.8f), radius = core * 1.15f, center = Offset(sx, sy), style = cache.hair06)
             }
             if (s.loved) {
                 for (r in 0 until 8) {
@@ -1152,8 +1173,8 @@ private fun DrawScope.drawSkyScene(
             }
         }
         if (i == selected) {
-            drawCircle(look.line.copy(alpha = 0.9f), radius = core * 3.1f, center = Offset(sx, sy), style = Stroke(width = dp1 * 1.1f))
-            drawCircle(look.line.copy(alpha = 0.35f), radius = core * 4.2f, center = Offset(sx, sy), style = Stroke(width = dp1 * 0.6f))
+            drawCircle(look.line.copy(alpha = 0.9f), radius = core * 3.1f, center = Offset(sx, sy), style = cache.hair11)
+            drawCircle(look.line.copy(alpha = 0.35f), radius = core * 4.2f, center = Offset(sx, sy), style = cache.hair06)
         }
     }
 
@@ -1264,19 +1285,19 @@ private fun DrawScope.drawSkyScene(
         topLeft = Offset(inset, inset),
         size = Size(w - inset * 2f, h - inset * 2f),
         cornerRadius = CornerRadius(10f * dp1),
-        style = Stroke(width = dp1 * 1.1f)
+        style = cache.hair11
     )
     drawRoundRect(
         look.brass.copy(alpha = 0.35f),
         topLeft = Offset(inset + 4f * dp1, inset + 4f * dp1),
         size = Size(w - inset * 2f - 8f * dp1, h - inset * 2f - 8f * dp1),
         cornerRadius = CornerRadius(7f * dp1),
-        style = Stroke(width = dp1 * 0.6f)
+        style = cache.hair06
     )
-    drawPath(cache.frame, look.brass.copy(alpha = 0.5f), style = Stroke(width = dp1 * 0.7f))
-    drawCircle(look.brass.copy(alpha = 0.55f), radius = cache.roseR * 1.08f, center = cache.roseCenter, style = Stroke(width = dp1 * 0.7f))
+    drawPath(cache.frame, look.brass.copy(alpha = 0.5f), style = cache.hair07)
+    drawCircle(look.brass.copy(alpha = 0.55f), radius = cache.roseR * 1.08f, center = cache.roseCenter, style = cache.hair07)
     drawPath(cache.roseFill, look.brass.copy(alpha = 0.8f))
-    drawPath(cache.roseLine, look.brass.copy(alpha = 0.8f), style = Stroke(width = dp1 * 0.6f))
+    drawPath(cache.roseLine, look.brass.copy(alpha = 0.8f), style = cache.hair06)
     labelPaint.textSize = 8f * 1.sp.toPx()
     labelPaint.color = look.brass.toArgb()
     canvas.drawText("N", cache.roseCenter.x, cache.roseCenter.y - cache.roseR * 1.25f, labelPaint)

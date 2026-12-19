@@ -454,7 +454,8 @@ internal fun decodeRoomSprites(res: Resources, ids: IntArray): Array<ImageBitmap
         bmp.prepareToDraw()
         bmp.asImageBitmap()
     }
-} catch (e: Exception) {
+} catch (e: Throwable) {
+    // Out of memory or a missing resource: the caller draws its plain fallback instead of crashing.
     null
 }
 

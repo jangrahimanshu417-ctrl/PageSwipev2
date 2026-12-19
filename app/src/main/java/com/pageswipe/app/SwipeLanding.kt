@@ -118,8 +118,14 @@ class SwipeLandingState {
         startScaleY: Float,
         velocityInRoot: Offset
     ) {
+        // A NaN velocity, rotation or scale (a degenerate layout or velocity sample) would poison every
+        // graphicsLayer value of the flight.
         while (flights.size >= MAX_LANDINGS_IN_FLIGHT) flights.removeAt(0)
         val shelfKnown = !shelfX.isNaN() && !shelfY.isNaN()
+        val safeVelocity = Offset(
+            if (velocityInRoot.x.isFinite()) velocityInRoot.x else 0f,
+            if (velocityInRoot.y.isFinite()) velocityInRoot.y else 0f
+        )
         nextId += 1L
         flights.add(
             SwipeLandingFlight(
@@ -132,10 +138,10 @@ class SwipeLandingState {
                 calm = calm,
                 width = coverWidth,
                 height = coverHeight,
-                startRotation = startRotation,
-                startScaleX = startScaleX.coerceIn(0.2f, 2f),
-                startScaleY = startScaleY.coerceIn(0.2f, 2f),
-                velocity = velocityInRoot
+                startRotation = if (startRotation.isFinite()) startRotation else 0f,
+                startScaleX = if (startScaleX.isFinite()) startScaleX.coerceIn(0.2f, 2f) else 1f,
+                startScaleY = if (startScaleY.isFinite()) startScaleY.coerceIn(0.2f, 2f) else 1f,
+                velocity = safeVelocity
             )
         )
     }

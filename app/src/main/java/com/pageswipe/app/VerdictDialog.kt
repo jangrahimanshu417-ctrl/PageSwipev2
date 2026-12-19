@@ -62,8 +62,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -557,13 +560,18 @@ private fun VerdictWindowBlur() {
 /** Slow drifting bokeh of lamp light behind the card. */
 @Composable
 private fun VerdictBokeh(palette: ThemePalette, modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "verdictBokeh")
-    val drift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "bokehDrift"
-    )
+    // Calm motion: the lamp light stays still (no infinite transition at all).
+    val calm = LocalRoomEffects.current.calmMotion
+    val drift: State<Float> = if (calm) {
+        remember { mutableFloatStateOf(0f) }
+    } else {
+        rememberInfiniteTransition(label = "verdictBokeh").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Reverse),
+            label = "bokehDrift"
+        )
+    }
     val glow = palette.accentGold
     val spots = remember {
         listOf(
@@ -575,25 +583,30 @@ private fun VerdictBokeh(palette: ThemePalette, modifier: Modifier = Modifier) {
             floatArrayOf(0.05f, 0.55f, 0.14f, 0.06f)
         )
     }
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        spots.forEachIndexed { i, s ->
-            val phase = drift * 2f * PI.toFloat() + i
-            val cx = (s[0] + 0.025f * sin(phase)) * w
-            val cy = (s[1] + 0.02f * cos(phase * 0.8f)) * h
-            val rad = s[2] * minOf(w, h) * 1.4f
-            drawCircle(
-                brush = Brush.radialGradient(
+    // Gradients are built once per size and slid by the drift, so frames create no shaders.
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val radii = FloatArray(spots.size) { (spots[it][2] * minOf(w, h) * 1.4f).coerceAtLeast(1f) }
+            val brushes = spots.mapIndexed { i, s ->
+                Brush.radialGradient(
                     colors = listOf(glow.copy(alpha = s[3] * 1.6f), Color.Transparent),
-                    center = Offset(cx, cy),
-                    radius = rad
-                ),
-                radius = rad,
-                center = Offset(cx, cy)
-            )
+                    center = Offset(s[0] * w, s[1] * h),
+                    radius = radii[i]
+                )
+            }
+            onDrawBehind { // kt_check:ignore (CacheDrawScope member)
+                val d = drift.value
+                spots.forEachIndexed { i, s ->
+                    val phase = d * 2f * PI.toFloat() + i
+                    translate(left = 0.025f * sin(phase) * w, top = 0.02f * cos(phase * 0.8f) * h) {
+                        drawCircle(brush = brushes[i], radius = radii[i], center = Offset(s[0] * w, s[1] * h))
+                    }
+                }
+            }
         }
-    }
+    )
 }
 
 /** The book floats above a halo; the chosen seal is pressed onto its corner. */
@@ -604,13 +617,19 @@ private fun VerdictCoverStage(
     selected: ShelfVibe?,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "coverFloat")
-    val bob by transition.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "coverBob"
-    )
+    // Calm motion: the book rests instead of floating.
+    val calm = LocalRoomEffects.current.calmMotion
+    val bobState: State<Float> = if (calm) {
+        remember { mutableFloatStateOf(0f) }
+    } else {
+        rememberInfiniteTransition(label = "coverFloat").animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "coverBob"
+        )
+    }
+    val bob by bobState
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         HaloRings(palette = palette, modifier = Modifier.size(if (book != null) 196.dp else 120.dp))
         Box(
@@ -981,7 +1000,8 @@ private fun DrawScope.drawPageEdgeWithRibbon(
 
     // Silk ribbon bookmark
     val rw = 11.dp.toPx()
-    val left = (fx - rw / 2f).coerceIn(0f, w - rw)
+    // coerceIn throws when max < min, so a strip narrower than the ribbon must not crash.
+    val left = (fx - rw / 2f).coerceIn(0f, (w - rw).coerceAtLeast(0f))
     val ribbonTop = 0f
     val ribbonBottom = h
     val notch = rw * 0.6f

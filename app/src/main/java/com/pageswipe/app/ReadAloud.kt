@@ -925,6 +925,8 @@ fun ReadAloudControl(
 
     val status = state.status
     if (status == ReadAloudStatus.UNAVAILABLE) {
+        // v3.5.2: no engine or no English voice yet. A tap opens the phone's text-to-speech settings (where a voice can
+        // be added) and lets "Read it to me" try again afterwards, instead of a dead end for the rest of the story.
         Text(
             text = "Read aloud isn't available on this phone",
             color = palette.secondaryText.copy(alpha = 0.85f),
@@ -932,7 +934,13 @@ fun ReadAloudControl(
             fontStyle = FontStyle.Italic,
             fontSize = 12.sp,
             maxLines = 1,
-            modifier = modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+            modifier = modifier
+                .clip(RoundedCornerShape(50))
+                .clickable(role = Role.Button, onClickLabel = "Open text-to-speech settings") {
+                    state.status = ReadAloudStatus.IDLE
+                    openTtsSettings(context)
+                }
+                .padding(horizontal = 4.dp, vertical = 8.dp)
         )
     } else {
         val shape = RoundedCornerShape(50)

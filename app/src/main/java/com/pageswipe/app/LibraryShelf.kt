@@ -86,7 +86,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -102,7 +101,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -1035,7 +1033,6 @@ private fun EngravedPlaque(
 ) {
     val shape = RoundedCornerShape(4.dp)
     val scale = LocalDensity.current.fontScale.coerceAtLeast(0.5f)
-    val engraved = TextStyle(shadow = Shadow(color = m.plaqueEngrave, offset = Offset(0f, 1.2f), blurRadius = 0f))
     val base = Modifier.widthIn(max = 300.dp)
     val tappable = if (onClick != null) {
         base
@@ -1072,7 +1069,6 @@ private fun EngravedPlaque(
                 letterSpacing = (1.3f / scale).sp,
                 fontWeight = FontWeight.Bold,
                 color = m.plaqueText,
-                style = engraved,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
@@ -1084,7 +1080,6 @@ private fun EngravedPlaque(
                     lineHeight = (11f / scale).sp,
                     fontWeight = FontWeight.Bold,
                     color = m.plaqueText.copy(alpha = 0.8f),
-                    style = engraved,
                     maxLines = 1
                 )
             }
@@ -1152,8 +1147,10 @@ fun WantToReadShelfTab(
     val arrangement = curate.arrangement
 
     val curated = remember(wantBooks, genres, paces, moods, lengths, sort, liveDna) {
+        // The bookcase and list key their items by book id: a duplicated id (e.g. a merge of two backups)
+        // must never reach them, or the lazy lists crash on the repeated key.
         sortLibraryBooks(
-            wantBooks.filter { libraryMatches(it, genres, paces, moods, lengths) },
+            wantBooks.distinctBy { it.id }.filter { libraryMatches(it, genres, paces, moods, lengths) },
             sort,
             liveDna
         )
@@ -1802,11 +1799,6 @@ private fun EngravedChip(
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) palette.onAccent else palette.primaryText.copy(alpha = 0.9f),
-            style = if (selected) {
-                TextStyle(shadow = Shadow(Color.White.copy(alpha = 0.35f), Offset(0f, 1f), 0f))
-            } else {
-                TextStyle.Default
-            },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1943,6 +1935,7 @@ private fun BookcaseView(
     onSpineTap: (BookVolume) -> Unit,
     onPlaqueTap: (LibraryShelfGroup) -> Unit
 ) {
+    val calmMotion = LocalRoomEffects.current.calmMotion
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -1967,7 +1960,7 @@ private fun BookcaseView(
         }
         itemsIndexed(shelves, key = { _, g -> "shelf_${g.key}" }) { index, group ->
             val firstTime = remember(group.key) { revealed.add(group.key) }
-            val appear = remember(group.key) { Animatable(if (firstTime) 0f else 1f) }
+            val appear = remember(group.key) { Animatable(if (firstTime && !calmMotion) 0f else 1f) }
             LaunchedEffect(group.key) {
                 if (appear.value < 1f) {
                     delay(index.coerceAtMost(6) * 80L)
@@ -2039,6 +2032,8 @@ private fun FocusedShelfView(
     onSpineTap: (BookVolume) -> Unit,
     onBack: () -> Unit
 ) {
+    val calmMotion = LocalRoomEffects.current.calmMotion
+    val revealedRows = remember(group.key) { HashSet<Int>() }
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -2100,10 +2095,14 @@ private fun FocusedShelfView(
                     ShelfBoard(m = m, withVine = false, modifier = Modifier.clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)))
                 }
                 itemsIndexed(rows, key = { i, _ -> "row_$i" }) { rowIndex, rowBooks ->
-                    val appear = remember { Animatable(0f) }
+                    // Rows slide in once per shelf visit; scrolling a row back into view never replays it.
+                    val firstTime = remember { revealedRows.add(rowIndex) }
+                    val appear = remember { Animatable(if (firstTime && !calmMotion) 0f else 1f) }
                     LaunchedEffect(Unit) {
-                        delay(rowIndex.coerceAtMost(6) * 70L)
-                        appear.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessLow))
+                        if (appear.value < 1f) {
+                            delay(rowIndex.coerceAtMost(6) * 70L)
+                            appear.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessLow))
+                        }
                     }
                     Column {
                         ShelfBay(m = m) {
@@ -2610,9 +2609,10 @@ private fun LibraryBookDetail(
 
 @Composable
 private fun FlipInCover(book: BookVolume) {
-    val flip = remember(book.id) { Animatable(78f) }
+    val calmMotion = LocalRoomEffects.current.calmMotion
+    val flip = remember(book.id) { Animatable(if (calmMotion) 0f else 78f) }
     LaunchedEffect(book.id) {
-        flip.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessLow))
+        if (flip.value != 0f) flip.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessLow))
     }
     Box(
         modifier = Modifier

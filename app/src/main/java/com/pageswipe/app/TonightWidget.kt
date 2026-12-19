@@ -106,10 +106,10 @@ object TonightWidget {
         }
         val whyRoom = plan.bodyLines > 0
         if (title.isNullOrBlank()) {
-            views.setTextViewText(R.id.widget_title, "Your next book is waiting")
+            views.setTextViewText(R.id.widget_title, context.getString(R.string.widget_tonight_placeholder_title))
             views.setTextViewText(R.id.widget_author, "")
             views.setViewVisibility(R.id.widget_author, View.GONE)
-            views.setTextViewText(R.id.widget_why, "Open Leafwhirl and tonight's pick will appear here.")
+            views.setTextViewText(R.id.widget_why, context.getString(R.string.widget_tonight_placeholder_why))
             views.setViewVisibility(R.id.widget_why, if (whyRoom) View.VISIBLE else View.GONE)
         } else {
             views.setTextViewText(R.id.widget_title, title)

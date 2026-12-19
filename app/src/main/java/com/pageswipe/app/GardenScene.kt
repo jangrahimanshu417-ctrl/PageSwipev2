@@ -233,6 +233,9 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
     var bandB = -1
     var plateAt = -1f
     var crossAt = -1f
+    /** v3.5.2: a new time of day that arrived while the bunny was hopping; it cross-fades in once it has settled. */
+    var plateNext: ImageBitmap? = null
+    var bandNext = -1
 
     // Wandering.
     var dragging = false
@@ -401,6 +404,8 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
     var bnNY = 0f
     var bnFaceA = 1f
     var bnFaceB = 1f
+    /** Which way the night pose at ([bnNX], [bnNY]) faces (split poses only). */
+    var bnFaceN = 1f
     var bnTurn = 0f
     var bnBreath = 1f
 
@@ -557,7 +562,7 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
         if (calm) {
             // Still visitors: butterflies already resting on flowers.
             for (b in 0 until G_BUTTERFLIES) {
-                val f = count - 1 - b * 5
+                val f = shown - 1 - b * 5
                 bFlower[b] = if (f >= 0 && f < shown) f else -1
                 bMode[b] = 2
             }
@@ -597,11 +602,23 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
         placed = true
     }
 
+    /** A new time of day: cross-fades in now, or (the bunny mid-reaction) as soon as it has settled. */
     fun beginCross(img: ImageBitmap, band: Int) {
+        if (bunAct || plateB != null) {
+            plateNext = img
+            bandNext = band
+            return
+        }
+        plateNext = null
+        bandNext = -1
         plateB = img
         bandB = band
         crossAt = t
     }
+
+    /** The cross-fade between [bandA] and [bandB] turns day into night or night into day. */
+    fun crossSwapsNight(): Boolean =
+        plateB != null && (bandA == GardenMath.BAND_NIGHT) != (bandB == GardenMath.BAND_NIGHT)
 
     // ---- queries ------------------------------------------------------------------------------------------
 
@@ -612,7 +629,7 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
         if (canHeld || canFree || canLift > 0.001f || abs(tilt) > 0.01f || canToWrite) return true
         if (bunAct) return true
         if (t - lastWetAt < 3.2f) return true
-        if (plateB != null || (plateAt >= 0f && t - plateAt < 0.6f) || (artAt >= 0f && t - artAt < 0.6f)) return true
+        if (plateB != null || plateNext != null || (plateAt >= 0f && t - plateAt < 0.6f) || (artAt >= 0f && t - artAt < 0.6f)) return true
         if (growAt >= 0f && t < growAt + 1.6f) return true
         if (revealStart >= 0f && t < revealStart + 3.4f) return true
         if (captionAt >= 0f && t < captionAt + captionDur + 0.2f) return true
@@ -972,10 +989,25 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
             stepParticles(dt)
         }
         if (plateB != null && t - crossAt >= G_CROSSFADE) {
+            // Day <-> night: a bunny that hopped away this visit has gone home (it faded out where it was and in at
+            // its spot for the new hour; see bunnyFrame), so it never cross-fades into a second bunny of itself.
+            if (crossSwapsNight() && !bunAct) {
+                bunMoved = false
+                bunFace = 1f
+            }
             plateA = plateB
             bandA = bandB
             plateB = null
             bandB = -1
+        }
+        val next = plateNext
+        if (next != null && plateB == null && !bunAct) {
+            if (bandNext != bandA) {
+                beginCross(next, bandNext)
+            } else {
+                plateNext = null
+                bandNext = -1
+            }
         }
     }
 
@@ -1242,7 +1274,8 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
         var found = false
         for (i in 0 until shown) {
             val fhApprox = lay.h[i] * ph
-            if (abs(lay.x[i] * pw - zx) > zr + 0.3f * fhApprox) continue
+            // A quick test on the stem's base: the head can lean ~0.5 of the flower's height off it (lean + sway).
+            if (abs(lay.x[i] * pw - zx) > zr + 0.6f * fhApprox) continue
             if (!flowerVisible(lay, i)) continue
             val a = flowerAngle(lay, i)
             val hx = headX(lay, i, fhApprox, a)
@@ -1459,7 +1492,7 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
             return
         }
         if (bunWet > 0f) bunWet = max(0f, bunWet - dt * 2.5f)
-        if (count < 14 || lArt == null || !placed || t < bunCool || plateB != null) return
+        if (count < 14 || lArt == null || !placed || t < bunCool || plateB != null || plateNext != null) return
         val nightPose = night > 0.5f
         if (calm) {
             if (!pouring() || !bunnyBounds(nightPose)) return
@@ -1538,7 +1571,28 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
             bnTurn = if (bunFaceFrom == bunFaceTo) 0f else bunPose[GardenMath.POSE_TURN]
         } else {
             GardenMath.bunnyRestPose(bunPose)
-            if (bunMoved) {
+            bnFaceA = bunFace
+            bnFaceB = bunFace
+            bnFaceN = bunFace
+            bnTurn = 0f
+            if (bunMoved && crossSwapsNight()) {
+                // Day <-> night after it hopped away: the old pose fades out where it is, the new one in at its own
+                // spot (one after the other, like the bunny that has not moved), then it is home (see frame()).
+                bnSplit = true
+                if (bandA == GardenMath.BAND_NIGHT) {
+                    bnNX = bunX
+                    bnNY = bunY
+                    bnNightOk = true
+                    bnX = GardenMath.BUNNY_X
+                    bnY = GardenMath.BUNNY_Y
+                    bnFaceA = 1f
+                    bnFaceB = 1f
+                } else {
+                    bnX = bunX
+                    bnY = bunY
+                    bnFaceN = 1f
+                }
+            } else if (bunMoved) {
                 bnX = bunX
                 bnY = bunY
                 bnSplit = false
@@ -1547,9 +1601,6 @@ private class GardenSim(val calm: Boolean, var dpx: Float, val plantMode: Boolea
                 bnY = GardenMath.BUNNY_Y
                 bnSplit = true
             }
-            bnFaceA = bunFace
-            bnFaceB = bunFace
-            bnTurn = 0f
         }
         bnBreath = if (t < bunBreathAt) 1f - gSmooth((t - bunAt) / 0.35f) else gSmooth((t - bunBreathAt) / 1.2f)
     }
@@ -1835,6 +1886,15 @@ private fun DrawScope.drawGardenFrame(s: GardenSim, scrim: Brush) {
     val life = s.lArt
     if (life != null && s.placed) drawGardenScreenLife(s, life)
     drawRect(brush = scrim, size = Size(size.width, size.height * 0.3f))
+    // v3.5.2: the can in his hand (or settling, or pouring after a tap) is above everything: flowers, the bunny,
+    // visitors, fireflies and the header's scrim; its stream with it. Its shadow was laid on the meadow.
+    val art = s.sArt
+    if (life != null && art != null && s.layout != null && s.placed && s.canFree) {
+        translate(-s.pan, s.top) {
+            drawGardenCan(s, art, life, s.artAlpha(), G_CAN_BODY)
+            drawGardenStream(s, life, s.artAlpha())
+        }
+    }
 }
 
 private fun DrawScope.drawGardenItems(s: GardenSim, art: GardenStaticArt, life: GardenLifeArt?, lay: GardenLayout) {
@@ -1874,46 +1934,43 @@ private fun DrawScope.drawGardenItems(s: GardenSim, art: GardenStaticArt, life: 
     // The bunny stands in depth order at its CURRENT ground y (it may hop in front of or behind flowers). Until it
     // has moved, its day pose (sitting at GardenMath.BUNNY_*) and night pose (asleep by the bench, else by the
     // lantern, else beside the first flower) stand apart, each at its own depth.
-    var bunnyDone = life == null || !s.bnOn
-    var bunnyNightDone = bunnyDone || !s.bnSplit || !s.bnNightOk
-
-    // The resting watering can stands in the meadow in depth order (flowers in front of it overlap it).
-    // Carried or settling (canFree) it is NOT placed in depth order: it is drawn after the loop, above everything.
-    // (3.5.1: the old `canDone = ... || s.canFree` also skipped that final draw, so a held can vanished.)
-    var canDone = life == null
+    // The resting watering can stands in the meadow in depth order too (flowers in front of it overlap it).
+    // Carried or settling (canFree) it is NOT placed in depth order: only its shadow is laid on the meadow here; the
+    // can itself (and its stream) is drawn by drawGardenFrame above everything, so nothing ever covers the held can.
+    var done = 0
+    if (life == null || s.canFree) done = done or G_PIECE_CAN
+    if (life == null || !s.bnOn) done = done or G_PIECE_BUNNY
+    if ((done and G_PIECE_BUNNY) != 0 || !s.bnSplit || !s.bnNightOk) done = done or G_PIECE_BUNNY_NIGHT
+    // Phone landscape (a plate taller than the window): flowers wholly above or below the window are skipped.
+    val topEdge = -s.top - 0.03f * ph
+    val bottomEdge = -s.top + s.h + 0.25f * ph
     val order = lay.order
     for (k in order.indices) {
         val id = order[k]
-        if (life != null && (!canDone || !bunnyDone || !bunnyNightDone)) {
+        if (life != null && done != G_PIECE_ALL) {
             val ky = if (id >= 0) lay.y[id] else GardenLayout.extraY(-1 - id)
-            if (!canDone && !s.canFree && ky > s.canY) {
-                drawGardenCan(s, art, life, aa)
-                canDone = true
-            }
-            if (!bunnyDone && ky > s.bnY) {
-                drawGardenBunny(s, art, life, aa, if (s.bnSplit) 1 else 0)
-                bunnyDone = true
-            }
-            if (!bunnyNightDone && ky > s.bnNY) {
-                drawGardenBunny(s, art, life, aa, 2)
-                bunnyNightDone = true
-            }
+            done = drawGardenPiecesBehind(s, art, life, aa, ky, done)
         }
         if (id >= 0) {
             if (id >= s.shown) continue
             val bx = lay.x[id] * pw
             if (bx < left || bx > right) continue
+            val by = lay.y[id] * ph
+            if (by < topEdge || by > bottomEdge) continue
             drawGardenFlower(s, art, life, lay, id, aa)
         } else {
             drawGardenExtra(s, art, life, -1 - id, aa, day)
         }
     }
-    // In front of everything else on the meadow; the can carried (or settling) is lifted above everything; the stream.
+    // In front of everything else on the meadow (back to front); a carried (or settling) can's shadow; a resting
+    // can's stream (TalkBack's "Water the garden").
     if (life != null) {
-        if (!bunnyDone) drawGardenBunny(s, art, life, aa, if (s.bnSplit) 1 else 0)
-        if (!bunnyNightDone) drawGardenBunny(s, art, life, aa, 2)
-        if (!canDone) drawGardenCan(s, art, life, aa)
-        drawGardenStream(s, life, aa)
+        drawGardenPiecesBehind(s, art, life, aa, Float.MAX_VALUE, done)
+        if (s.canFree) {
+            drawGardenCan(s, art, life, aa, G_CAN_SHADOW)
+        } else {
+            drawGardenStream(s, life, aa)
+        }
     }
 
     // Visitors that fly over everything.
@@ -1960,6 +2017,48 @@ private fun DrawScope.drawGardenItems(s: GardenSim, art: GardenStaticArt, life: 
             }
         }
     }
+}
+
+// The pieces that stand in depth order among the flowers (bits of drawGardenItems' `done`), and the parts of the can.
+private const val G_PIECE_CAN = 1
+private const val G_PIECE_BUNNY = 2
+private const val G_PIECE_BUNNY_NIGHT = 4
+private const val G_PIECE_ALL = 7
+private const val G_CAN_ALL = 0
+private const val G_CAN_SHADOW = 1
+private const val G_CAN_BODY = 2
+
+/**
+ * Draws, back to front, every piece not yet [done] (the resting can, the bunny, its separate night pose) that stands
+ * behind ground line [ky] (plate y); returns the new [done] bits. Back to front even when several fall between the
+ * same two flowers, so a bunny just behind the can never covers it.
+ */
+private fun DrawScope.drawGardenPiecesBehind(s: GardenSim, art: GardenStaticArt, life: GardenLifeArt, aa: Float, ky: Float, done: Int): Int {
+    var d = done
+    while (d != G_PIECE_ALL) {
+        var pick = 0
+        var py = ky
+        if ((d and G_PIECE_CAN) == 0 && s.canY < py) {
+            pick = G_PIECE_CAN
+            py = s.canY
+        }
+        if ((d and G_PIECE_BUNNY) == 0 && s.bnY < py) {
+            pick = G_PIECE_BUNNY
+            py = s.bnY
+        }
+        if ((d and G_PIECE_BUNNY_NIGHT) == 0 && s.bnNY < py) {
+            pick = G_PIECE_BUNNY_NIGHT
+            py = s.bnNY
+        }
+        when (pick) {
+            0 -> return d
+            G_PIECE_CAN -> drawGardenCan(s, art, life, aa, G_CAN_ALL)
+            G_PIECE_BUNNY -> drawGardenBunny(s, art, life, aa, if (s.bnSplit) 1 else 0)
+            else -> drawGardenBunny(s, art, life, aa, 2)
+        }
+        d = d or pick
+    }
+    return d
 }
 
 private fun DrawScope.drawGardenFlower(s: GardenSim, art: GardenStaticArt, life: GardenLifeArt?, lay: GardenLayout, i: Int, aa: Float) {
@@ -2139,9 +2238,10 @@ private fun DrawScope.drawGardenExtra(s: GardenSim, art: GardenStaticArt, life: 
 /**
  * The brass watering can on the meadow (scene px): perspective-sized at the point under it, tinted like the flowers
  * at night, a soft shade beneath; lifted (1.08, floating over a softer, wider shadow) while carried, tipped about
- * its handle to pour. Mirrors [GardenSim.canTip].
+ * its handle to pour. Mirrors [GardenSim.canTip]. [part]: G_CAN_ALL, or only its shadow on the meadow
+ * (G_CAN_SHADOW) or only the can (G_CAN_BODY), so a carried can's shadow stays on the ground under the visitors.
  */
-private fun DrawScope.drawGardenCan(s: GardenSim, art: GardenStaticArt, life: GardenLifeArt, aa: Float) {
+private fun DrawScope.drawGardenCan(s: GardenSim, art: GardenStaticArt, life: GardenLifeArt, aa: Float, part: Int) {
     val img = life.can
     val bx = s.canBaseX()
     val by = s.canBaseY()
@@ -2151,15 +2251,18 @@ private fun DrawScope.drawGardenCan(s: GardenSim, art: GardenStaticArt, life: Ga
     val ch = ch0 * (1f + 0.08f * lift)
     val cw = ch * CAN_ASPECT
     val night = s.night > 0.5f
-    drawGardenEllipse(
-        art.shade,
-        bx + (0.5f - CAN_AX) * 0.55f * cw0,
-        by - 0.01f * ch0,
-        0.42f * cw0 * (1f + 0.3f * lift),
-        0.075f * cw0 * (1f + 0.4f * lift),
-        (if (night) 0.24f else 0.34f) * (1f - 0.45f * lift) * aa,
-        false
-    )
+    if (part != G_CAN_BODY) {
+        drawGardenEllipse(
+            art.shade,
+            bx + (0.5f - CAN_AX) * 0.55f * cw0,
+            by - 0.01f * ch0,
+            0.42f * cw0 * (1f + 0.3f * lift),
+            0.075f * cw0 * (1f + 0.4f * lift),
+            (if (night) 0.24f else 0.34f) * (1f - 0.45f * lift) * aa,
+            false
+        )
+    }
+    if (part == G_CAN_SHADOW) return
     val dy = by - lift * CAN_HOVER * ch0
     val left = bx - CAN_AX * cw
     val topY = dy - CAN_AY * ch
@@ -2248,20 +2351,22 @@ private fun DrawScope.drawGardenBunny(s: GardenSim, art: GardenStaticArt, life: 
     val nt = s.night
     val awake = pose[GardenMath.POSE_AWAKE]
     val hopW = pose[GardenMath.POSE_HOP]
-    val wSleep = if (part == 1) 0f else (1f - awake) * nt
-    val wSit = if (part == 2) 0f else (1f - awake) * (1f - nt) + awake * (1f - hopW)
+    // v3.5.2: through a day <-> night cross-fade the resting pose fades out, then the other one in (never both).
+    val wSleep = if (part == 1) 0f else (1f - awake) * GardenMath.bunnyNightWeight(nt)
+    val wSit = if (part == 2) 0f else (1f - awake) * GardenMath.bunnyDayWeight(nt) + awake * (1f - hopW)
     val wHop = awake * hopW
     val aSleep = min(1f, wSleep + min(wSleep, wSit + wHop)) * vis
     val aSit = min(1f, wSit + min(wSit, wHop)) * vis
     val aHop = wHop * vis
-    val awakeH = GardenMath.bunnyAwakeH(gy, nt) * ph
-    val sitH = gLerp(GardenMath.bunnyH(gy) * ph, awakeH, awake)
+    // One bunny, day and night: sitting, leaping and asleep are size-matched at the depth it stands at.
+    val awakeH = GardenMath.bunnyH(gy) * ph
+    val sitH = awakeH
     val lift = pose[GardenMath.POSE_LIFT] * awakeH
     val x = gx * s.pw
     val y = gy * ph
     val filter = s.filterAt(x, y)
     val turn = s.bnTurn
-    val face = if (turn >= 0.5f) s.bnFaceB else s.bnFaceA
+    val face = if (part == 2) s.bnFaceN else if (turn >= 0.5f) s.bnFaceB else s.bnFaceA
     val sx = pose[GardenMath.POSE_SX]
     val sy = pose[GardenMath.POSE_SY]
     val noseUp = pose[GardenMath.POSE_ROT]
@@ -2507,7 +2612,8 @@ internal fun GardenScene(calmMotion: Boolean, plant: Boolean, hold: Boolean, onC
             delay(30_000L)
             val now = GardenMath.band(LocalTime.now().hour)
             val current = if (sim.bandB >= 0) sim.bandB else sim.bandA
-            if (now != current && sim.plateB == null) {
+            val waiting = if (sim.bandNext >= 0) sim.bandNext else current
+            if (now != current && now != waiting && sim.plateB == null) {
                 val next: ImageBitmap? = withContext(Dispatchers.IO) { GardenArt.decodePlate(context, now, 1) }
                 if (next != null) {
                     sim.beginCross(next, now)
@@ -2995,14 +3101,18 @@ private fun GardenKeepsake(kind: Int, day: Long, title: String?, calmMotion: Boo
         if (day < 0L) {
             ""
         } else {
-            val date = LocalDate.ofEpochDay(day)
-            val pattern = if (date.year == LocalDate.now().year) "d MMMM" else "d MMMM yyyy"
-            date.format(DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH))
+            // A day restored from an old or damaged backup must never crash the garden.
+            runCatching {
+                val date = LocalDate.ofEpochDay(day)
+                val pattern = if (date.year == LocalDate.now().year) "d MMMM" else "d MMMM yyyy"
+                date.format(DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH))
+            }.getOrDefault("")
         }
     }
-    val line1 = if (day < 0L) "One of your lighter days" else "Bloomed on $formatted"
+    val dated = formatted.isNotEmpty()
+    val line1 = if (!dated) "One of your lighter days" else "Bloomed on $formatted"
     val line2: String? = when {
-        day < 0L -> null
+        !dated -> null
         title == null -> "on one of your lighter days"
         else -> "after reading"
     }
@@ -3068,7 +3178,7 @@ private fun GardenKeepsake(kind: Int, day: Long, title: String?, calmMotion: Boo
                         Modifier.verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        KeepsakeWords(line1, line2, if (day >= 0L) title else null)
+                        KeepsakeWords(line1, line2, if (dated) title else null)
                     }
                 }
             } else {
@@ -3082,7 +3192,7 @@ private fun GardenKeepsake(kind: Int, day: Long, title: String?, calmMotion: Boo
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    KeepsakeWords(line1, line2, if (day >= 0L) title else null)
+                    KeepsakeWords(line1, line2, if (dated) title else null)
                 }
             }
         }
@@ -3156,7 +3266,7 @@ private fun DrawScope.drawKeepsakePaper(card: ImageBitmap?, pressed: ImageBitmap
                 srcOffset = IntOffset.Zero,
                 srcSize = IntSize(card.width, card.height),
                 dstOffset = IntOffset.Zero,
-                dstSize = IntSize(cw.roundToInt(), chh.roundToInt()),
+                dstSize = IntSize(cw.roundToInt().coerceAtLeast(1), chh.roundToInt().coerceAtLeast(1)),
                 filterQuality = FilterQuality.Medium
             )
         }

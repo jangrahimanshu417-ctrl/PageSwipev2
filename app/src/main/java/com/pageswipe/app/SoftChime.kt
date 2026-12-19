@@ -70,9 +70,12 @@ internal object SoftChime {
             .setTransferMode(AudioTrack.MODE_STATIC)
             .setBufferSizeInBytes(samples.size * 2)
             .build()
+        // Any failure after the track exists releases it here (the caller only releases a track it got back).
         val ok = try {
             val written = track.write(samples, 0, samples.size)
-            written == samples.size && track.state == AudioTrack.STATE_INITIALIZED
+            val ready = written == samples.size && track.state == AudioTrack.STATE_INITIALIZED
+            if (ready) track.setVolume(VOLUME)
+            ready
         } catch (_: Exception) {
             false
         }
@@ -80,7 +83,6 @@ internal object SoftChime {
             runCatching { track.release() }
             return null
         }
-        track.setVolume(VOLUME)
         return track
     }
 

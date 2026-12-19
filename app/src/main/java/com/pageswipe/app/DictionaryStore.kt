@@ -159,6 +159,10 @@ internal object DictionaryStore {
     @Volatile
     private var installJob: Job? = null
 
+    /** v3.5.2: the running [remove], if any (it holds [installJob] while it deletes). */
+    @Volatile
+    private var removalJob: Job? = null
+
     private val mutableStatus = MutableStateFlow(DictStatus())
     val status: StateFlow<DictStatus> = mutableStatus
 
@@ -231,7 +235,9 @@ internal object DictionaryStore {
         val installed = isInstalled(context)
         val local = runCatching { findLocal(context, candidates, installed) }.getOrNull()
         if (local != null) return DictLookup(DictLookup.FOUND, local, "")
-        val installing = installJob?.isActive == true
+        val job = installJob
+        // v3.5.2: a running removal also holds installJob; it is not an install.
+        val installing = job != null && job.isActive && job !== removalJob
         if (!installed && !installing && !forceOnline && !offerDeclined(context)) {
             return DictLookup(DictLookup.OFFER, null, "")
         }
@@ -355,6 +361,7 @@ internal object DictionaryStore {
             when (c) {
                 '’', 'ʼ', '‘' -> sb.append('\'')
                 '‐', '‑' -> sb.append('-')
+                '\u00AD' -> Unit
                 else -> sb.append(c)
             }
         }
@@ -576,10 +583,16 @@ internal object DictionaryStore {
     fun startInstall(context: Context) {
         val app = context.applicationContext
         synchronized(lock) {
-            if (installJob?.isActive == true) return
+            val previous = installJob
+            if (previous?.isActive == true && previous !== removalJob) return
             mutableStatus.value = mutableStatus.value.copy(phase = DictStatus.DOWNLOADING, progress = 0f, error = "")
             installJob = scope.launch {
                 val alive: () -> Boolean = { isActive }
+                // v3.5.2: a removal still under way finishes first (it would delete the words being written).
+                if (previous != null && previous.isActive) {
+                    runCatching { previous.join() }
+                    mutableStatus.value = mutableStatus.value.copy(phase = DictStatus.DOWNLOADING, progress = 0f, error = "")
+                }
                 val outcome = runCatching { install(app, alive) }
                 val error = outcome.exceptionOrNull()
                 if (error != null) {
@@ -599,28 +612,36 @@ internal object DictionaryStore {
         }
     }
 
-    /** Stops a running download and deletes the offline words (the online cache stays). */
+    /**
+     * Stops a running download and deletes the offline words (the online cache stays).
+     * v3.5.2: the removal holds [installJob] until it is done, so a Download tapped meanwhile can't start an install
+     * whose words the removal would then delete.
+     */
     fun remove(context: Context) {
         val app = context.applicationContext
-        scope.launch {
+        synchronized(lock) {
             val running = installJob
-            if (running != null) {
-                running.cancel()
-                runCatching { running.join() }
+            val removal = scope.launch {
+                if (running != null) {
+                    running.cancel()
+                    runCatching { running.join() }
+                }
+                runCatching {
+                    val d = db(app)
+                    setMeta(d, "wordset", "0")
+                    setMeta(d, "wordset_words", "0")
+                    clearWordset(d)
+                    d.execSQL("VACUUM")
+                }
+                runCatching {
+                    File(app.noBackupFilesDir, "wordset.json.gz.part").delete()
+                    File(app.noBackupFilesDir, "wordset.json.gz").delete()
+                }
+                mutableStatus.value = mutableStatus.value.copy(phase = DictStatus.IDLE, progress = 0f, error = "")
+                refresh(app)
             }
-            runCatching {
-                val d = db(app)
-                setMeta(d, "wordset", "0")
-                setMeta(d, "wordset_words", "0")
-                clearWordset(d)
-                d.execSQL("VACUUM")
-            }
-            runCatching {
-                File(app.noBackupFilesDir, "wordset.json.gz.part").delete()
-                File(app.noBackupFilesDir, "wordset.json.gz").delete()
-            }
-            mutableStatus.value = mutableStatus.value.copy(phase = DictStatus.IDLE, progress = 0f, error = "")
-            refresh(app)
+            removalJob = removal
+            installJob = removal
         }
     }
 

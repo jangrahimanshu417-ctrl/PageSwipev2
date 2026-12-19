@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -66,7 +67,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -273,7 +273,13 @@ fun LeafwhirlOpeningOverlay(calmMotion: Boolean, onFinished: () -> Unit, modifie
         val res = context.resources
         val loading = async(Dispatchers.IO) { loadOpeningArt(res) }
         val loaded = withTimeoutOrNull(ART_WAIT_MS) { loading.await() }
-        if (loaded != null) art = loaded else artFailed = true
+        if (loaded != null) {
+            art = loaded
+        } else {
+            // Too slow (or a painting is missing): don't keep decoding paintings nobody will see.
+            loading.cancel()
+            artFailed = true
+        }
     }
 
     val ready = art != null
@@ -603,6 +609,12 @@ private fun OpeningTitle(
         }
     }
     val rise = timeline.moving
+    // The wordmark is a logo: sized in dp, so a large system font size can't push it past a narrow screen's edges
+    // (the whole opening is one accessibility node with its own description).
+    val screenDensity = LocalDensity.current
+    val wordSize = with(screenDensity) { 46.dp.toSp() }
+    val tagSize = with(screenDensity) { 13.dp.toSp() }
+    val tagSpacing = with(screenDensity) { 4.dp.toSp() }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -613,7 +625,7 @@ private fun OpeningTitle(
         Text(
             wordmark,
             fontFamily = FontFamily.Serif,
-            fontSize = 46.sp,
+            fontSize = wordSize,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.graphicsLayer {
@@ -638,9 +650,9 @@ private fun OpeningTitle(
         Text(
             "BOOKS THAT KNOW YOU",
             color = TaglineGold,
-            fontSize = 13.sp,
+            fontSize = tagSize,
             fontWeight = FontWeight.Medium,
-            letterSpacing = 4.sp,
+            letterSpacing = tagSpacing,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.graphicsLayer {

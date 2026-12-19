@@ -40,8 +40,8 @@ import kotlin.math.tanh
 // v2.8.1 depth for the painted rooms:
 //  - RoomScrollState: the page scroll, gathered once through nested scroll, drives a slow parallax of
 //    the painting (about 0.15× the scroll, easing out at ±18 dp) and twice that for the near layer.
-//  - RoomNearLayer: soft, out-of-focus foreground at the frame edges (leaves, rain on glass, a stone
-//    arch, candle bokeh…) moving faster than the painting, so the room reads in layers.
+//  - RoomNearLayer: soft, out-of-focus foreground at the frame edges (rain on glass, a stone arch, candle
+//    and lamp bokeh, dark edges…) moving faster than the painting, so the room reads in layers.
 //  - roomPageScrim: the reading page over the room. Only the top bar and bottom bar get a real wash;
 //    the middle stays light so the painting shows, and each room gets a small header ornament.
 //  - roomTypographyFor: a soft halo behind default body text so it stays crisp over the painting.
@@ -330,12 +330,6 @@ fun roomTypographyFor(palette: ThemePalette, isRoom: Boolean): Typography {
 // ---------------------------------------------------------------------------
 
 private class NearCache(val w: Float, val h: Float, val dp: Float) {
-    val leaf = Path().apply {
-        moveTo(0f, 0f)
-        cubicTo(0.5f, -0.3f, 0.6f, -0.8f, 0f, -1f)
-        cubicTo(-0.6f, -0.8f, -0.5f, -0.3f, 0f, 0f)
-        close()
-    }
     val arch = Path()
     val work = Path()
     val soft = Brush.radialGradient(
@@ -393,6 +387,8 @@ fun RoomNearLayer(
     scroll: RoomScrollState?,
     modifier: Modifier = Modifier
 ) {
+    // 3.5.2: rooms whose near layer was only code-drawn objects now have none at all.
+    if (!hasNearLayer(theme)) return
     val density = LocalDensity.current
     val tiltPx = with(density) { ROOM_TILT_PARALLAX.toPx() } * 2f
     val scrollMaxPx = with(density) { ROOM_SCROLL_PARALLAX.toPx() } * 2f
@@ -429,18 +425,17 @@ private fun DrawScope.softDisc(brush: Brush, x: Float, y: Float, r: Float, alpha
     }
 }
 
-/** An out-of-focus leaf: a wide faint copy under a sharper, smaller one. */
-private fun DrawScope.blurLeaf(c: NearCache, x: Float, y: Float, size: Float, angle: Float, color: Color) {
-    translate(left = x, top = y) {
-        rotate(degrees = angle, pivot = Offset.Zero) {
-            scale(scaleX = size * 1.18f, scaleY = size * 1.12f, pivot = Offset.Zero) {
-                drawPath(c.leaf, color.copy(alpha = color.alpha * 0.45f))
-            }
-            scale(scaleX = size, scaleY = size, pivot = Offset.Zero) {
-                drawPath(c.leaf, color)
-            }
-        }
-    }
+/**
+ * Rooms with a near layer. 3.5.2: Botanical and Kyoto had only code-drawn "out-of-focus" leaves (a faint copy
+ * under a sharper one, which read as flat green discs), so they have none now.
+ */
+private fun hasNearLayer(theme: AppVisualTheme): Boolean = when (theme) {
+    AppVisualTheme.BOTANICAL,
+    AppVisualTheme.KYOTO_TEA_ROOM,
+    AppVisualTheme.CLEAN_MODERN,
+    AppVisualTheme.MIDNIGHT,
+    AppVisualTheme.AMOLED_STARS -> false
+    else -> true
 }
 
 private fun nearHash(n: Float): Float {
@@ -453,17 +448,6 @@ private fun DrawScope.drawNearLayer(theme: AppVisualTheme, c: NearCache, t: Floa
     val w = c.w
     val h = c.h
     when (theme) {
-        AppVisualTheme.BOTANICAL -> {
-            // Big soft leaves just in front of the lens, swaying slowly at the corners.
-            val green = lerp(Color(0xFF2E4A26), Color(0xFF0E1A10), n).copy(alpha = 0.50f + 0.15f * n)
-            val s1 = if (calm) 0f else sin(t * 0.35f) * 4f
-            val s2 = if (calm) 0f else sin(t * 0.31f + 1.4f) * 4f
-            blurLeaf(c, -14f * d, h * 0.16f, 74f * d, 128f + s1, green)
-            blurLeaf(c, -8f * d, h * 0.24f, 52f * d, 100f + s1 * 1.3f, green)
-            blurLeaf(c, w + 12f * d, h * 0.10f, 66f * d, -132f + s2, green)
-            blurLeaf(c, -10f * d, h * 1.02f, 80f * d, 52f + s2, green)
-            blurLeaf(c, w + 16f * d, h * 0.98f, 70f * d, -48f + s1, green)
-        }
         AppVisualTheme.MONSOON_HAVELI -> {
             // Rain on the near glass: beads near the edges, now and then one runs down.
             val bead = Color(0xFFE8F1FF)
@@ -533,18 +517,10 @@ private fun DrawScope.drawNearLayer(theme: AppVisualTheme, c: NearCache, t: Floa
             }
         }
         AppVisualTheme.PARIS_BOOKSHOP -> {
-            // Street-lamp bokeh at the top corners and a stack of books, out of focus, at the lower left.
+            // Street-lamp bokeh at the top corners. (3.5.2: the code-drawn book stack at the lower left is gone.)
             val pulse = if (calm) 0.85f else 0.8f + 0.2f * sin(t * 0.5f)
             softDisc(c.warm, w * 0.06f, h * 0.06f, 40f * d, (0.10f + 0.22f * n) * pulse)
             softDisc(c.warm, w * 0.95f, h * 0.10f, 30f * d, (0.08f + 0.18f * n) * pulse)
-            val spine = lerp(Color(0xFF3A2A1E), Color(0xFF120C08), n).copy(alpha = 0.42f)
-            val bh = 13f * d
-            for (k in 0 until 4) {
-                val bw = (78f - k * 9f) * d
-                val y = h - (k + 1) * bh + 6f * d
-                drawRoundRect(spine.copy(alpha = spine.alpha * 0.5f), topLeft = Offset(-30f * d, y - 2f * d), size = Size(bw + 4f * d, bh + 4f * d), cornerRadius = CornerRadius(4f * d, 4f * d))
-                drawRoundRect(spine, topLeft = Offset(-28f * d, y), size = Size(bw, bh - 1f * d), cornerRadius = CornerRadius(3f * d, 3f * d))
-            }
         }
         AppVisualTheme.ART_DECO_SALON -> {
             // Black lacquer edges close by, with slow gold glints.
@@ -559,22 +535,17 @@ private fun DrawScope.drawNearLayer(theme: AppVisualTheme, c: NearCache, t: Floa
             }
         }
         AppVisualTheme.VINTAGE_STUDY -> {
-            // The wing of the reading chair, out of focus at the lower right, warm in the firelight.
+            // Firelight out of focus at the lower right and a soft dark edge at the left.
+            // (3.5.2: the code-drawn chair-wing ovals are gone; the painting has its own chair.)
             val fire = if (calm) 0.85f else 0.82f + 0.1f * sin(t * 2.3f) + 0.06f * sin(t * 5.1f)
-            val chair = lerp(Color(0xFF3A2416), Color(0xFF140B06), n).copy(alpha = 0.50f)
-            drawOval(chair.copy(alpha = 0.22f), topLeft = Offset(w - 70f * d, h - 96f * d), size = Size(130f * d, 150f * d))
-            drawOval(chair, topLeft = Offset(w - 58f * d, h - 84f * d), size = Size(110f * d, 130f * d))
             softDisc(c.warm, w * 0.98f, h * 0.90f, 70f * d, (0.10f + 0.16f * n) * fire)
             drawRect(c.leftEdge, topLeft = Offset(-30f * d, -30f * d), size = Size(64f * d, h + 60f * d), alpha = 0.35f)
         }
         AppVisualTheme.MOUNTAIN_CABIN -> {
-            // Firelight out of focus at the lower left, and the fold of a wool blanket at the lower right.
+            // Firelight out of focus at the lower left. (3.5.2: the code-drawn blanket fold is gone; the painting
+            // has its own blanket.)
             val fire = if (calm) 0.85f else 0.80f + 0.10f * sin(t * 2.7f) + 0.07f * sin(t * 6.3f + 1f)
             softDisc(c.warm, w * 0.02f, h * 0.94f, 84f * d * fire, (0.14f + 0.20f * n) * fire)
-            val wool = lerp(Color(0xFF8E3A26), Color(0xFF2E120A), n).copy(alpha = 0.42f)
-            drawOval(wool.copy(alpha = 0.18f), topLeft = Offset(w - 84f * d, h - 58f * d), size = Size(150f * d, 96f * d))
-            drawOval(wool, topLeft = Offset(w - 72f * d, h - 46f * d), size = Size(130f * d, 80f * d))
-            drawLine(Color(0xFFF2E6D0).copy(alpha = 0.22f), Offset(w - 66f * d, h - 30f * d), Offset(w, h - 40f * d), strokeWidth = 3f * d)
         }
         AppVisualTheme.SEASIDE_PORCH -> {
             // Sun glints off the water, out of focus at the top corners, breathing with the breeze.
@@ -582,14 +553,6 @@ private fun DrawScope.drawNearLayer(theme: AppVisualTheme, c: NearCache, t: Floa
             softDisc(c.soft, w * 0.05f, h * 0.06f, 46f * d, (0.12f - 0.08f * n) * pulse)
             softDisc(c.soft, w * 0.96f, h * 0.12f, 34f * d, (0.10f - 0.06f * n) * pulse)
             softDisc(c.warm, w * 0.94f, h * 0.10f, 26f * d, 0.10f * n * pulse)
-        }
-        AppVisualTheme.KYOTO_TEA_ROOM -> {
-            // A maple sprig close to the lens at the top right, moving now and then in the garden air.
-            val moss = lerp(Color(0xFF3E5A2A), Color(0xFF0E160C), n).copy(alpha = 0.46f + 0.12f * n)
-            val s1 = if (calm) 0f else sin(t * 0.29f) * 3f
-            blurLeaf(c, w + 10f * d, h * 0.05f, 58f * d, -140f + s1, moss)
-            blurLeaf(c, w + 4f * d, h * 0.12f, 42f * d, -112f + s1 * 1.2f, moss)
-            blurLeaf(c, -6f * d, h * 0.99f, 50f * d, 48f - s1, moss)
         }
         AppVisualTheme.NIGHT_TRAIN -> {
             // Walnut panel edges close by, and the reading lamp out of focus at the top right.
@@ -604,6 +567,9 @@ private fun DrawScope.drawNearLayer(theme: AppVisualTheme, c: NearCache, t: Floa
             softDisc(c.warm, w * 0.95f, h * 0.07f, 52f * d * hum, (0.12f + 0.22f * n) * hum)
             drawRect(c.leftEdge, topLeft = Offset(-30f * d, -30f * d), size = Size(64f * d, h + 60f * d), alpha = 0.4f)
         }
+        // 3.5.2: no near layer (see hasNearLayer).
+        AppVisualTheme.BOTANICAL,
+        AppVisualTheme.KYOTO_TEA_ROOM,
         AppVisualTheme.CLEAN_MODERN,
         AppVisualTheme.MIDNIGHT,
         AppVisualTheme.AMOLED_STARS -> Unit

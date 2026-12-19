@@ -743,6 +743,8 @@ internal class MagicBook(anchors: MagicAnchors) {
                 k += 1
             }
         }
+        // The ribbon holds at most 40 letters; a break counted past them would index beyond the layout.
+        if (brk > n) brk = n
         for (i in 0 until n) {
             val line = if (i < brk) 0 else 1
             val lo = if (line == 0) 0 else brk

@@ -3,6 +3,8 @@ package com.pageswipe.app
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -48,6 +50,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.core.content.FileProvider
+import java.io.File
+import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -238,6 +243,8 @@ internal object PrescriptionCard {
             ph.shader = LinearGradient(0f, dst.top, 0f, dst.bottom, intArrayOf(0xFF6B4E2E.toInt(), 0xFF3A2A1A.toInt()), null, Shader.TileMode.CLAMP)
             c.drawRect(dst, ph)
         }
+        // The decoded painting is only needed for this one draw.
+        art?.recycle()
         val fadeH = (dst.bottom - dst.top) * 0.22f
         val fade = Paint(Paint.ANTI_ALIAS_FLAG)
         fade.shader = LinearGradient(
@@ -271,24 +278,42 @@ internal fun PrescriptionShareDialog(
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
 
+    // v3.5.2: the slip is drawn AND saved as PNG off the main thread (a 1080x1920 PNG takes long enough to stutter),
+    // its bitmap freed once saved; only the share sheet opens on the main thread. Same folder and FileProvider as
+    // ShareImage.sharePng.
     fun go(square: Boolean) {
         if (busy) return
         busy = true
         failed = false
         scope.launch {
-            val bmp: Bitmap? = withContext(Dispatchers.Default) {
+            val uri: Uri? = withContext(Dispatchers.IO) {
+                var bmp: Bitmap? = null
                 try {
-                    PrescriptionCard.render(context, feelingKey, feelingLabel, story, square)
+                    val drawn = PrescriptionCard.render(context, feelingKey, feelingLabel, story, square)
+                    bmp = drawn
+                    val dir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
+                    val file = File(dir, if (square) "Leafwhirl-Rx-Square.png" else "Leafwhirl-Rx-Status.png")
+                    FileOutputStream(file).use { out -> drawn.compress(Bitmap.CompressFormat.PNG, 100, out) }
+                    FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
                 } catch (_: Throwable) {
                     null
+                } finally {
+                    bmp?.recycle()
                 }
             }
-            val ok = bmp != null && ShareImage.sharePng(
-                context,
-                bmp,
-                if (square) "Leafwhirl-Rx-Square.png" else "Leafwhirl-Rx-Status.png",
-                "Share your prescription"
-            )
+            val ok = uri != null && try {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(intent, "Share your prescription")
+                if (context !is android.app.Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(chooser)
+                true
+            } catch (_: Throwable) {
+                false
+            }
             busy = false
             if (ok) {
                 onDismiss()

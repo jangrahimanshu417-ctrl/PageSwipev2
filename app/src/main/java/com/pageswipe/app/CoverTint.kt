@@ -20,6 +20,7 @@ import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -84,6 +85,7 @@ private fun dominantCoverColor(source: Bitmap): Int? {
     return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
 }
 
+/** The cover's tint, [COVER_TINT_NONE] for a grey cover, or null when the cover could not be loaded (not cached). */
 private suspend fun loadCoverTint(context: Context, url: String): Int? {
     // v2.9.1: same disk key as the cover itself; never written to the memory cache, so this small
     // software copy cannot replace the full-size cover there (that caused a re-fade on the detail page).
@@ -98,7 +100,7 @@ private suspend fun loadCoverTint(context: Context, url: String): Int? {
     val drawable = (result as? SuccessResult)?.drawable ?: return null
     return withContext(Dispatchers.Default) {
         val bmp = (drawable as? BitmapDrawable)?.bitmap ?: drawable.toBitmap(48, 72, Bitmap.Config.ARGB_8888)
-        dominantCoverColor(bmp)
+        dominantCoverColor(bmp) ?: COVER_TINT_NONE
     }
 }
 
@@ -117,10 +119,17 @@ fun rememberCoverTint(book: BookVolume): Color? {
         if (url == null) return@LaunchedEffect
         if (CoverTintCache.get(url) != null) return@LaunchedEffect
         val argb = withContext(Dispatchers.IO) {
-            runCatching { loadCoverTint(context.applicationContext, url) }.getOrNull()
+            try {
+                loadCoverTint(context.applicationContext, url)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                null
+            }
         }
-        CoverTintCache.put(url, argb ?: COVER_TINT_NONE)
-        tint = argb?.let { Color(it) }
+        // Only a decoded cover is remembered: an offline or failed load may tint the next time it is shown.
+        if (argb != null) CoverTintCache.put(url, argb)
+        tint = argb?.takeIf { it != COVER_TINT_NONE }?.let { Color(it) }
     }
     return tint
 }

@@ -88,6 +88,15 @@ class BookSupplyLogicTest {
     }
 
     @Test
+    fun aBrokenSavedMixFallsBackToTheDefault() {
+        assertEquals(SupplyLogic.DEFAULT_ADVENTURE, DiscoveryMixText.safeAdventure(Float.NaN))
+        assertEquals(SupplyLogic.DEFAULT_ADVENTURE, DiscoveryMixText.safeAdventure(Float.POSITIVE_INFINITY))
+        assertEquals(1f, DiscoveryMixText.safeAdventure(3f))
+        assertEquals(30, DiscoveryMixText.adventurePercent(Float.NaN))
+        assertEquals(70, DiscoveryMixText.comfortPercent(Float.NaN))
+    }
+
+    @Test
     fun seenLedgerKeepsTheNewestAndMessagesStayFriendly() {
         val keys: List<String> = (1..10).map { "k$it" }
         assertEquals(listOf("k7", "k8", "k9", "k10"), SupplyLogic.capSeen(keys, 4))

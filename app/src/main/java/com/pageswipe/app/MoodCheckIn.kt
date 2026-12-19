@@ -8,6 +8,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,7 +53,10 @@ enum class CheckInMood(val emoji: String, val label: String, val hint: String) {
     CURIOUS("🧠", "Curious", "Mind-benders"),
     FOCUSED("🧭", "Focused", "Ideas & strategy"),
     HEARTBROKEN("💔", "Heartbroken", "Tender & human"),
-    SURPRISE("🎁", "Surprise me", "Blind dates on")
+    SURPRISE("🎁", "Surprise me", "Blind dates on"),
+    // v3.5.2: a neutral and a low option. Append-only, like every enum that may be saved.
+    STEADY("🌤", "Steady", "A bit of everything"),
+    LOW("🌧", "Low", "Gentle & kind")
 }
 
 object MoodCheckIn {
@@ -78,7 +85,8 @@ object MoodCheckIn {
             in 5..11 -> "Good morning. How's the morning feeling?"
             in 12..16 -> "Good afternoon. How's the afternoon feeling?"
             in 17..22 -> "Good evening. How's tonight feeling?"
-            else -> "Still up? How's the night feeling?"
+            // v3.5.2: a plain hello: "Still up?" read as a comment on the reader's sleep.
+            else -> "Hello. How's the night feeling?"
         }
     }
 
@@ -103,6 +111,8 @@ object MoodCheckIn {
         CheckInMood.FOCUSED -> "Focused — ideas and strategy first."
         CheckInMood.HEARTBROKEN -> "Be gentle with yourself — tender, human stories are lifted to the top for now."
         CheckInMood.SURPRISE -> "Surprise! Every card arrives wrapped as a blind date. Turn it off from the deck."
+        CheckInMood.STEADY -> "Steady. For You stays nicely mixed."
+        CheckInMood.LOW -> "Thank you for sharing. Gentle, kind reads come first for now."
     }
 }
 
@@ -117,7 +127,7 @@ fun MoodCheckInCard(
     val greeting = remember { MoodCheckIn.greetingForNow() }
     val shape = RoundedCornerShape(24.dp)
     val top = lerp(palette.elevatedSurface, palette.accentGold, if (palette.isDarkTheme) 0.08f else 0.05f)
-    // v3.4: a phone held sideways (and any wide window) shows the six moods in one row; it scrolls with very large text.
+    // v3.4: a phone held sideways (and any wide window) gets a wider card; it scrolls with very large text.
     val screen = LocalScreenShape.current
     val oneRow = screen.isShortLandscape || screen.isWide
     Column(
@@ -156,14 +166,31 @@ fun MoodCheckInCard(
             }
         }
         val moods = CheckInMood.entries
-        Column(modifier = Modifier.padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val perRow = if (oneRow) 6 else 3
-            moods.chunked(perRow).forEach { rowMoods ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    rowMoods.forEach { mood ->
-                        MoodTile(mood = mood, palette = palette, onClick = { onPick(mood) }, modifier = Modifier.weight(1f))
+        // v3.5.2: eight moods. As many per row as fit at ~96 dp a tile, kept to an even split of eight
+        // (8 or 4 per row); narrow cards (a 360 dp phone, a cover screen) keep three per row.
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(end = 8.dp)) {
+            val fit = ((maxWidth + 8.dp) / (96.dp + 8.dp)).toInt()
+            val perRow = when {
+                fit >= moods.size -> moods.size
+                fit >= 4 -> 4
+                else -> 3
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                moods.chunked(perRow).forEach { rowMoods ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)
+                    ) {
+                        rowMoods.forEach { mood ->
+                            MoodTile(
+                                mood = mood,
+                                palette = palette,
+                                onClick = { onPick(mood) },
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        }
+                        repeat(perRow - rowMoods.size) { Spacer(Modifier.weight(1f)) }
                     }
-                    repeat(perRow - rowMoods.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -209,8 +236,9 @@ private fun MoodTile(mood: CheckInMood, palette: ThemePalette, onClick: () -> Un
         Text(
             mood.hint,
             fontSize = 9.sp,
+            lineHeight = 11.sp,
             color = palette.secondaryText,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )

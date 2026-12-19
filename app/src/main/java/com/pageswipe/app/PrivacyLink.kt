@@ -20,9 +20,8 @@ import androidx.compose.ui.unit.sp
  */
 object PrivacyPolicyLink {
     // =====================================================================================
-    // PRIVACY POLICY URL — the ONLY place it is set.
-    // TODO(owner): replace <github-username> with your GitHub username once GitHub Pages is on
-    //   (repo Settings → Pages → Deploy from a branch → main → /docs). Use the SAME URL in Play Console.
+    // PRIVACY POLICY URL — the ONLY place it is set (GitHub Pages: repo Settings → Pages → main → /docs).
+    // Use the SAME URL in Play Console.
     // =====================================================================================
     const val URL: String = "https://jangrahimanshu417-ctrl.github.io/PageSwipev2/privacy-policy.html"
 

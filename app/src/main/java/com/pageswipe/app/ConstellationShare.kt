@@ -14,6 +14,8 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------------------
 // v2.8.1 "My Reading Sky" share image: the sky rendered to a portrait PNG
@@ -22,9 +24,22 @@ import kotlin.random.Random
 // ---------------------------------------------------------------------------
 
 object ReadingSkyShare {
-    fun share(context: Context, sky: ReadingSky, night: Boolean): Boolean {
-        val bmp = runCatching { render(sky, night) }.getOrNull() ?: return false
-        return ShareImage.sharePng(context, bmp, "Leafwhirl-Reading-Sky.png", "Share my reading sky")
+    suspend fun share(context: Context, sky: ReadingSky, night: Boolean): Boolean {
+        val bmp = withContext(Dispatchers.Default) { runCatching { render(sky, night) }.getOrNull() } ?: return false
+        return shareRendered(context, bmp)
+    }
+
+    /**
+     * Shares a sky already painted by [render], then frees its ~7 MB bitmap.
+     * v3.5.2: the PNG encode and file write run on Dispatchers.IO; only the share sheet opens on the caller's thread.
+     */
+    suspend fun shareRendered(context: Context, bmp: Bitmap): Boolean {
+        val uri = try {
+            withContext(Dispatchers.IO) { ShareImage.writePng(context, bmp, "Leafwhirl-Reading-Sky.png") }
+        } finally {
+            bmp.recycle()
+        }
+        return uri != null && ShareImage.openShareSheet(context, uri, "Share my reading sky")
     }
 
     fun render(sky: ReadingSky, night: Boolean): Bitmap {

@@ -242,7 +242,13 @@ internal fun LighterDaysGarden(
                 Modifier
                     .fillMaxWidth()
                     .height(cardH)
-                    .semantics { contentDescription = if (count == 0) "Your garden, waiting for its first flower" else "Your garden, $count flowers" }
+                    .semantics {
+                        contentDescription = when (count) {
+                            0 -> "Your garden, waiting for its first flower"
+                            1 -> "Your garden, 1 flower"
+                            else -> "Your garden, $count flowers"
+                        }
+                    }
                     .graphicsLayer { alpha = 1f }
                     .drawWithCache {
                         val img = plate

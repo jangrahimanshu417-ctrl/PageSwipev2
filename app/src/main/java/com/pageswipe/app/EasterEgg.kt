@@ -40,6 +40,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -288,30 +290,23 @@ fun DesignerSignatureMoment(palette: ThemePalette, calmMotion: Boolean, onDismis
             contentAlignment = Alignment.Center
         ) {
             // Warm glow behind the plate, then the drifting gold dust (soft round motes, no glints).
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val p = progress.value
-                val glowA = 0.16f * easeOut(stage(p, 0.05f, 0.5f))
-                val c = Offset(size.width / 2f, size.height / 2f)
-                val r = min(size.width, size.height) * 0.75f
-                drawCircle(
-                    brush = Brush.radialGradient(listOf(FoilGold.copy(alpha = glowA), Color.Transparent), center = c, radius = r),
-                    radius = r,
-                    center = c
-                )
-                val t = dust?.value ?: 0f
-                val dustIn = stage(p, 0.2f, 0.7f)
-                for (m in motes) {
-                    var y = (m.y - t * m.speed) % 1f
-                    if (y < 0f) y += 1f
-                    val x = m.x + 0.012f * sin(2f * PI.toFloat() * (t * 3f + m.phase))
-                    val edge = min(y, 1f - y).coerceIn(0f, 0.12f) / 0.12f
-                    drawCircle(
-                        FoilGold.copy(alpha = m.alpha * dustIn * edge),
-                        radius = m.radiusDp * density,
-                        center = Offset(x * size.width, y * size.height)
-                    )
-                }
-            }
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        // Built once per size: the dust runs every frame, so nothing is allocated per frame.
+                        val c = Offset(size.width / 2f, size.height / 2f)
+                        val r = min(size.width, size.height) * 0.75f
+                        val glow = if (r > 0f) {
+                            Brush.radialGradient(listOf(FoilGold.copy(alpha = 0.16f), Color.Transparent), center = c, radius = r)
+                        } else {
+                            null
+                        }
+                        onDrawBehind { // kt_check:ignore (CacheDrawScope member)
+                            drawSignatureDust(progress.value, dust?.value ?: 0f, motes, glow, c, r)
+                        }
+                    }
+            )
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 // v3.4: the plate keeps its proportions everywhere; a short window (phone held sideways) shows it
@@ -332,22 +327,30 @@ fun DesignerSignatureMoment(palette: ThemePalette, calmMotion: Boolean, onDismis
                             cameraDistance = 18f * density
                             compositingStrategy = CompositingStrategy.Offscreen
                         }
-                        .drawWithContent {
-                            drawContent()
-                            val s = stage(progress.value, 0.30f, 0.82f)
-                            if (s > 0f && s < 1f) {
-                                val bandX = -0.6f * size.width + s * 2.2f * size.width
-                                val band = 0.28f * size.width
-                                drawRect(
-                                    brush = Brush.linearGradient(
-                                        0f to Color.Transparent,
-                                        0.5f to Color(0xFFFFF4D6).copy(alpha = 0.30f),
-                                        1f to Color.Transparent,
-                                        start = Offset(bandX - band, 0f),
-                                        end = Offset(bandX + band, size.height * 0.45f)
-                                    ),
-                                    blendMode = BlendMode.SrcAtop
-                                )
+                        .drawWithCache {
+                            // The light band is built once, centred on x = 0, and slid across with a translate.
+                            val band = 0.28f * size.width
+                            val sweep = Brush.linearGradient(
+                                0f to Color.Transparent,
+                                0.5f to Color(0xFFFFF4D6).copy(alpha = 0.30f),
+                                1f to Color.Transparent,
+                                start = Offset(-band, 0f),
+                                end = Offset(band, size.height * 0.45f)
+                            )
+                            onDrawWithContent { // kt_check:ignore (CacheDrawScope member)
+                                drawContent()
+                                val s = stage(progress.value, 0.30f, 0.82f)
+                                if (s > 0f && s < 1f) {
+                                    val bandX = -0.6f * size.width + s * 2.2f * size.width
+                                    translate(left = bandX) {
+                                        drawRect(
+                                            brush = sweep,
+                                            topLeft = Offset(-bandX, 0f),
+                                            size = size,
+                                            blendMode = BlendMode.SrcAtop
+                                        )
+                                    }
+                                }
                             }
                         }
                 ) {
@@ -454,6 +457,26 @@ fun DesignerSignatureMoment(palette: ThemePalette, calmMotion: Boolean, onDismis
                 )
             }
         }
+    }
+}
+
+/** The warm glow behind the plate and the drifting gold dust (soft round motes, no glints). */
+private fun DrawScope.drawSignatureDust(p: Float, t: Float, motes: List<DustMote>, glow: Brush?, c: Offset, r: Float) {
+    val glowIn = easeOut(stage(p, 0.05f, 0.5f))
+    if (glow != null && glowIn > 0f) drawCircle(brush = glow, radius = r, center = c, alpha = glowIn)
+    val dustIn = stage(p, 0.2f, 0.7f)
+    if (dustIn <= 0f) return
+    for (m in motes) {
+        var y = (m.y - t * m.speed) % 1f
+        if (y < 0f) y += 1f
+        val x = m.x + 0.012f * sin(2f * PI.toFloat() * (t * 3f + m.phase))
+        val edge = min(y, 1f - y).coerceIn(0f, 0.12f) / 0.12f
+        drawCircle(
+            FoilGold,
+            radius = m.radiusDp * density,
+            center = Offset(x * size.width, y * size.height),
+            alpha = (m.alpha * dustIn * edge).coerceIn(0f, 1f)
+        )
     }
 }
 

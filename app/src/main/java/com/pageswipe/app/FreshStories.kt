@@ -217,7 +217,7 @@ TRY: Make one cup of tea or a glass of water and do nothing else until it is fin
         "doubting" to "doubting their own ability",
         "comparing" to "comparing their life with others'",
         "guilty" to "regretting something they did",
-        "angry" to "angry and hot-headed",
+        "angry" to "angry about something that feels unfair",
         "family" to "under pressure from family",
         "bigday" to "nervous before an exam, interview or big day",
         "woke" to "just woke up, starting the day",
@@ -439,8 +439,8 @@ TRY: Make one cup of tea or a glass of water and do nothing else until it is fin
             )
         "angry", "family" ->
             Pair(
-                "A pause is not losing; it is choosing who you want to be.",
-                "Drink a full glass of water slowly before you say or send anything."
+                "Strong feelings often point to something that matters; a slow breath gives you room to choose what comes next.",
+                "Drink a full glass of water slowly and let your shoulders drop before you decide on anything."
             )
         "woke", "grateful", "proud", "hopeful" ->
             Pair(

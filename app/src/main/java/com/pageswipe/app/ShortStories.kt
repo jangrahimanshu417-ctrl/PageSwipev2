@@ -170,7 +170,7 @@ internal object StoryLibrary {
             if (count >= maxWords) break
         }
         val more = chosen.size < full.paragraphs.size
-        if (more) chosen.add("… the story continues in today's Short Story card.")
+        if (more) chosen.add("… the story continues in \"A story for today\".")
         return MorningText(
             kicker = "Three minutes of reading",
             title = full.title,
@@ -263,7 +263,8 @@ fun ShortStoryCard(
             }
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                MorningButton(palette, if (readToday) "Read it again" else "Read the story") {
+                // v3.5.2: one plain label whether or not it was opened today (no "again").
+                MorningButton(palette, if (readToday) "Open the story" else "Read the story") {
                     openCount += 1
                     reading = true
                 }

@@ -584,7 +584,7 @@ fun SynopsisWriteBackEffect(
 /** The story text (fading gently to the real blurb when it arrives), a quiet lookup note and the source credit. */
 @Composable
 fun StoryPremiseText(palette: ThemePalette, premise: String, source: String, fetching: Boolean) {
-    Crossfade(targetState = premise, animationSpec = tween(durationMillis = 450), label = "storyPremise") { text ->
+    val premiseText: @Composable (String) -> Unit = { text ->
         Text(
             text,
             fontFamily = FontFamily.Serif,
@@ -592,6 +592,13 @@ fun StoryPremiseText(palette: ThemePalette, premise: String, source: String, fet
             lineHeight = 24.sp,
             color = palette.storyText
         )
+    }
+    if (LocalRoomEffects.current.calmMotion) {
+        premiseText(premise)
+    } else {
+        Crossfade(targetState = premise, animationSpec = tween(durationMillis = 450), label = "storyPremise") { text ->
+            premiseText(text)
+        }
     }
     if (fetching && source.isBlank()) {
         Text(

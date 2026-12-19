@@ -1,11 +1,13 @@
 package com.pageswipe.app
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.net.Uri
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
@@ -20,16 +22,34 @@ object ShareImage {
     private const val DIR = "shared_cards"
 
     /** Saves [bitmap] as PNG and opens the share sheet. Returns false if anything failed. */
-    fun sharePng(context: Context, bitmap: Bitmap, fileName: String, chooserTitle: String, text: String? = null): Boolean =
+    fun sharePng(context: Context, bitmap: Bitmap, fileName: String, chooserTitle: String, text: String? = null): Boolean {
+        val uri = writePng(context, bitmap, fileName) ?: return false
+        return openShareSheet(context, uri, chooserTitle, text)
+    }
+
+    /**
+     * v3.5.2: the slow half of [sharePng] (PNG encoding and the file write), safe to call on Dispatchers.IO.
+     * Returns the FileProvider uri, or null if anything failed.
+     */
+    fun writePng(context: Context, bitmap: Bitmap, fileName: String): Uri? =
         runCatching {
             val dir = File(context.cacheDir, DIR).apply { mkdirs() }
             val file = File(dir, fileName)
-            FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            FileOutputStream(file).use { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) error("PNG encoding failed")
+            }
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull()
+
+    /** v3.5.2: the quick half of [sharePng]: hands a written card to the system share sheet (main thread). */
+    fun openShareSheet(context: Context, uri: Uri, chooserTitle: String, text: String? = null): Boolean =
+        runCatching {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "image/png"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 if (!text.isNullOrBlank()) putExtra(Intent.EXTRA_TEXT, text)
+                // ClipData carries the read grant through the chooser and gives the share sheet its image preview.
+                clipData = ClipData.newRawUri(null, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             val chooser = Intent.createChooser(intent, chooserTitle)

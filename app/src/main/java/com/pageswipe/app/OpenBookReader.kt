@@ -450,10 +450,13 @@ internal fun rememberBookPages(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            paginateBook(
-                TextMeasurer(resolver, localDensity, direction),
-                key, paragraphs, headings, readTitle, leadingArt, closing, hasTake, typeset
-            )
+            // One retry on the main thread; v3.5.2: a second failure leaves the pages blank instead of crashing the app.
+            runCatching {
+                paginateBook(
+                    TextMeasurer(resolver, localDensity, direction),
+                    key, paragraphs, headings, readTitle, leadingArt, closing, hasTake, typeset
+                )
+            }.getOrNull() ?: return@LaunchedEffect
         }
         BookPageCache.put(cacheKey, pages)
         result.value = Pair(cacheKey, pages)

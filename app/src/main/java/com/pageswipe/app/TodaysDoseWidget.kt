@@ -312,16 +312,22 @@ internal object WidgetSizing {
     private const val WIDE_MIN_W = 400f
     private const val WIDE_MAX_H = 200f
 
-    /** Android 12+ responsive buckets (w, h in dp); the launcher shows the largest one that fits. */
+    /**
+     * Android 12+ responsive buckets (w, h in dp); the launcher shows the largest one that fits (at most 16, a
+     * RemoteViews limit). v3.5.2: a 400 x 200 bucket, so a wide AND tall widget (unfolded inner screen, tablets)
+     * gets the full slip instead of the short ledger line floating in a tall frame.
+     */
     val DOSE_BUCKETS: List<FloatArray> = listOf(
         floatArrayOf(150f, 40f), floatArrayOf(150f, 70f), floatArrayOf(150f, 92f),
         floatArrayOf(150f, 130f), floatArrayOf(150f, 170f), floatArrayOf(150f, 220f),
-        floatArrayOf(400f, 40f), floatArrayOf(400f, 72f), floatArrayOf(400f, 96f), floatArrayOf(400f, 140f)
+        floatArrayOf(400f, 40f), floatArrayOf(400f, 72f), floatArrayOf(400f, 96f), floatArrayOf(400f, 140f),
+        floatArrayOf(400f, 200f)
     )
     val TONIGHT_BUCKETS: List<FloatArray> = listOf(
         floatArrayOf(150f, 40f), floatArrayOf(150f, 76f), floatArrayOf(150f, 140f),
         floatArrayOf(150f, 170f), floatArrayOf(150f, 220f),
-        floatArrayOf(400f, 40f), floatArrayOf(400f, 80f), floatArrayOf(400f, 100f), floatArrayOf(400f, 140f)
+        floatArrayOf(400f, 40f), floatArrayOf(400f, 80f), floatArrayOf(400f, 100f), floatArrayOf(400f, 140f),
+        floatArrayOf(400f, 200f)
     )
 
     fun dosePlan(widthDp: Float, heightDp: Float): WidgetPlan {

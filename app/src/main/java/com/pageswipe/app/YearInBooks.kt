@@ -46,8 +46,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,7 +69,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalDate
@@ -114,6 +118,17 @@ object YearInBooksEngine {
 
     fun dayOf(epochMillis: Long): Long = Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
 
+    /**
+     * The year the story tells. All of January, while nothing has been finished in the new year yet, last year's
+     * story stays the one on the shelf (on 1 January the reader wants the year that just ended, not a blank page).
+     */
+    fun storyYear(books: List<BookVolume>, today: LocalDate = LocalDate.now()): Int {
+        val year = today.year
+        if (today.monthValue != 1) return year
+        if (compute(books, year).finished.isNotEmpty()) return year
+        return if (compute(books, year - 1).hasAnyData) year - 1 else year
+    }
+
     fun longestRun(days: Collection<Long>): Int {
         if (days.isEmpty()) return 0
         val sorted = days.toSortedSet().toList()
@@ -126,13 +141,14 @@ object YearInBooksEngine {
         return best
     }
 
-    fun compute(books: List<BookVolume>, year: Int = LocalDate.now().year): YearInBooksStats {
+    fun compute(books: List<BookVolume>, year: Int = storyYear(books)): YearInBooksStats {
         val read = books.filter { isRead(it) }
         val finished = read.filter { it.finishedAt > 0L && yearOf(it.finishedAt) == year }.sortedBy { it.finishedAt }
         val finishedIds = finished.map { it.id }.toSet()
         val undated = read.count { it.finishedAt <= 0L }
 
-        fun inYear(day: Long): Boolean = LocalDate.ofEpochDay(day).year == year
+        // LocalDate.ofEpochDay throws outside ±365 billion days: a corrupt log day from an old backup must not crash.
+        fun inYear(day: Long): Boolean = runCatching { LocalDate.ofEpochDay(day).year == year }.getOrDefault(false)
 
         var pagesFromFinished = 0
         finished.forEach { b ->
@@ -146,7 +162,8 @@ object YearInBooksEngine {
                 if (inYear(e.day)) {
                     if (b.id !in finishedIds) pagesLogged += e.pages
                     minutes += e.minutes
-                    if (e.pages > 0) days.add(e.day)
+                    // Same rule as the desk streak and bookplates: a Focus Session with no page noted still counts.
+                    if (e.pages > 0 || e.focusMinutes > 0) days.add(e.day)
                 }
             }
         }
@@ -161,10 +178,10 @@ object YearInBooksEngine {
         if (finished.size >= 2) {
             finished.forEach { b ->
                 val first = b.readingLog.minOfOrNull { it.day } ?: return@forEach
-                val span = (dayOf(b.finishedAt) - first + 1L).toInt()
-                if (span in 1..3650 && (fastest == null || span < fastestDays)) {
+                val span = dayOf(b.finishedAt) - first + 1L
+                if (span in 1L..3650L && (fastest == null || span < fastestDays)) {
                     fastest = b
-                    fastestDays = span
+                    fastestDays = span.toInt()
                 }
             }
         }
@@ -265,8 +282,8 @@ fun YearInBooksEntryCard(palette: ThemePalette, stats: YearInBooksStats, onOpen:
             Text(
                 when {
                     stats.finished.isNotEmpty() ->
-                        "${stats.finished.size} ${if (stats.finished.size == 1) "book" else "books"} read this year · a story in a few swipes"
-                    stats.hasAnyData -> "Your year so far, told in a few swipes"
+                        "${stats.finished.size} ${if (stats.finished.size == 1) "book" else "books"} read in ${stats.year} · a story in a few swipes"
+                    stats.hasAnyData -> if (stats.year == LocalDate.now().year) "Your year so far, told in a few swipes" else "Your ${stats.year}, told in a few swipes"
                     else -> "Finish a book or log a page to begin this year's story"
                 },
                 fontFamily = FontFamily.Serif,
@@ -288,6 +305,7 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
     val pages = remember(stats) { pagesFor(stats) }
     val pagerState = rememberPagerState(pageCount = { pages.size })
     val scope = rememberCoroutineScope()
+    var sharing by remember { mutableStateOf(false) }
     val bgTop = lerp(palette.outerBackdrop, Color.Black, 0.25f)
     val bgBottom = lerp(palette.bookCoverFrame, Color.Black, 0.35f)
     val ink = Color(0xFFF4ECDD)
@@ -336,7 +354,7 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                     Spacer(Modifier.width(10.dp))
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .clickable(role = Role.Button, onClickLabel = "Close", onClick = onDismiss),
                         contentAlignment = Alignment.Center
@@ -402,7 +420,19 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                         )
                         GoldButton(
                             text = "Share my year",
-                            onClick = { YearInBooksShare.share(context, palette, stats) },
+                            onClick = {
+                                // Painted off the main thread so the last page never stutters on tap.
+                                if (!sharing) {
+                                    sharing = true
+                                    scope.launch {
+                                        val bmp = withContext(Dispatchers.Default) {
+                                            runCatching { YearInBooksShare.render(palette, stats) }.getOrNull()
+                                        }
+                                        sharing = false
+                                        if (bmp != null) YearInBooksShare.shareRendered(context, bmp, stats.year)
+                                    }
+                                }
+                            },
                             palette = palette,
                             icon = Icons.Rounded.Share,
                             modifier = buttonModifier,
@@ -586,7 +616,7 @@ private fun ColumnScope.YearPageContent(
             BigNumber(s.finished.size, visible, gold)
             Headline(
                 when (s.finished.size) {
-                    0 -> "This year's chapter is still being written."
+                    0 -> if (s.year == LocalDate.now().year) "This year's chapter is still being written." else "The pages you turned still tell a story."
                     1 -> "One book, start to finish."
                     in 2..5 -> "A handful of stories, all the way to the last page."
                     in 6..15 -> "A shelf's worth of endings."
@@ -623,7 +653,7 @@ private fun ColumnScope.YearPageContent(
                 Body("Counted only from sittings Leafwhirl could time (two page updates in one sitting).", ink)
             }
             if (s.readingDays > 0) {
-                Body("You read on ${s.readingDays} ${if (s.readingDays == 1) "day" else "different days"} this year.", ink)
+                Body("You read on ${s.readingDays} ${if (s.readingDays == 1) "day" else "different days"} in ${s.year}.", ink)
             }
         }
         YearPage.GENRE -> {
@@ -633,9 +663,9 @@ private fun ColumnScope.YearPageContent(
             Headline(g?.label ?: "", ink)
             Body(
                 if (s.finished.isNotEmpty()) {
-                    "${s.topGenreCount} of the books you finished this year."
+                    "${s.topGenreCount} of the books you finished in ${s.year}."
                 } else {
-                    "Most of the pages you logged this year."
+                    "Most of the pages you logged in ${s.year}."
                 },
                 ink
             )
@@ -647,7 +677,7 @@ private fun ColumnScope.YearPageContent(
             Body(
                 when {
                     s.longestStreak >= 30 -> "A month of evenings with a book. That is a habit, not a streak."
-                    s.longestStreak >= 7 -> "A full week without missing a page."
+                    s.longestStreak >= 7 -> "A full week of reading, day after day."
                     s.longestStreak >= 3 -> "A few days running. The beginning of a ritual."
                     else -> "Every streak starts with one day."
                 },
@@ -743,9 +773,22 @@ private fun ColumnScope.YearPageContent(
 }
 
 object YearInBooksShare {
-    fun share(context: Context, palette: ThemePalette, stats: YearInBooksStats): Boolean {
-        val bmp = runCatching { render(palette, stats) }.getOrNull() ?: return false
-        return ShareImage.sharePng(context, bmp, "Leafwhirl-${stats.year}-in-Books.png", "Share my year in books")
+    suspend fun share(context: Context, palette: ThemePalette, stats: YearInBooksStats): Boolean {
+        val bmp = withContext(Dispatchers.Default) { runCatching { render(palette, stats) }.getOrNull() } ?: return false
+        return shareRendered(context, bmp, stats.year)
+    }
+
+    /**
+     * Shares a card already painted by [render], then frees its bitmap.
+     * v3.5.2: the PNG encode and file write run on Dispatchers.IO; only the share sheet opens on the caller's thread.
+     */
+    suspend fun shareRendered(context: Context, bmp: Bitmap, year: Int): Boolean {
+        val uri = try {
+            withContext(Dispatchers.IO) { ShareImage.writePng(context, bmp, "Leafwhirl-$year-in-Books.png") }
+        } finally {
+            bmp.recycle()
+        }
+        return uri != null && ShareImage.openShareSheet(context, uri, "Share my year in books")
     }
 
     fun render(palette: ThemePalette, s: YearInBooksStats): Bitmap {
@@ -815,7 +858,13 @@ object YearInBooksShare {
             }
         } else if (s.finished.isEmpty()) {
             val soft = ShareImage.paint(cream, 34f, serif = true, italic = true)
-            ShareImage.drawCentered(canvas, "This year's story is still being written.", width / 2f, y + 30f, soft)
+            ShareImage.drawCentered(
+                canvas,
+                if (s.year == LocalDate.now().year) "This year's story is still being written." else "Every page turned is part of the story.",
+                width / 2f,
+                y + 30f,
+                soft
+            )
         }
 
         val footer = ShareImage.paint(gold, 28f, serif = true, italic = true)

@@ -57,6 +57,31 @@ class SynopsisTextTest {
     }
 
     @Test
+    fun entitiesAreDecodedOnceAndCaseSensitively() {
+        assertEquals("Use &lt;b&gt; for bold", SynopsisText.decodeEntities("Use &amp;lt;b&amp;gt; for bold"))
+        assertEquals("Fish & chips", SynopsisText.decodeEntities("Fish &AMP; chips"))
+        assertEquals("École and école", SynopsisText.decodeEntities("&Eacute;cole and &eacute;cole"))
+        assertEquals("a b", SynopsisText.decodeEntities("a&#55357;b").replace("  ", " "))
+    }
+
+    @Test
+    fun blockTagsKeepWordsApart() {
+        assertEquals("One Two Three", SynopsisText.cleanHtml("<ul><li>One</li><li>Two</li></ul><div>Three</div>"))
+    }
+
+    @Test
+    fun cutsNeverSplitAnEmoji() {
+        val text = "ab" + "\uD83D\uDE00" + "cd"
+        assertEquals("ab", SynopsisText.safeTake(text, 3))
+        assertEquals("ab\uD83D\uDE00", SynopsisText.safeTake(text, 4))
+        assertEquals("ab", SynopsisText.safeTake("ab\u200Dcd", 3))
+        val long = "x".repeat(99) + "\uD83D\uDE00" + "y".repeat(20)
+        val trimmed = SynopsisText.trimToSentence(long, 100)
+        assertFalse(trimmed.any { Character.isSurrogate(it) })
+        assertTrue(trimmed.endsWith("…"))
+    }
+
+    @Test
     fun openLibraryAppendicesAndLinksAreStripped() {
         assertEquals(
             "A story of a town.",

@@ -52,6 +52,19 @@ class DictionaryWordsTest {
     }
 
     @Test
+    fun combiningAccentsAndSoftHyphensStayInsideTheWord() {
+        val decomposed = "a cafe\u0301 here"
+        val r = DictionaryWords.wordRangeAt(decomposed, 6)
+        assertEquals("cafe\u0301", r?.let { decomposed.substring(it.first, it.last + 1) })
+        assertEquals("café", DictionaryWords.normalize("Cafe\u0301"))
+        val soft = "a beau\u00ADtiful day"
+        val s = DictionaryWords.wordRangeAt(soft, 8, joinHyphens = false)
+        assertEquals("beau\u00ADtiful", s?.let { soft.substring(it.first, it.last + 1) })
+        assertEquals("beautiful", DictionaryWords.normalize("beau\u00ADtiful"))
+        assertNull(DictionaryWords.wordRangeAt(" \u0301 ", 1))
+    }
+
+    @Test
     fun normalizeLowersAndStraightensApostrophes() {
         assertEquals("don't", DictionaryWords.normalize("Don’t"))
         assertEquals("ephemeral", DictionaryWords.normalize("  Ephemeral "))

@@ -33,7 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -97,9 +97,12 @@ private val OpeningInkSoft = Color(0xFF6B5843)
 @Composable
 fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> Unit, origin: Rect? = null) {
     val scope = rememberCoroutineScope()
-    val progress = remember(book.id) { Animatable(0f) }
+    // v3.5.2: calm motion: no flight and no swinging cover; the open book simply fades in and out.
+    val calm = LocalRoomEffects.current.calmMotion
+    val progress = remember(book.id) { Animatable(if (calm) 1f else 0f) }
     // 0 = the closed book sits exactly over the tapped cover ([origin]); 1 = centred, ready to open.
-    val fly = remember(book.id) { Animatable(if (origin != null) 0f else 1f) }
+    val fly = remember(book.id) { Animatable(if (origin != null && !calm) 0f else 1f) }
+    val calmFade = remember(book.id) { Animatable(if (calm) 0f else 1f) }
     var closing by remember(book.id) { mutableStateOf(false) }
     // v2.9.1: a generic synopsis is looked up online and replaced as soon as a real blurb is found.
     val enrichedBook = rememberEnrichedBook(book)
@@ -109,6 +112,10 @@ fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> 
     val dialogLoc = remember(book.id) { IntArray(2) }
 
     LaunchedEffect(book.id) {
+        if (calm) {
+            calmFade.animateTo(1f, tween(durationMillis = 240))
+            return@LaunchedEffect
+        }
         if (origin != null) {
             delay(30L)
             fly.animateTo(1f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
@@ -116,15 +123,20 @@ fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> 
         } else {
             delay(140L)
         }
-        progress.animateTo(1f, tween(durationMillis = 1150, easing = FastOutSlowInEasing))
+        // A tap during the flight already started the close: don't open the cover under it.
+        if (!closing) progress.animateTo(1f, tween(durationMillis = 1150, easing = FastOutSlowInEasing))
     }
 
     fun close() {
         if (closing) return
         closing = true
         scope.launch {
-            progress.animateTo(0f, tween(durationMillis = 720, easing = FastOutSlowInEasing))
-            if (origin != null) fly.animateTo(0f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
+            if (calm) {
+                calmFade.animateTo(0f, tween(durationMillis = 200))
+            } else {
+                progress.animateTo(0f, tween(durationMillis = 720, easing = FastOutSlowInEasing))
+                if (origin != null) fly.animateTo(0f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
+            }
             onDismiss()
         }
     }
@@ -191,6 +203,7 @@ fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> 
                             val s = 0.92f + 0.08f * progress.value
                             scaleX = s
                             scaleY = s
+                            alpha = calmFade.value
                         }
                 ) {
                     // Right-hand page: the first page, waiting under the cover.
@@ -240,7 +253,7 @@ fun BookOpeningDialog(book: BookVolume, palette: ThemePalette, onDismiss: () -> 
                     fontSize = 11.sp,
                     letterSpacing = 0.6.sp,
                     color = Color.White.copy(alpha = 0.78f),
-                    modifier = Modifier.graphicsLayer { alpha = fly.value }
+                    modifier = Modifier.graphicsLayer { alpha = fly.value * calmFade.value }
                 )
             }
         }
@@ -259,25 +272,24 @@ private fun OpeningFirstPage(
         modifier = modifier
             .clip(shape)
             .background(Brush.horizontalGradient(listOf(OpeningPaperShade, OpeningPaper, OpeningPaper)))
-            .drawWithContent {
-                drawContent()
-                // Shadow of the cover sweeping over the page while it turns.
-                val p = progress()
-                val shade = (sin(p * PI.toFloat()) * 0.32f).coerceIn(0f, 0.32f) + (1f - p) * 0.1f
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        listOf(Color.Black.copy(alpha = shade), Color.Black.copy(alpha = shade * 0.25f), Color.Transparent)
-                    )
+            .drawWithCache {
+                // Built once per size; the turning shadow's strength is applied as alpha each frame.
+                val sweep = Brush.horizontalGradient(listOf(Color.Black, Color.Black.copy(alpha = 0.25f), Color.Transparent))
+                val crease = Brush.horizontalGradient(
+                    colors = listOf(Color.Black.copy(alpha = 0.16f), Color.Transparent),
+                    startX = 0f,
+                    endX = size.width * 0.12f
                 )
-                // Gutter crease near the spine.
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(Color.Black.copy(alpha = 0.16f), Color.Transparent),
-                        startX = 0f,
-                        endX = size.width * 0.12f
-                    ),
-                    size = Size(size.width * 0.12f, size.height)
-                )
+                val creaseSize = Size(size.width * 0.12f, size.height)
+                onDrawWithContent { // kt_check:ignore (CacheDrawScope member)
+                    drawContent()
+                    // Shadow of the cover sweeping over the page while it turns.
+                    val p = progress()
+                    val shade = (sin(p * PI.toFloat()) * 0.32f).coerceIn(0f, 0.32f) + (1f - p) * 0.1f
+                    if (shade > 0.001f) drawRect(brush = sweep, alpha = shade.coerceIn(0f, 1f))
+                    // Gutter crease near the spine.
+                    drawRect(brush = crease, size = creaseSize)
+                }
             }
             .padding(start = 18.dp, end = 14.dp, top = 18.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),

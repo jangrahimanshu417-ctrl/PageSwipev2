@@ -24,6 +24,8 @@ import java.net.URL
 internal object StoryPacks {
     private const val BASE_URL = "https://jangrahimanshu417-ctrl.github.io/PageSwipev2/pharmacy/packs/"
     private const val INDEX_FILE = "index.json"
+    /** The newest index.json "version" this app understands; a newer index leaves the phone's packs as they are. */
+    private const val INDEX_VERSION = 1
     private const val MERGED_FILE = "pharmacy_packs.json"
     private const val PACK_DIR = "pharmacy_packs"
     private const val PREFS = "pageswipe_story_packs"
@@ -40,6 +42,8 @@ internal object StoryPacks {
     private val packIdPattern = Regex("^[A-Za-z0-9._-]{1,64}$")
     private val feelingKeyPattern = Regex("^[a-z][a-z0-9_]{0,31}$")
     private val refreshLock = Mutex()
+    /** Guards replacing or deleting the merged file (refresh on IO versus [discardMerged] from the engine). */
+    private val mergedFileLock = Any()
 
     @Volatile private var memo: String? = null
     @Volatile private var memoStamp: Long = -1L
@@ -88,11 +92,17 @@ internal object StoryPacks {
         if (lastFailure in 1L..now && now - lastFailure < RETRY_AFTER_FAILURE_MS) return
 
         val indexText = download(BASE_URL + INDEX_FILE, MAX_INDEX_BYTES)
-        val entries = indexText?.let { parseIndex(it) }
-        if (entries == null) {
+        val index = indexText?.let { parseIndex(it) }
+        if (index == null) {
             prefs.edit().putLong(KEY_LAST_FAILURE, now).apply()
             return
         }
+        // An index written for a newer app: keep every pack already here (never withdraw on a format we can't read).
+        if (index === NEWER_INDEX) {
+            prefs.edit().putLong(KEY_LAST_REFRESH, now).remove(KEY_LAST_FAILURE).apply()
+            return
+        }
+        val entries = index.entries
 
         val dir = File(app.filesDir, PACK_DIR)
         if (!dir.isDirectory) dir.mkdirs()
@@ -100,7 +110,8 @@ internal object StoryPacks {
         var anyFailed = false
         for (entry in entries) {
             val target = File(dir, entry.id + ".json")
-            if (target.isFile && target.length() > 2L) continue
+            // A stored pack that no longer parses (a damaged file) is downloaded again.
+            if (target.isFile && target.length() > 2L && readPack(target) != null) continue
             val text = download(entry.url, MAX_PACK_BYTES)
             if (text == null) {
                 anyFailed = true
@@ -115,11 +126,14 @@ internal object StoryPacks {
             }
         }
 
-        // A pack removed from index.json is withdrawn from the phone too.
-        val listed = entries.map { it.id + ".json" }.toHashSet()
+        // A pack removed from index.json is withdrawn from the phone too (a listed pack with a bad url is kept);
+        // half-written ".part" files left by an interrupted write are cleared.
+        val listed = index.listed.map { "$it.json" }.toHashSet()
         dir.listFiles()?.forEach { file ->
             if (file.isFile && file.name.endsWith(".json") && file.name !in listed) {
                 if (file.delete()) changed = true
+            } else if (file.isFile && file.name.endsWith(".part")) {
+                file.delete()
             }
         }
 
@@ -134,15 +148,27 @@ internal object StoryPacks {
 
     private class PackEntry(val id: String, val url: String)
 
-    private fun parseIndex(text: String): List<PackEntry>? {
+    /** The packs to fetch ([entries]) and every pack id the index still lists ([listed]; these are never withdrawn). */
+    private class PackIndex(val entries: List<PackEntry>, val listed: Set<String>)
+
+    /** Marker for an index.json with a newer "version" than [INDEX_VERSION]. */
+    private val NEWER_INDEX = PackIndex(emptyList(), emptySet())
+
+    /**
+     * Null when the index is unusable (not JSON, no version, no "packs" list, or a non-empty list in which no entry
+     * is valid: a damaged upload must not withdraw every pack from the phone).
+     */
+    private fun parseIndex(text: String): PackIndex? {
         return try {
             val root = JSONObject(text)
-            if (root.optInt("version", 0) < 1) return null
+            val version = root.optInt("version", 0)
+            if (version < 1) return null
+            if (version > INDEX_VERSION) return NEWER_INDEX
             val packs = root.optJSONArray("packs") ?: return null
             val out = ArrayList<PackEntry>()
-            val seen = HashSet<String>()
+            val seen = LinkedHashSet<String>()
             for (i in 0 until packs.length()) {
-                if (out.size >= MAX_PACKS) break
+                if (seen.size >= MAX_PACKS) break
                 val obj = packs.optJSONObject(i) ?: continue
                 val id = cleanString(obj, "id")
                 if (!packIdPattern.matches(id) || id.startsWith(".") || !seen.add(id)) continue
@@ -150,10 +176,28 @@ internal object StoryPacks {
                 val url = resolvePackUrl(rel) ?: continue
                 out.add(PackEntry(id, url))
             }
-            out
+            if (packs.length() > 0 && seen.isEmpty()) null else PackIndex(out, seen)
         } catch (t: Throwable) {
             null
         }
+    }
+
+    /**
+     * Drops the merged file when it can no longer be read (PharmacyEngine found it damaged), so the next [refresh]
+     * rebuilds it from the stored packs. Never throws.
+     */
+    fun discardMerged(context: Context, damaged: String) {
+        try {
+            // Only the damaged text that was read: a refresh may have just written a good file in its place.
+            synchronized(mergedFileLock) {
+                val file = File(context.applicationContext.filesDir, MERGED_FILE)
+                if (file.isFile && file.readBytes().decodeToString() == damaged) file.delete()
+            }
+        } catch (t: Throwable) {
+            // ignore
+        }
+        memo = null
+        memoStamp = -1L
     }
 
     /** Only files inside the packs folder of the developer's site are ever fetched. */
@@ -283,12 +327,13 @@ internal object StoryPacks {
         }
         val target = File(app.filesDir, MERGED_FILE)
         if (merged.length() == 0) {
-            target.delete()
+            synchronized(mergedFileLock) { target.delete() }
             memo = null
             memoStamp = -1L
             return
         }
-        if (writeAtomically(app.filesDir, target, merged.toString())) {
+        val text = merged.toString()
+        if (synchronized(mergedFileLock) { writeAtomically(app.filesDir, target, text) }) {
             memo = null
             memoStamp = -1L
         }
@@ -305,12 +350,17 @@ internal object StoryPacks {
         return try {
             val tmp = File(dir, target.name + ".part")
             tmp.writeBytes(text.encodeToByteArray())
-            if (target.exists()) target.delete()
+            // rename replaces the old file in one step, so a reader never finds it missing; delete first only if needed.
             if (tmp.renameTo(target)) {
                 true
             } else {
-                tmp.delete()
-                false
+                if (target.exists()) target.delete()
+                if (tmp.renameTo(target)) {
+                    true
+                } else {
+                    tmp.delete()
+                    false
+                }
             }
         } catch (t: Throwable) {
             false

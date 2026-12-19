@@ -31,6 +31,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -51,6 +52,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -190,8 +193,12 @@ fun PharmacyArtHeader(
     val localDensity = LocalDensity.current
     val driftX = with(localDensity) { 7.dp.toPx() }
     val driftY = with(localDensity) { 4.dp.toPx() }
-    val time: State<Float> = if (calmMotion) {
-        remember { mutableFloatStateOf(0f) }
+    // v3.5.2: the drift and motes rest while the header is scrolled (or paged) out of view, so a long story read
+    // below it doesn't keep a frame clock ticking for a painting nobody can see.
+    val onScreen = remember { mutableStateOf(true) }
+    val still = remember { mutableFloatStateOf(0f) }
+    val time: State<Float> = if (calmMotion || !onScreen.value) {
+        still
     } else {
         rememberInfiniteTransition(label = "pharmArtHeader").animateFloat(
             initialValue = 0f,
@@ -204,6 +211,11 @@ fun PharmacyArtHeader(
         modifier
             .fillMaxWidth()
             .height(height)
+            .onGloballyPositioned { coords ->
+                val shown = coords.boundsInWindow()
+                val visible = shown.width > 0f && shown.height > 0f
+                if (onScreen.value != visible) onScreen.value = visible
+            }
             .clipToBounds()
             .background(PHARM_ART_UNDERPAINT)
     ) {
@@ -306,16 +318,17 @@ fun PharmacyArtThumb(
         )
         if (bottomShade > 0f) {
             val a = bottomShade.coerceIn(0f, 1f)
+            val shade = remember(a) {
+                Brush.verticalGradient(
+                    0f to Color(0x00140E08),
+                    0.5f to Color(0x00140E08),
+                    1f to Color(0xCC140E08).copy(alpha = 0.8f * a)
+                )
+            }
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color(0x00140E08),
-                            0.5f to Color(0x00140E08),
-                            1f to Color(0xCC140E08).copy(alpha = 0.8f * a)
-                        )
-                    )
+                    .background(shade)
             )
         }
         Box(
@@ -399,7 +412,8 @@ fun TakeawayReveal(
         delay(150)
         runCatching { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
         delay(260)
-        if (tryThis.isNotBlank()) tag.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 170f))
+        // v3.5.2: with no tag the reveal is still complete, so a later play/scroll-back doesn't replay the tick.
+        if (tryThis.isNotBlank()) tag.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 170f)) else tag.snapTo(1f)
         latestRevealed()
     }
 
@@ -450,10 +464,12 @@ fun TakeawayReveal(
                         .clip(RoundedCornerShape(4.dp))
                         .background(SLIP_PAPER)
                         .drawBehind {
-                            val step = (textSize.value * 1.5f).dp.toPx()
+                            // v3.5.2: rules follow the text's line height (sp, so they scale with the font size
+                            // setting); a degenerate size draws none rather than looping forever.
+                            val step = (textSize.value * 1.5f).sp.toPx()
                             var y = 46.dp.toPx() + step
                             val ruleEnd = size.height - slipFoot.toPx() + 4.dp.toPx()
-                            while (y < ruleEnd) {
+                            while (step >= 1f && y < ruleEnd) {
                                 drawLine(SLIP_RULE, Offset(14.dp.toPx(), y), Offset(size.width - 14.dp.toPx(), y), strokeWidth = 0.7f, alpha = 0.45f)
                                 y += step
                             }

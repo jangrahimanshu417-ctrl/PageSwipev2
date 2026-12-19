@@ -11,6 +11,10 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.sign
@@ -351,15 +355,10 @@ private val SPOILER_SENTENCE_PATTERNS = listOf(
 
 internal fun sanitizeSpoilerFreeSynopsis(raw: String, maxChars: Int = 920): String {
     if (raw.isBlank()) return ""
-    var text = raw
-        .replace(Regex("<[^>]*>"), " ")
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&mdash;", "—")
-        .replace("&ndash;", "–")
-        .replace(Regex("""\s+"""), " ")
+    // v3.5.2: tags first, then one shared entity decoder (numeric entities too; "&amp;" last, so "&amp;quot;"
+    // stays the literal text "&quot;" instead of being decoded twice).
+    var text = SynopsisText.decodeEntities(raw.replace(Regex("<[^>]*>"), " "))
+        .replace(Regex("""[\s\u00A0]+"""), " ")
         .trim()
 
     text = text.replace(
@@ -383,7 +382,7 @@ internal fun sanitizeSpoilerFreeSynopsis(raw: String, maxChars: Int = 920): Stri
         currentLen += cleanS.length + 1
     }
 
-    val joined = if (safeSentences.isNotEmpty()) safeSentences.joinToString(" ") else text.take(maxChars)
+    val joined = if (safeSentences.isNotEmpty()) safeSentences.joinToString(" ") else SynopsisText.safeTake(text, maxChars)
     return joined.trim().let { if (it.endsWith(".") || it.endsWith("!") || it.endsWith("?")) it else "$it." }
 }
 
@@ -1472,11 +1471,11 @@ object ReadingDnaEngine {
             "Cognitive Puzzle & Idea Seeker" ->
                 "High Need for Cognition (${dna.needForCognition}%): You gravitate toward clever twists, mental puzzles, and high-signal ideas that reward active thinking."
             "Immersive Story Explorer" ->
-                "High Narrative Transportation (${dna.narrativeTransportation}%): You read to be pulled completely inside a vivid story world—and lose patience fast when immersion stalls."
+                "High Narrative Transportation (${dna.narrativeTransportation}%): You read to be pulled completely inside a vivid story world, where immersion matters most."
             "Human Motive & Empathy Reader" ->
                 "High Social Cognition (${dna.socialCognition}%): Your choices highlight Theory-of-Mind engagement—tracking character motives, emotional stakes, and human relationships."
             "High-Velocity Momentum Reader" ->
-                "High Pacing Momentum (${dna.pacingMomentum}%): You value tight hooks and chapter-by-chapter forward drive, rapidly filtering out slow-burn filler."
+                "High Pacing Momentum (${dna.pacingMomentum}%): You value tight hooks and chapter-by-chapter forward drive."
             else ->
                 "High Openness to Experience (${dna.openness}%): You enjoy imaginative worlds, bold premises, and fresh perspectives across genres."
         }
@@ -2347,7 +2346,13 @@ object CompleteProfileVault {
 
     /** [morningContent]: v2.7 MorningContent.exportJson, written only into backup files. */
     /** [discoverySupply]: v2.8.2 BookSupply.exportJson (seen books and query cursors), written only into backup files. */
-    fun serializeToJson(state: AppStateBundle, morningContent: JSONObject? = null, discoverySupply: JSONObject? = null): String {
+    fun serializeToJson(
+        state: AppStateBundle,
+        morningContent: JSONObject? = null,
+        discoverySupply: JSONObject? = null,
+        // v3.5.2: the on-device copy is compact; backup files stay indented for people who open them.
+        pretty: Boolean = true
+    ): String {
         val root = JSONObject()
         root.put("version", 14)
         root.put("phase", state.phase.name)
@@ -2467,7 +2472,7 @@ object CompleteProfileVault {
             })
         }
         root.put("books", booksArr)
-        return root.toString(2)
+        return if (pretty) root.toString(2) else root.toString()
     }
 
     fun deserializeFromJson(raw: String): AppStateBundle? {
@@ -2504,12 +2509,15 @@ object CompleteProfileVault {
             val parsedBooks = mutableListOf<BookVolume>()
             val existingMap = Top100Catalog.allTop100Books.associateBy { it.id }
 
+            // v3.5.2: one entry per id (lists keyed by id would crash on a repeat); a blank id gets its own.
+            val seenIds = HashSet<String>()
             root.optJSONArray("books")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    val id = o.optString("id", "restored_$i")
+                    val id = o.optString("id", "").trim().ifBlank { "restored_$i" }
                     val title = o.optString("title", "").trim()
                     if (title.isBlank()) continue
+                    if (!seenIds.add(id)) continue
                     val template = existingMap[id]
                     val style = runCatching { BookThemeStyle.valueOf(o.optString("style")) }
                         .getOrDefault(template?.style ?: BookThemeStyle.FICTION_MAGIC)
@@ -2584,7 +2592,7 @@ object CompleteProfileVault {
                             author = o.optString("author", template?.author ?: "Unknown Author"),
                             style = style,
                             pacing = o.optString("pacing", template?.pacing ?: "Engaging"),
-                            pages = o.optInt("pages", template?.pages ?: 320),
+                            pages = o.optInt("pages", template?.pages ?: 320).coerceIn(0, 100000),
                             isbn = o.optString("isbn", template?.isbn ?: ""),
                             customCoverUrl = o.optString("customCoverUrl").takeIf { it.isNotBlank() && it != "null" }
                                 ?: template?.customCoverUrl,
@@ -2647,7 +2655,7 @@ object CompleteProfileVault {
                 books = if (mergedBooks.isNotEmpty()) mergedBooks else Top100Catalog.allTop100Books,
                 baselineDna = baseline,
                 tasteOverrides = tasteOverrides,
-                extras = root.optJSONObject("readerExtras")?.let { ReaderExtrasJson.fromJson(it) }
+                extras = root.optJSONObject("readerExtras")?.let { runCatching { ReaderExtrasJson.fromJson(it) }.getOrNull() }
             )
         }.getOrNull()
     }
@@ -2660,18 +2668,58 @@ object CompleteProfileVault {
     fun morningContentOf(raw: String): JSONObject? =
         runCatching { JSONObject(raw.trim()).optJSONObject("morningContent") }.getOrNull()
 
-    fun saveToDevice(context: Context, state: AppStateBundle) {
-        val json = serializeToJson(state)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_FULL_JSON, json)
-            .apply()
+    // v3.5.2: saves are serialized on one background thread, in order. A newer state makes any older queued
+    // save skip itself, and the write itself happens under [writeLock], so an older state can never land last.
+    private const val KEY_UNREADABLE_JSON = "complete_state_json_unreadable"
+    private val writeLock = Any()
+    private val saveSeq = AtomicLong(0L)
+    private val saveExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "leafwhirl-vault-save").apply { isDaemon = true }
+    }
+
+    /**
+     * v3.5.2: the app's save (it replaces the main-thread saveToDevice). The JSON of the whole shelf is built off
+     * the main thread; rapid changes (a slider drag, a run of swipes) collapse into one write of the newest state.
+     */
+    fun saveToDeviceAsync(context: Context, state: AppStateBundle) {
+        val app = context.applicationContext
+        val seq = saveSeq.incrementAndGet()
+        saveExecutor.execute {
+            if (seq != saveSeq.get()) return@execute
+            val json = runCatching { serializeToJson(state, pretty = false) }.getOrNull() ?: return@execute
+            synchronized(writeLock) {
+                if (seq != saveSeq.get()) return@execute
+                app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_FULL_JSON, json)
+                    .apply()
+            }
+        }
+    }
+
+    /**
+     * Waits (at most [timeoutMs]) until every queued save has been handed to SharedPreferences, whose own
+     * apply() queue Android flushes when the activity stops. Called when the app leaves the screen.
+     */
+    fun awaitPendingSaves(timeoutMs: Long) {
+        runCatching { saveExecutor.submit(Runnable { }).get(timeoutMs, TimeUnit.MILLISECONDS) }
     }
 
     fun loadFromDevice(context: Context): AppStateBundle {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FULL_JSON, null)
-            ?: context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE).getString(KEY_FULL_JSON, null)
-            ?: return AppStateBundle()
-        return deserializeFromJson(raw) ?: AppStateBundle()
+        // A recreated activity (font size, locale) must read the newest state, not one a queued save is replacing.
+        awaitPendingSaves(4000L)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_FULL_JSON, null)
+        if (raw != null) {
+            deserializeFromJson(raw)?.let { return it }
+            // v3.5.2: never lose an unreadable save silently: the next save would overwrite it with the defaults.
+            if (raw.isNotBlank()) runCatching { prefs.edit().putString(KEY_UNREADABLE_JSON, raw).apply() }
+        }
+        val legacy = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE).getString(KEY_FULL_JSON, null)
+        return legacy?.let { deserializeFromJson(it) } ?: AppStateBundle()
     }
+
+    /** v3.5.2: a restore only accepts a Leafwhirl backup (a JSON object holding a "books" list), never any JSON. */
+    fun looksLikeBackup(raw: String): Boolean =
+        runCatching { JSONObject(raw.trim()).optJSONArray("books") != null }.getOrDefault(false)
 }

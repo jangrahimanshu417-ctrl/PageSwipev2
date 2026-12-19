@@ -74,4 +74,28 @@ class PharmacyGuideTest {
         assertEquals(listOf("woke", "hopeful", "bigday"), PharmacyGuide.suggestionsForHour(7))
         assertEquals(listOf("sleepless", "anxious", "homesick"), PharmacyGuide.suggestionsForHour(2))
     }
+
+    @Test
+    fun copyNeverLabelsOrCountsTheReader() {
+        val habit = Regex(
+            "\\b(usual|again|always|often|you seem|most visited|streak|every time|your blood)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        val lines = PharmacyGuide.LABELS.values + PharmacyGuide.HINTS.values +
+            PharmacyGuide.GROUPS.flatMap { listOf(it.title, it.description) } +
+            (0..23).map { PharmacyGuide.partOfDay(it) } +
+            PharmacyGuide.GROUPS.flatMap { g -> g.keys.map { PharmacyGuide.checkInQuestion(it) } } +
+            PharmacyGuide.hintFor("mystery")
+        for (line in lines) assertFalse(line, habit.containsMatchIn(line))
+        for (hint in PharmacyGuide.HINTS.values) assertTrue(hint, hint.startsWith("For "))
+    }
+
+    @Test
+    fun goodDayFeelingsAreNotAskedIfTheyFeelLighter() {
+        assertEquals("Feeling a little lighter?", PharmacyGuide.checkInQuestion("angry"))
+        assertEquals("Feeling a little lighter?", PharmacyGuide.checkInQuestion("mystery"))
+        for (k in listOf("woke", "grateful", "proud", "hopeful")) {
+            assertFalse(k, PharmacyGuide.checkInQuestion(k).contains("lighter"))
+        }
+    }
 }

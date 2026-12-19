@@ -60,7 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -85,7 +85,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
@@ -335,13 +335,16 @@ private fun deskLookFor(theme: AppVisualTheme): DeskLook = when (theme) {
     )
 }
 
-private fun DrawScope.drawDeskSurface(look: DeskLook, seed: Int) {
-    val w = size.width
-    val h = size.height
-    drawRect(Brush.verticalGradient(listOf(look.top, look.bottom)))
-    // Wood grain: long, slightly wavy strokes.
+/** Wood-grain strokes of one desk surface, built once per size (not on every redraw). */
+private class DeskGrain(val paths: List<Path>, val colors: List<Color>, val strokes: List<Stroke>)
+
+private fun buildDeskGrain(look: DeskLook, seed: Int, w: Float, h: Float): DeskGrain {
     val rng = java.util.Random(seed.toLong())
     val lines = (h / 7f).toInt().coerceIn(6, 60)
+    val paths = ArrayList<Path>(lines)
+    val colors = ArrayList<Color>(lines)
+    val strokes = ArrayList<Stroke>(lines)
+    val step = w / 20f
     for (i in 0 until lines) {
         val y0 = h * (i + rng.nextFloat()) / lines
         val amp = 2f + rng.nextFloat() * 5f
@@ -351,9 +354,34 @@ private fun DrawScope.drawDeskSurface(look: DeskLook, seed: Int) {
         var x = 0f
         while (x <= w) {
             path.lineTo(x, y0 + kotlin.math.sin(x / w * 5f + phase) * amp)
-            x += w / 20f
+            x += step
         }
-        drawPath(path, color = look.grain.copy(alpha = 0.10f + rng.nextFloat() * 0.10f), style = Stroke(width = 1f + rng.nextFloat()))
+        paths.add(path)
+        colors.add(look.grain.copy(alpha = 0.10f + rng.nextFloat() * 0.10f))
+        strokes.add(Stroke(width = 1f + rng.nextFloat()))
+    }
+    return DeskGrain(paths, colors, strokes)
+}
+
+/** The desk surface behind a block; the grain is cached per size and nothing is drawn at a zero size. */
+private fun Modifier.deskSurface(look: DeskLook, seed: Int): Modifier = drawWithCache {
+    val w = size.width
+    val h = size.height
+    if (w <= 0f || h <= 0f) {
+        onDrawBehind { } // kt_check:ignore (CacheDrawScope member)
+    } else {
+        val grain = buildDeskGrain(look, seed, w, h)
+        onDrawBehind { drawDeskSurface(look, seed, grain) } // kt_check:ignore (CacheDrawScope member)
+    }
+}
+
+private fun DrawScope.drawDeskSurface(look: DeskLook, seed: Int, grain: DeskGrain) {
+    val w = size.width
+    val h = size.height
+    drawRect(Brush.verticalGradient(listOf(look.top, look.bottom)))
+    // Wood grain: long, slightly wavy strokes.
+    for (i in grain.paths.indices) {
+        drawPath(grain.paths[i], color = grain.colors[i], style = grain.strokes[i])
     }
     if (look.lamp) {
         val c = Offset(w * 0.16f, -h * 0.05f)
@@ -441,6 +469,8 @@ fun ReadingDeskStrip(
 ) {
     val first = books.firstOrNull() ?: return
     val look = remember(visualTheme) { deskLookFor(visualTheme) }
+    // Remembered so recompositions keep the same draw cache (a fresh modifier would rebuild the grain).
+    val surface = remember(look) { Modifier.deskSurface(look, 11) }
     val shape = RoundedCornerShape(18.dp)
     val pct = ReadingDeskLogic.percent(first.currentPage, first)
     Row(
@@ -449,7 +479,7 @@ fun ReadingDeskStrip(
             .height(74.dp)
             .shadow(6.dp, shape)
             .clip(shape)
-            .drawBehind { drawDeskSurface(look, 11) }
+            .then(surface)
             .border(1.dp, palette.hairline(0.45f), shape)
             .clickable(role = Role.Button, onClickLabel = "Open your reading desk", onClick = onOpen)
             .padding(start = 12.dp, end = 8.dp),
@@ -734,13 +764,14 @@ private fun DeskBookPage(
     val sceneBlock: @Composable () -> Unit = {
         // The desk scene: the book resting under lamp light or daylight.
         val sceneShape = RoundedCornerShape(22.dp)
+        val surface = remember(look, book.id) { Modifier.deskSurface(look, book.id.hashCode()) }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(sceneHeight)
                 .shadow(10.dp, sceneShape)
                 .clip(sceneShape)
-                .drawBehind { drawDeskSurface(look, book.id.hashCode()) }
+                .then(surface)
                 .border(1.dp, palette.hairline(0.4f), sceneShape)
         ) {
             Row(
@@ -796,12 +827,16 @@ private fun DeskBookPage(
         DossierCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
             SectionLabel("Your bookmark", palette)
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // Measured last (weight, no fill) so the steppers and field keep their size on a 360 dp phone;
+                // the words wrap onto two lines instead of pushing "of N" off the card.
                 Text(
                     "I'm on page",
                     fontFamily = FontFamily.Serif,
                     fontSize = 16.sp,
+                    lineHeight = 19.sp,
                     color = palette.primaryText,
-                    maxLines = 1
+                    maxLines = 2,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 Spacer(Modifier.width(10.dp))
                 DeskStepButton(palette = palette, add = false, onClick = { setDraft(draft - 1) })
@@ -1010,6 +1045,7 @@ private fun RibbonProgressBar(fraction: () -> Float, palette: ThemePalette, ribb
     val track = if (palette.isDarkTheme) Color(0xFFE9DCC2).copy(alpha = 0.22f) else Color(0xFFD8CBAE)
     val gold = palette.accentGold
     val gold2 = palette.accentHighlight
+    val p = remember { Path() }
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
@@ -1040,14 +1076,14 @@ private fun RibbonProgressBar(fraction: () -> Float, palette: ThemePalette, ribb
         }
         val rx = usable * f
         val rh = size.height
-        val p = Path().apply {
-            moveTo(rx, 0f)
-            lineTo(rx + ribbonW, 0f)
-            lineTo(rx + ribbonW, rh)
-            lineTo(rx + ribbonW / 2f, rh - ribbonW * 0.7f)
-            lineTo(rx, rh)
-            close()
-        }
+        // One reused path: this redraws every frame while the progress animates.
+        p.reset()
+        p.moveTo(rx, 0f)
+        p.lineTo(rx + ribbonW, 0f)
+        p.lineTo(rx + ribbonW, rh)
+        p.lineTo(rx + ribbonW / 2f, rh - ribbonW * 0.7f)
+        p.lineTo(rx, rh)
+        p.close()
         drawPath(p, color = Color.Black.copy(alpha = 0.18f), style = Stroke(width = 2f))
         drawPath(p, color = ribbon)
         drawLine(Color.White.copy(alpha = 0.28f), Offset(rx + ribbonW * 0.32f, 1f), Offset(rx + ribbonW * 0.32f, rh - ribbonW), strokeWidth = 1f)
@@ -1057,7 +1093,8 @@ private fun RibbonProgressBar(fraction: () -> Float, palette: ThemePalette, ribb
 /** This week as seven small wax seals: pressed on days you read, a faint ring on days you didn't. */
 @Composable
 fun StreakSeals(palette: ThemePalette, readDays: Set<Long>, modifier: Modifier = Modifier) {
-    val today = remember { LocalDate.now() }
+    // Not remembered: a desk left open past midnight must move its week on to the new day.
+    val today = LocalDate.now()
     val todayDay = today.toEpochDay()
     val streak = ReadingDeskLogic.currentStreak(readDays, todayDay)
     val wax = verdictWaxColor(ShelfVibe.LOVED, palette)
@@ -1067,7 +1104,7 @@ fun StreakSeals(palette: ThemePalette, readDays: Set<Long>, modifier: Modifier =
             Text(
                 when {
                     streak >= 2 -> "$streak-day streak"
-                    streak == 1 -> "1 day — keep it going"
+                    streak == 1 -> "1 day · a lovely start"
                     else -> "Read a page to start a streak"
                 },
                 fontSize = 11.sp,
@@ -1291,7 +1328,7 @@ private fun HighlightEditorDialog(
         focusedPlaceholderColor = palette.secondaryText,
         unfocusedPlaceholderColor = palette.secondaryText
     )
-    Dialog(onDismissRequest = onDismiss) {
+    FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties()) {
         val shape = RoundedCornerShape(24.dp)
         Column(
             modifier = Modifier

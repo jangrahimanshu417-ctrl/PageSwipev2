@@ -61,6 +61,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
@@ -79,6 +82,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -208,9 +213,11 @@ internal object PharmacyLibrary {
 
     /**
      * The next library story for a feeling (Morning Edition card): unread first, never [avoidId] (the story on
-     * screen), then the least recently read. Records it in the Read list.
+     * screen), then the least recently read. Records it in the Read list. Null for a feeling without stories.
+     * Off the main thread (it reads and writes the reading history).
      */
-    fun nextStory(context: Context, feeling: PharmacyFeeling, avoidId: String? = null): PharmacyStory {
+    fun nextStory(context: Context, feeling: PharmacyFeeling, avoidId: String? = null): PharmacyStory? {
+        if (feeling.stories.isEmpty()) return null
         val plan = PharmacyEngine.plan(context, feeling, freshAvailable = false, doseOnly = false, avoidId = avoidId)
         val choice = plan.story ?: feeling.stories[kotlin.random.Random.nextInt(feeling.stories.size)]
         PharmacyEngine.record(context, feeling.key, choice, countTap = true)
@@ -315,6 +322,8 @@ fun BookPharmacyCard(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val busy = remember { booleanArrayOf(false) }
     var feelings by remember { mutableStateOf<List<PharmacyFeeling>>(emptyList()) }
     var loadFailed by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf<PharmacyFeeling?>(null) }
@@ -337,10 +346,29 @@ fun BookPharmacyCard(
         }
     }
 
+    // The pick reads and writes the reading history, so it runs off the main thread (no stutter on the tap).
     fun openFeeling(feeling: PharmacyFeeling) {
-        story = PharmacyLibrary.nextStory(context, feeling)
-        laterBook = PharmacyLibrary.nextLater(context, feeling)
-        open = feeling
+        if (busy[0]) return
+        busy[0] = true
+        scope.launch {
+            try {
+                val picked: Pair<PharmacyStory, PharmacyBook?>? = withContext(Dispatchers.IO) {
+                    try {
+                        val s = PharmacyLibrary.nextStory(context, feeling)
+                        if (s == null) null else Pair(s, PharmacyLibrary.nextLater(context, feeling))
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                if (picked != null) {
+                    story = picked.first
+                    laterBook = picked.second
+                    open = feeling
+                }
+            } finally {
+                busy[0] = false
+            }
+        }
     }
 
     MorningCardShell(palette, "Book Pharmacy", modifier) {
@@ -392,7 +420,19 @@ fun BookPharmacyCard(
             moodKey = feeling.key,
             story = current,
             canAnother = feeling.stories.size > 1,
-            onAnother = { story = PharmacyLibrary.nextStory(context, feeling, current.id) },
+            onAnother = {
+                val avoid = current.id
+                scope.launch {
+                    val next: PharmacyStory? = withContext(Dispatchers.IO) {
+                        try {
+                            PharmacyLibrary.nextStory(context, feeling, avoid)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    if (next != null && open === feeling) story = next
+                }
+            },
             onClose = {
                 open = null
                 story = null
@@ -415,6 +455,7 @@ fun BookPharmacyCard(
 fun QuickReadDialog(palette: ThemePalette, onReadingLogged: (Int, Long) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val calmMotion = LocalRoomEffects.current.calmMotion
+    val scope = rememberCoroutineScope()
     var pick by remember { mutableStateOf<Pair<PharmacyFeeling, PharmacyStory>?>(null) }
     var opening by remember { mutableStateOf<MorningText?>(null) }
     var failed by remember { mutableStateOf(false) }
@@ -457,8 +498,17 @@ fun QuickReadDialog(palette: ThemePalette, onReadingLogged: (Int, Long) -> Unit,
             story = current.second,
             canAnother = true,
             onAnother = {
-                val next = PharmacyLibrary.quickStory(context, current.second.id)
-                if (next != null) pick = next
+                val avoid = current.second.id
+                scope.launch {
+                    val next: Pair<PharmacyFeeling, PharmacyStory>? = withContext(Dispatchers.IO) {
+                        try {
+                            PharmacyLibrary.quickStory(context, avoid)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    if (next != null) pick = next
+                }
             },
             onClose = onDismiss,
             onReadingLogged = onReadingLogged
@@ -525,6 +575,15 @@ internal fun PharmacyStoryReader(
     }
     val scroll = rememberScrollState()
     var fraction by remember { mutableFloatStateOf(0f) }
+    // v3.5.2: the "min left" line follows the scroll through a derived state, so the reader recomposes only when the
+    // words change, not on every scrolled frame (the progress hairline reads [fraction] in its draw phase).
+    val endNote by remember(story.id) {
+        derivedStateOf {
+            val f = fraction
+            val minutesLeft = ((story.words * (1f - f)) / MORNING_WPM.toFloat()).roundToInt()
+            if (f >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left"
+        }
+    }
     val maxFraction = remember { floatArrayOf(0f) }
     val activeMs = remember { longArrayOf(0L) }
     val timedWords = remember { intArrayOf(story.words) }
@@ -722,6 +781,7 @@ internal fun PharmacyStoryReader(
                     val checkIn: @Composable () -> Unit = {
                         PharmacyCheckIn(
                             palette = palette,
+                            question = PharmacyGuide.checkInQuestion(moodKey),
                             canAnother = canAnother,
                             anotherLabel = anotherLabel,
                             onYes = { celebrate() },
@@ -810,7 +870,7 @@ internal fun PharmacyStoryReader(
                             ) {
                                 Box(
                                     Modifier
-                                        .size(40.dp)
+                                        .size(48.dp)
                                         .clip(CircleShape)
                                         .clickable(role = Role.Button) { close() },
                                     contentAlignment = Alignment.Center
@@ -825,12 +885,13 @@ internal fun PharmacyStoryReader(
                                     fontSize = 11.sp,
                                     letterSpacing = 1.6.sp,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                                 if (onToggleFavourite != null) {
                                     Box(
                                         Modifier
-                                            .size(40.dp)
+                                            .size(48.dp)
                                             .clip(CircleShape)
                                             .clickable(role = Role.Button) {
                                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -867,19 +928,18 @@ internal fun PharmacyStoryReader(
                                     }
                                 }
                             }
+                            val progressGold = palette.accentGold
                             Box(
                                 Modifier
                                     .fillMaxWidth()
                                     .height(2.dp)
                                     .background(palette.accentGold.copy(alpha = 0.14f))
-                            ) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                                        .fillMaxHeight()
-                                        .background(palette.accentGold)
-                                )
-                            }
+                                    .drawBehind {
+                                        val w = size.width * fraction.coerceIn(0f, 1f)
+                                        val x = if (layoutDirection == LayoutDirection.Rtl) size.width - w else 0f
+                                        drawRect(progressGold, topLeft = Offset(x, 0f), size = Size(w, size.height))
+                                    }
+                            )
                             Box(
                                 Modifier
                                     .weight(1f)
@@ -949,9 +1009,8 @@ internal fun PharmacyStoryReader(
                                     }
                                 }
                             }
-                            val minutesLeft = ((story.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()
                             Text(
-                                text = if (fraction >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left",
+                                text = endNote,
                                 color = palette.secondaryText,
                                 fontFamily = FontFamily.Serif,
                                 fontStyle = FontStyle.Italic,
@@ -1284,10 +1343,11 @@ private class PharmacyReadArgs(val text: String, val palette: ThemePalette, val 
 /** The open book's painted plate keeps a small, print-like corner; the painting reveal settles onto it. */
 internal val PHARMACY_PLATE_CORNER: Dp = 10.dp
 
-/** "Feeling a little lighter?", Yes, thanks / Another story, the pocket dose and the book for later. */
+/** "Feeling a little lighter?" ([PharmacyGuide.checkInQuestion]), Yes, thanks / Another story, the pocket dose and the book for later. */
 @Composable
 private fun PharmacyCheckIn(
     palette: ThemePalette,
+    question: String,
     canAnother: Boolean,
     anotherLabel: String,
     onYes: () -> Unit,
@@ -1300,7 +1360,7 @@ private fun PharmacyCheckIn(
     val view = LocalView.current
     Column(Modifier.fillMaxWidth()) {
         Text(
-            text = "Feeling a little lighter?",
+            text = question,
             color = palette.primaryText,
             fontFamily = FontFamily.Serif,
             fontStyle = FontStyle.Italic,
@@ -1444,6 +1504,7 @@ private fun PharmacyBookView(
                 fontSize = 11.sp,
                 letterSpacing = 1.6.sp,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             readAloud()

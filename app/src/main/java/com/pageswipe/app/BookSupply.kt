@@ -800,7 +800,8 @@ object BookSupply {
         paceHint: PacingFilter? = null
     ): SupplyBatch = withContext(Dispatchers.Default) {
         ensureLoaded(context)
-        val total = (deckSize + rowSize).coerceAtLeast(0)
+        val deckWanted = deckSize.coerceAtLeast(0)
+        val total = deckWanted + rowSize.coerceAtLeast(0)
         val excluded = keysOfBooks(books)
         val snapshot: List<SupplyItem> = synchronized(lock) {
             excluded.addAll(seen)
@@ -833,8 +834,8 @@ object BookSupply {
         val wildRaw = ranked.filter { it.item.wildcard }.sortedWith(order)
         val wild = SupplyLogic.limitCapped(wildRaw, 0) { it.capped }
         val mixed = SupplyLogic.mixBatch(comfort, wild, total, adventure)
-        val deckPart = mixed.take(deckSize)
-        val rowPart = mixed.drop(deckSize)
+        val deckPart = mixed.take(deckWanted)
+        val rowPart = mixed.drop(deckWanted)
         val takenIds = mixed.map { it.item.book.id }.toHashSet()
         synchronized(lock) {
             val staleIds = stale.map { s -> s.book.id }.toHashSet()
@@ -885,7 +886,7 @@ object BookSupply {
         val b = item.book
         val ratingText = if (item.rating > 0.0) " (${String.format(java.util.Locale.US, "%.1f", item.rating)}★ from readers)" else ""
         if (item.wildcard) {
-            return "Adventure pick: a well-rated ${b.style.label} book$ratingText, outside your usual genres."
+            return "Adventure pick: a well-rated ${b.style.label} book$ratingText, a step beyond your Reading DNA."
         }
         val aKey = TasteEngine.authorKey(b.author)
         val byAuthor = if (aKey.isEmpty()) null else profile.likedRefs.firstOrNull { TasteEngine.authorKey(it.author) == aKey }
@@ -895,7 +896,7 @@ object BookSupply {
         val styleRef = profile.lovedBooks.firstOrNull { it.style == b.style } ?: profile.likedRefs.firstOrNull { it.style == b.style }
         val nice = label.replaceFirstChar { it.uppercaseChar() }
         return when {
-            kind == "k" && label.isNotEmpty() -> "Built around “$label”, a theme you keep coming back to."
+            kind == "k" && label.isNotEmpty() -> "Built around “$label”, a theme from books you've liked."
             kind == "s" && label.isNotEmpty() && styleRef != null -> "$nice — ${b.style.label} like ${styleRef.title}, which you ${verbOf(styleRef)}."
             kind == "s" && label.isNotEmpty() -> "$nice, matched to your Reading DNA."
             styleRef != null -> "${b.style.label} like ${styleRef.title}$ratingText, matched to your Reading DNA."
@@ -1221,7 +1222,14 @@ object BookSupply {
             noteFailure(google = false, rateLimited = reply.code == 429 || reply.code == 503)
             return null
         }
-        val docs = runCatching { JSONObject(body).optJSONArray("docs") }.getOrNull() ?: return Parsed(0, emptyList())
+        // A body that is not JSON (a captive portal, a proxy error page) is a failure, not an empty last page:
+        // treating it as empty would mark the query exhausted.
+        val root = runCatching { JSONObject(body) }.getOrNull()
+        if (root == null) {
+            noteFailure(google = false, rateLimited = false)
+            return null
+        }
+        val docs = root.optJSONArray("docs") ?: return Parsed(0, emptyList())
         val items = ArrayList<SupplyItem>()
         val now = System.currentTimeMillis()
         for (i in 0 until docs.length()) {
@@ -1333,7 +1341,12 @@ object BookSupply {
             noteFailure(google = true, rateLimited = reply.code == 429 || reply.code == 403)
             return null
         }
-        val items = runCatching { JSONObject(body).optJSONArray("items") }.getOrNull() ?: return Parsed(0, emptyList())
+        val root = runCatching { JSONObject(body) }.getOrNull()
+        if (root == null) {
+            noteFailure(google = true, rateLimited = false)
+            return null
+        }
+        val items = root.optJSONArray("items") ?: return Parsed(0, emptyList())
         val out = ArrayList<SupplyItem>()
         val now = System.currentTimeMillis()
         for (i in 0 until items.length()) {
@@ -1380,8 +1393,9 @@ object BookSupply {
         val style = if (q.trustStyle) q.style else SupplyPlanner.inferStyle("$subjectText $title", q.style)
         val pages = info.optInt("pageCount", 0).let { if (it in 40..2500) it else 320 }
         val pacing = SupplyPlanner.pacingFor(style, subjectText, pages)
-        val desc = info.optString("description", "").trim()
-        val snippet = vol.optJSONObject("searchInfo")?.optString("textSnippet", "")?.trim().orEmpty()
+        // Google descriptions and snippets are simple HTML with entities ("&#39;", "<b>"): plain prose only.
+        val desc = SynopsisText.cleanHtml(info.optString("description", ""))
+        val snippet = SynopsisText.cleanHtml(vol.optJSONObject("searchInfo")?.optString("textSnippet", "").orEmpty())
         val rating = info.optDouble("averageRating", 0.0).let { if (it.isNaN() || it < 0.0 || it > 5.0) 0.0 else it }
         val ratingCount = info.optInt("ratingsCount", 0).coerceAtLeast(0)
         val base = when {
@@ -1439,7 +1453,7 @@ object BookSupply {
 
     /** Fetches Open Library descriptions for a few pooled books that only have a first line or subjects. */
     private suspend fun fillSynopses() {
-        if (olBlocked()) return
+        if (olBlocked() || lastOffline) return
         val targets: List<SupplyItem> = synchronized(lock) {
             pool.filter { it.needsSynopsis && it.sourceKey.startsWith("ol:") }.take(SYNOPSIS_FETCHES)
         }
@@ -1459,7 +1473,9 @@ object BookSupply {
                 val idx = pool.indexOfFirst { it.book.id == id }
                 if (idx < 0) continue
                 val item = pool[idx]
-                pool[idx] = if (desc != null && desc.length >= 60) {
+                // null = the lookup failed (offline, timeout): keep the flag so a later top-up tries again.
+                if (desc == null) continue
+                pool[idx] = if (desc.length >= 60) {
                     val b = item.book
                     item.copy(book = b.copy(synopsis = enrichSynopsis(desc, b.pacing, b.style, b.pages)), needsSynopsis = false)
                 } else {
@@ -1469,17 +1485,19 @@ object BookSupply {
         }
     }
 
+    /** The work's description; "" when Open Library has none (a real answer), null when the lookup failed. */
     private fun workDescription(workId: String): String? {
-        if (workId.isEmpty() || !workId.all { it.isLetterOrDigit() }) return null
+        if (workId.isEmpty() || !workId.all { it.isLetterOrDigit() }) return ""
         val reply = httpGet("https://openlibrary.org/works/$workId.json", timeoutMs = 6000)
+        if (reply.code == 404) return ""
         val body = reply.body ?: return null
         val obj = JSONObject(body)
-        val field = obj.opt("description") ?: return null
+        val field = obj.opt("description") ?: return ""
         val text = when (field) {
             is String -> field
             is JSONObject -> field.optString("value", "")
             else -> ""
         }.trim()
-        return text.ifEmpty { null }
+        return text
     }
 }

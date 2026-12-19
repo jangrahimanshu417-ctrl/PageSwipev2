@@ -1138,7 +1138,9 @@ object TasteEngine {
         if (!m.muted) return null
         val ref = m.lovedRef
         if (ref != null) {
-            return "$percent% Match — Close to ${ref.title}, which you loved, so it breaks through " +
+            // lovedBooks also holds "worth it" ratings: name the reader's own verdict, never a stronger one.
+            val verb = if (isFavourite(ref) || ref.vibe == ShelfVibe.LOVED) "loved" else likeVerb(ref)
+            return "$percent% Match — Close to ${ref.title}, which you $verb, so it breaks through " +
                 "even though you see less of ${m.source}."
         }
         val r = m.rating
@@ -1298,7 +1300,7 @@ object TasteEngine {
     ): String {
         val prefix = "$percent% Match — "
         if (genreExplicit && book.style in profile.mutedGenres) {
-            return prefix + "Shown because you picked ${book.style.label} yourself (you normally see it less often); ranked by the rest of your taste."
+            return prefix + "Shown because you picked ${book.style.label} yourself (it is set to show less often); ranked by the rest of your taste."
         }
         val dup = s.nearDuplicate
         if (dup != null) {
@@ -1320,14 +1322,14 @@ object TasteEngine {
             val ref = profile.likedRefs.firstOrNull { r -> r.id != book.id && subs.any { it in subjectsFor(r) } }
             val shared = if (ref != null) subs.filter { it in subjectsFor(ref) } else subs
             val quoted = shared.take(2).joinToString(" & ") { "“$it”" }
-            lead = if (ref != null) "Filed under $quoted, like ${ref.title}" else "Filed under $quoted, subjects you respond to"
+            lead = if (ref != null) "Filed under $quoted, like ${ref.title}" else "Filed under $quoted, subjects from books you've liked"
         }
         if (lead == null && s.keyword * 0.6 >= 0.08 && s.positiveTokens.isNotEmpty()) {
             val toks = s.positiveTokens
             val ref = profile.likedRefs.firstOrNull { r -> r.id != book.id && toks.any { it in tokensFor(r) } }
             val shared = if (ref != null) toks.filter { it in tokensFor(ref) } else toks
             val quoted = shared.take(2).joinToString(" & ") { "“$it”" }
-            lead = if (ref != null) "Shares $quoted with ${ref.title}" else "Built around $quoted, themes you respond to"
+            lead = if (ref != null) "Shares $quoted with ${ref.title}" else "Built around $quoted, themes from books you've liked"
         }
         if (lead == null && s.genre * 0.9 >= 0.12) {
             val n = profile.genreLikes[book.style] ?: 0

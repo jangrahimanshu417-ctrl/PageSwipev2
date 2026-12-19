@@ -460,7 +460,7 @@ fun CorridorDialog(
                             CorridorDoor(
                                 theme = theme,
                                 night = night,
-                                swing = if (isChosen) swing.value else 0f,
+                                swing = { if (isChosen) swing.value else 0f },
                                 calm = calmMotion,
                                 timeProvider = { time.floatValue },
                                 onTap = {
@@ -627,11 +627,12 @@ private fun DoorPlaque(theme: AppVisualTheme, ink: Color, gold: Color) {
     }
 }
 
+/** [swing] is read only while drawing (0 = shut, 1 = open), so the opening door never recomposes the page. */
 @Composable
 private fun CorridorDoor(
     theme: AppVisualTheme,
     night: Boolean,
-    swing: Float,
+    swing: () -> Float,
     calm: Boolean,
     timeProvider: () -> Float,
     onTap: () -> Unit,
@@ -647,7 +648,7 @@ private fun CorridorDoor(
         if (style.castle) {
             // Candlelight flickering on the stone around the castle door, and spilling under it.
             Canvas(modifier = Modifier.fillMaxSize()) {
-                drawCastleCandlelight(if (calm) 0f else timeProvider(), calm, swing)
+                drawCastleCandlelight(if (calm) 0f else timeProvider(), calm, swing())
             }
         }
         Box(
@@ -659,9 +660,11 @@ private fun CorridorDoor(
             Box(modifier = Modifier.fillMaxSize().clip(shape)) {
                 RoomView(theme = theme, night = night, frosted = false, modifier = Modifier.fillMaxSize())
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    val open = swing()
+                    if (open <= 0.003f) return@Canvas
                     drawRect(
                         Brush.radialGradient(
-                            listOf(Color(0xFFFFE2A8).copy(alpha = 0.35f * swing), Color.Transparent),
+                            listOf(Color(0xFFFFE2A8).copy(alpha = 0.35f * open), Color.Transparent),
                             center = Offset(size.width / 2f, size.height * 0.45f),
                             radius = size.maxDimension * 0.7f
                         )
@@ -673,7 +676,7 @@ private fun CorridorDoor(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        rotationY = -104f * swing
+                        rotationY = -104f * swing()
                         transformOrigin = TransformOrigin(0f, 0.5f)
                         cameraDistance = 14f * density
                     }

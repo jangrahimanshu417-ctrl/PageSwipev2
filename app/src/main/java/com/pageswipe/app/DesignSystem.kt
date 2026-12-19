@@ -1376,7 +1376,8 @@ fun DesignedClothCover(book: BookVolume, modifier: Modifier = Modifier) {
     }
     val label = remember(book.style) { coverLabelFor(book.style) }
     BoxWithConstraints(modifier = modifier.background(bg)) {
-        val w = maxWidth.value
+        // v3.5.2: an unbounded width (no fixed cover size around it) would turn into infinite padding.
+        val w = maxWidth.value.let { if (it.isFinite()) it else 120f }
         val roomy = w >= 80f
         Canvas(modifier = Modifier.fillMaxSize()) {
             val i1 = size.width * 0.06f

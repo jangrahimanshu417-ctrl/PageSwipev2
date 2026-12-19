@@ -728,7 +728,7 @@ private fun MatchResultBlock(palette: ThemePalette, result: TasteMatchResult, na
                 SerifHeading(result.verdict, palette, fontSize = 20)
                 if (result.lowSignal) {
                     Text(
-                        "Based on only a few ratings so far; it sharpens as you both swipe and rate.",
+                        "Based on a few ratings so far; it sharpens as you both swipe and rate.",
                         fontSize = 10.sp,
                         lineHeight = 13.sp,
                         fontStyle = FontStyle.Italic,

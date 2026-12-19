@@ -31,6 +31,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -292,8 +293,7 @@ private fun LampPopover(palette: ThemePalette, calmMotion: Boolean) {
         if (!calmMotion) appear.animateTo(1f, tween(200))
     }
     val shape = RoundedCornerShape(18.dp)
-    val g = view.glass
-    val name = RoomGlass.glassName(g)
+    val name by remember(view) { derivedStateOf { RoomGlass.glassName(view.glass) } }
 
     fun glideTo(target: Float) {
         androidView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)

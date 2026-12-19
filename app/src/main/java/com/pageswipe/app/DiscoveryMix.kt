@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,10 +51,13 @@ import kotlin.math.roundToInt
 // ---------------------------------------------------------------------------
 
 object DiscoveryMixText {
+    /** The saved share in 0..1; a NaN or infinite value (old or hand-edited backup) falls back to the default. */
+    fun safeAdventure(adventure: Float): Float =
+        if (adventure.isNaN() || adventure.isInfinite()) SupplyLogic.DEFAULT_ADVENTURE else adventure.coerceIn(0f, 1f)
+
     fun comfortPercent(adventure: Float): Int = 100 - adventurePercent(adventure)
 
-    fun adventurePercent(adventure: Float): Int =
-        ((if (adventure.isNaN()) SupplyLogic.DEFAULT_ADVENTURE else adventure.coerceIn(0f, 1f)) * 100f).roundToInt()
+    fun adventurePercent(adventure: Float): Int = (safeAdventure(adventure) * 100f).roundToInt()
 
     fun summary(adventure: Float): String =
         "${comfortPercent(adventure)}% like the books you love · ${adventurePercent(adventure)}% wildcards"
@@ -65,7 +69,7 @@ object DiscoveryMixText {
 /** Five brass dots: filled = comfort. */
 @Composable
 private fun MixDots(palette: ThemePalette, adventure: Float) {
-    val filled = ((1f - adventure.coerceIn(0f, 1f)) * 5f).roundToInt().coerceIn(0, 5)
+    val filled = ((1f - DiscoveryMixText.safeAdventure(adventure)) * 5f).roundToInt().coerceIn(0, 5)
     Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
         for (i in 0 until 5) {
             val on = i < filled
@@ -116,8 +120,8 @@ fun ComfortAdventurePill(
     modifier: Modifier = Modifier,
     calmMotion: Boolean = false
 ) {
-    var open by remember { mutableStateOf(false) }
-    var draft by remember(adventure) { mutableFloatStateOf(adventure.coerceIn(0f, 1f)) }
+    var open by rememberSaveable { mutableStateOf(false) }
+    var draft by remember(adventure) { mutableFloatStateOf(DiscoveryMixText.safeAdventure(adventure)) }
     val shape = RoundedCornerShape(18.dp)
     val roomChip = LocalRoomEffects.current.isRoom
     Column(
@@ -173,7 +177,7 @@ fun ComfortAdventurePill(
                     Text("Adventure: new genres", fontSize = 10.sp, color = palette.secondaryText, maxLines = 1)
                 }
                 Text(
-                    "Wildcards are well-rated books from genres you rarely read. Changing the mix reshuffles your next picks.",
+                    "Wildcards are well-rated books from genres beyond your Reading DNA. Changing the mix reshuffles your next picks.",
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
                     color = palette.secondaryText
@@ -201,7 +205,7 @@ fun DiscoveryMixMenuBlock(
     adventure: Float,
     onChange: (Float) -> Unit
 ) {
-    var draft by remember(adventure) { mutableFloatStateOf(adventure.coerceIn(0f, 1f)) }
+    var draft by remember(adventure) { mutableFloatStateOf(DiscoveryMixText.safeAdventure(adventure)) }
     Column(
         modifier = Modifier
             .widthIn(min = 236.dp, max = 320.dp)

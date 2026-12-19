@@ -60,6 +60,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -373,7 +375,7 @@ internal fun MorningReader(
                     ) {
                         Box(
                             Modifier
-                                .size(40.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button) { finish() },
                             contentAlignment = Alignment.Center
@@ -391,22 +393,20 @@ internal fun MorningReader(
                             modifier = Modifier.weight(1f)
                         )
                         MorningSizeButton(palette, "A−", 13) { setSize(textSize - 1.5f) }
-                        Spacer(Modifier.width(6.dp))
                         MorningSizeButton(palette, "A+", 17) { setSize(textSize + 1.5f) }
                     }
+                    // v3.5.2: the hairline reads the scroll place while drawing, so scrolling never recomposes the reader.
+                    val barGold = palette.accentGold
                     Box(
                         Modifier
                             .fillMaxWidth()
                             .height(2.dp)
                             .background(palette.accentGold.copy(alpha = 0.14f))
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                                .fillMaxHeight()
-                                .background(palette.accentGold)
-                        )
-                    }
+                            .drawBehind {
+                                val w = size.width * fraction.coerceIn(0f, 1f)
+                                if (w > 0f) drawRect(barGold, size = Size(w, size.height))
+                            }
+                    )
                     Box(
                         Modifier
                             .weight(1f)
@@ -523,9 +523,9 @@ internal fun MorningReader(
                             readAloud(MorningReadArgs(readAloudText, palette, calmMotion, true))
                         }
                     }
-                    val minutesLeft = ((text.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()
+                    val timeNote by remember(text) { derivedStateOf { morningTimeNote(text.words, fraction) } }
                     Text(
-                        text = if (fraction >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left",
+                        text = timeNote,
                         color = palette.secondaryText,
                         fontFamily = FontFamily.Serif,
                         fontStyle = FontStyle.Italic,
@@ -623,15 +623,26 @@ private fun ReadAlongParagraph(
 
 @Composable
 private fun MorningSizeButton(palette: ThemePalette, label: String, size: Int, onClick: () -> Unit) {
+    // v3.5.2: a 48 dp touch target around the same 40 dp ring.
     Box(
         Modifier
-            .size(40.dp)
+            .size(48.dp)
             .clip(CircleShape)
-            .border(1.dp, palette.accentGold.copy(alpha = 0.45f), CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(
+                role = Role.Button,
+                onClickLabel = if (label == "A+") "Larger text" else "Smaller text",
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = palette.primaryText, fontFamily = FontFamily.Serif, fontSize = size.sp)
+        Box(
+            Modifier
+                .size(40.dp)
+                .border(1.dp, palette.accentGold.copy(alpha = 0.45f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(label, color = palette.primaryText, fontFamily = FontFamily.Serif, fontSize = size.sp)
+        }
     }
 }
 
@@ -775,8 +786,7 @@ private fun MorningBookView(
     val restoring = remember { booleanArrayOf(false) }
     val latestProgress by rememberUpdatedState(onProgress)
     val headings = remember(text) { BooleanArray(text.paragraphs.size) { i -> morningIsHeading(text.paragraphs[i]) } }
-    val minutesLeft = ((text.words * (1f - fraction)) / MORNING_WPM.toFloat()).roundToInt()
-    val note = if (fraction >= 0.985f) "The end" else if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left"
+    val note = morningTimeNote(text.words, fraction)
 
     Column(
         Modifier
@@ -792,7 +802,7 @@ private fun MorningBookView(
         ) {
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button) { onClose() },
                 contentAlignment = Alignment.Center
@@ -812,7 +822,6 @@ private fun MorningBookView(
             readAloud()
             Spacer(Modifier.width(8.dp))
             MorningSizeButton(palette, "A−", 13) { onSmaller() }
-            Spacer(Modifier.width(6.dp))
             MorningSizeButton(palette, "A+", 17) { onLarger() }
         }
         Box(
@@ -1016,3 +1025,10 @@ private fun MorningBookView(
 }
 
 private fun morningTextChars(text: MorningText): Int = text.paragraphs.sumOf { it.length + 1 }
+
+/** "About 4 min left" under the text (or "The end"), from the share of it read so far. */
+private fun morningTimeNote(words: Int, fraction: Float): String {
+    if (fraction >= 0.985f) return "The end"
+    val minutesLeft = ((words * (1f - fraction.coerceIn(0f, 1f))) / MORNING_WPM.toFloat()).roundToInt()
+    return if (minutesLeft <= 0) "Less than a minute left" else "About $minutesLeft min left"
+}

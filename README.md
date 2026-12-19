@@ -51,6 +51,19 @@ If the workflow is missing, check step 9 of the upload guide. If your branch is 
 
 This APK is debug-signed for personal testing, not a Play Store release. GitHub debug keys may change across runs. If updating fails, **export a local JSON backup before uninstalling**, reinstall, then restore. Never upload signing keys, passwords or tokens.
 
+## New in v3.5.2: the polish pass
+
+A full independent review of every screen, line by line: about 210 fixes, with nothing new to learn.
+
+- **Kinder words everywhere:** every line that guessed how you feel or judged your habits was rewritten, including feeling hints, reminders, streaks, greetings and Year in Books. The daily check-in now also offers **Steady** and **Low**.
+- **Safer data:** a damaged story-pack download, or restoring the wrong file, can no longer wipe your packs or your shelf. Saving now happens in the background, in order.
+- **Smoother:** dozens of animations no longer rebuild themselves on every frame, sharing no longer pauses the screen, and rooms stop animating when they are out of sight.
+- **Rooms:** doubled code-drawn flames, flat green leaf discs, see-through figures and misplaced glows are gone; every candle glow and glint sits on its painted light. The shelf bunny is now the Meadow's painted bunny, and the midnight owl is a new hand-painted owl that blinks and dozes.
+- **Meadow:** the held can always draws on top, the bunny is the same size by day and night, and it never shows twice during a day/night change.
+- **Reading:** the word card moves aside after a fold so it never covers the word, and the highlight always stays on the right word.
+- **Fixed crashes:** zero-size screens in celebrations, an empty feeling list, duplicate books, a NaN mix value and old backup dates.
+- **Art:** the "good day" bottles are now golden yellow so they stand apart from the amber ones, and the white pressed flowers show on the keepsake card.
+
 ## New in v3.5.1
 
 - **Word card stays open when you fold or unfold:** the dictionary card refits the new screen and keeps the same word.

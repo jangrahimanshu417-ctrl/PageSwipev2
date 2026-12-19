@@ -26,7 +26,9 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import java.time.Duration
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.Month
 import kotlin.math.abs
 import kotlin.math.sin
@@ -124,15 +126,25 @@ object FestivalCalendar {
     }
 
     fun today(): SeasonDecor? = decorFor(LocalDate.now())
+
+    /** Until a few seconds past the next local midnight, but never longer than half an hour. */
+    fun millisToNextCheck(now: LocalDateTime): Long {
+        val midnight = now.toLocalDate().plusDays(1).atStartOfDay()
+        val toMidnight = Duration.between(now, midnight).toMillis() + 5_000L
+        return toMidnight.coerceIn(5_000L, 30L * 60L * 1000L)
+    }
 }
 
-/** Today's decoration, re-checked every half hour so midnight changes it. Null when [enabled] is false. */
+/**
+ * Today's decoration, re-checked just after local midnight (and at least every half hour, which also picks up a
+ * clock or time-zone change). Null when [enabled] is false.
+ */
 @Composable
 fun rememberSeasonDecor(enabled: Boolean): SeasonDecor? {
     var decor by remember { mutableStateOf(FestivalCalendar.today()) }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(30L * 60L * 1000L)
+            delay(FestivalCalendar.millisToNextCheck(LocalDateTime.now()))
             decor = FestivalCalendar.today()
         }
     }
@@ -247,6 +259,19 @@ fun SeasonalDecorations(decor: SeasonDecor?, front: Boolean, calmMotion: Boolean
                         target.close()
                     }
                     val crescent = crescentPath(13f * dp1)
+                    val diwaliWarmth = Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.82f to Color.Transparent,
+                        1f to Color(0xFFFFA43A).copy(alpha = 0.12f)
+                    )
+                    val frostDiamond = Path().apply {
+                        val d = 2.6f * dp1
+                        moveTo(0f, -d)
+                        lineTo(d, 0f)
+                        lineTo(0f, d)
+                        lineTo(-d, 0f)
+                        close()
+                    }
                     onDrawBehind { // kt_check:ignore (CacheDrawScope member)
                         val t = if (calmMotion) 0f else clock.seconds
                         val calm = calmMotion
@@ -254,12 +279,12 @@ fun SeasonalDecorations(decor: SeasonDecor?, front: Boolean, calmMotion: Boolean
                             when (decor) {
                                 SeasonDecor.DIWALI -> drawDiyaRow(t, calm, dp1, diyaGlow, diyaBowl, unitFlame)
                                 SeasonDecor.CHRISTMAS -> drawFairyLights(t, calm, dp1, bulbGlow, wirePath, wireStroke)
-                                SeasonDecor.WINTER_FROST -> drawFrostCorners(dp1, frost, t, calm)
+                                SeasonDecor.WINTER_FROST -> drawFrostCorners(dp1, frost, frostDiamond, t, calm)
                                 else -> Unit
                             }
                         } else {
                             when (decor) {
-                                SeasonDecor.DIWALI -> drawDiwaliSparkles(t, calm, dp1, particles)
+                                SeasonDecor.DIWALI -> drawDiwaliSparkles(t, calm, dp1, particles, diwaliWarmth)
                                 SeasonDecor.HOLI -> if (!calm) drawHoliPowder(t, dp1, particles, holiBrushes) else drawHoliStill(dp1, holiBrushes)
                                 SeasonDecor.CHRISTMAS -> drawChristmasTree(w - 40f * dp1, size.height - 12f * dp1, dp1, t, calm, treeLight, treeDark)
                                 SeasonDecor.EID_AL_FITR -> drawEid(t, calm, dp1, crescent)
@@ -303,17 +328,11 @@ private fun DrawScope.drawDiyaRow(t: Float, calm: Boolean, dp1: Float, glow: Bru
     }
 }
 
-private fun DrawScope.drawDiwaliSparkles(t: Float, calm: Boolean, dp1: Float, p: DecorParticles) {
+private fun DrawScope.drawDiwaliSparkles(t: Float, calm: Boolean, dp1: Float, p: DecorParticles, warmth: Brush) {
     val w = size.width
     val h = size.height
     // A warm glow rising from the diyas along the bottom.
-    drawRect(
-        Brush.verticalGradient(
-            0f to Color.Transparent,
-            0.82f to Color.Transparent,
-            1f to Color(0xFFFFA43A).copy(alpha = 0.12f)
-        )
-    )
+    drawRect(warmth)
     if (calm) return
     for (i in 0 until 10) {
         val k = abs(sin(t * 0.8f * p.speed[i] + p.phase[i]))
@@ -349,7 +368,7 @@ private fun DrawScope.drawFairyLights(t: Float, calm: Boolean, dp1: Float, glow:
     }
 }
 
-private fun DrawScope.drawFrostCorners(dp1: Float, frost: Brush, t: Float, calm: Boolean) {
+private fun DrawScope.drawFrostCorners(dp1: Float, frost: Brush, diamond: Path, t: Float, calm: Boolean) {
     // v2.7.1: a classy winter corner instead of crystal strokes: a soft frosted haze and a slim
     // antique-gold bracket, like the corner of a fine book plate. No sparkles.
     val w = size.width
@@ -387,14 +406,9 @@ private fun DrawScope.drawFrostCorners(dp1: Float, frost: Brush, t: Float, calm:
         val d = 2.6f * dp1
         val cx = ix + sx * (gap + d)
         val cy = iy + sy * (gap + d)
-        val diamond = Path().apply {
-            moveTo(cx, cy - d)
-            lineTo(cx + d, cy)
-            lineTo(cx, cy + d)
-            lineTo(cx - d, cy)
-            close()
+        translate(left = cx, top = cy) {
+            drawPath(diamond, outer)
         }
-        drawPath(diamond, outer)
     }
 }
 

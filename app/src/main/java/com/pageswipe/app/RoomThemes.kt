@@ -22,11 +22,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -46,6 +49,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.time.LocalTime
 import kotlin.math.max
@@ -120,41 +124,65 @@ class RoomLightMix(val backdrop: State<Float>, val palette: State<Float>)
 @Composable
 fun rememberRoomLightMix(theme: AppVisualTheme, lighting: RoomLighting, calmMotion: Boolean): RoomLightMix {
     val isRoom = theme.isRoomTheme
-    var clockAmount by remember { mutableFloatStateOf(RoomClock.nightAmountNow()) }
+    // 3.5.2: the dusk / dawn clock ticks every 20 s. It is read only inside the effects below (and through a
+    // derived day/night side that flips twice a day), never in composition, so a tick no longer recomposes the
+    // caller (the whole app); only the animated State objects change, and their readers redraw.
+    val clockAmount = remember { mutableFloatStateOf(RoomClock.nightAmountNow()) }
     LaunchedEffect(lighting) {
         if (lighting != RoomLighting.AUTO) return@LaunchedEffect
         while (true) {
-            clockAmount = RoomClock.nightAmountNow()
+            clockAmount.floatValue = RoomClock.nightAmountNow()
             delay(20_000L)
         }
     }
-    val target = if (!isRoom) {
-        0f
-    } else {
-        when (lighting) {
-            RoomLighting.AUTO -> clockAmount
-            RoomLighting.DAY -> 0f
-            RoomLighting.NIGHT -> 1f
+    val lightingNow = rememberUpdatedState(lighting)
+    val isRoomNow = rememberUpdatedState(isRoom)
+    val calmNow = rememberUpdatedState(calmMotion)
+    val targetState = remember {
+        derivedStateOf {
+            if (!isRoomNow.value) {
+                0f
+            } else {
+                when (lightingNow.value) {
+                    RoomLighting.AUTO -> clockAmount.floatValue
+                    RoomLighting.DAY -> 0f
+                    RoomLighting.NIGHT -> 1f
+                }
+            }
         }
     }
-    val mix = remember { Animatable(target) }
+    // The first value comes from plain inputs, so composition never subscribes to the clock.
+    val mix = remember {
+        Animatable(
+            if (!isRoom) 0f else when (lighting) {
+                RoomLighting.AUTO -> RoomClock.nightAmountNow()
+                RoomLighting.DAY -> 0f
+                RoomLighting.NIGHT -> 1f
+            }
+        )
+    }
     val lastLighting = remember { mutableStateOf(lighting) }
     val lastRoom = remember { mutableStateOf(isRoom) }
-    LaunchedEffect(target, isRoom) {
-        val manual = lighting != lastLighting.value
-        val roomChanged = isRoom != lastRoom.value
-        lastLighting.value = lighting
-        lastRoom.value = isRoom
-        if (roomChanged || !isRoom) {
-            mix.snapTo(target)
-        } else if (manual) {
-            mix.animateTo(target, tween(if (calmMotion) 300 else 1200, easing = FastOutSlowInEasing))
-        } else {
-            mix.animateTo(target, tween(if (calmMotion) 300 else 4000, easing = LinearEasing))
+    LaunchedEffect(Unit) {
+        // Same rules as before, keyed on (target, room): a new value cancels the running fade and starts the next.
+        snapshotFlow { Pair(targetState.value, isRoomNow.value) }.collectLatest { (target, room) ->
+            val lightingValue = lightingNow.value
+            val manual = lightingValue != lastLighting.value
+            val roomChanged = room != lastRoom.value
+            lastLighting.value = lightingValue
+            lastRoom.value = room
+            val calm = calmNow.value
+            if (roomChanged || !room) {
+                mix.snapTo(target)
+            } else if (manual) {
+                mix.animateTo(target, tween(if (calm) 300 else 1200, easing = FastOutSlowInEasing))
+            } else {
+                mix.animateTo(target, tween(if (calm) 300 else 4000, easing = LinearEasing))
+            }
         }
     }
     val split = remember(theme) { paletteForTheme(theme, false).isDarkTheme != paletteForTheme(theme, true).isDarkTheme }
-    val targetSide = if (target >= 0.5f) 1f else 0f
+    val targetSide by remember { derivedStateOf { if (targetState.value >= 0.5f) 1f else 0f } }
     val side = remember { Animatable(targetSide) }
     val lastTheme = remember { mutableStateOf(theme) }
     LaunchedEffect(targetSide, theme) {

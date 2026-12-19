@@ -67,33 +67,47 @@ internal object PharmacyGuide {
         "hopeful" to "Hopeful",
     )
 
-    /** "You might feel this when…" */
+    /**
+     * When a feeling's shelf may help, shown under a "Sounds like" match. v3.5.2: written about the moment, never
+     * about the reader ("For when…"), so nothing presumes how someone feels or why.
+     */
     val HINTS: Map<String, String> = mapOf(
-        "anxious" to "Your thoughts keep running ahead to everything that could go wrong.",
-        "overwhelmed" to "There's too much on your plate and you don't know where to start.",
-        "restless" to "You can't sit still, can't settle, and nothing holds your attention.",
-        "sleepless" to "It's late, you're tired, and your mind won't switch off.",
-        "uncertain" to "A choice or a wait hangs over you and nothing feels clear.",
-        "heartbroken" to "Love ended, or didn't turn out the way you hoped.",
-        "grieving" to "You're missing someone who isn't here any more.",
-        "lonely" to "The day is quiet and there's no one to share it with.",
-        "homesick" to "You're far from home and missing its people, food and noise.",
-        "rejected" to "You got a no, or someone you counted on let you down.",
-        "burnout" to "You've given everything for too long and there's nothing left.",
-        "unmotivated" to "You know what to do, but you can't get yourself to start.",
-        "stuck" to "Work feels like the same wall every day: the boss, the desk, the drag.",
-        "lost" to "You're not sure where your life is heading, or why.",
-        "doubting" to "A small voice keeps saying you're not good enough.",
-        "comparing" to "Everyone else seems to be ahead of you, and it stings.",
-        "guilty" to "You wish you could take back something you did or said.",
-        "angry" to "Something unfair has your blood boiling.",
-        "family" to "Home is tense: expectations, arguments, too many opinions.",
-        "bigday" to "Tomorrow matters: an exam, an interview, a first day, a stage.",
-        "woke" to "The day is just beginning and you'd like to start it gently.",
-        "grateful" to "Something good happened and you want to hold on to it.",
-        "proud" to "You did something hard and want to savour it.",
-        "hopeful" to "Something is turning, and you want to believe in it.",
+        "anxious" to "For when thoughts keep running ahead to everything that could go wrong.",
+        "overwhelmed" to "For when there's too much on the plate and no clear place to start.",
+        "restless" to "For when nothing settles and nothing holds the attention for long.",
+        "sleepless" to "For late nights when the body is tired but the mind won't switch off.",
+        "uncertain" to "For when a choice or a wait hangs in the air and nothing feels clear.",
+        "heartbroken" to "For when love ended, or didn't turn out the way it was hoped.",
+        "grieving" to "For missing someone who isn't here any more.",
+        "lonely" to "For quiet days with no one close by to share them.",
+        "homesick" to "For being far from home and missing its people, food and noise.",
+        "rejected" to "For after a no, or when someone counted on didn't come through.",
+        "burnout" to "For when so much has been given for so long that little is left.",
+        "unmotivated" to "For when the next step is clear but starting feels hard.",
+        "stuck" to "For when work feels like the same wall every day: the boss, the desk, the drag.",
+        "lost" to "For when the direction of things feels unclear.",
+        "doubting" to "For when a small inner voice says \"not good enough\".",
+        "comparing" to "For when everyone else seems to be ahead, and it stings.",
+        "guilty" to "For wishing something said or done could be taken back.",
+        "angry" to "For when something feels unfair and the heat won't settle.",
+        "family" to "For when home feels tense: expectations, arguments, too many opinions.",
+        "bigday" to "For before something that matters: an exam, an interview, a first day, a stage.",
+        "woke" to "For the start of a day, to begin it gently.",
+        "grateful" to "For when something good happened and it's worth holding on to.",
+        "proud" to "For after doing something hard, to savour it.",
+        "hopeful" to "For when something is turning and it feels worth believing in.",
     )
+
+    /** The drawer of good-day feelings: their stories are not about feeling better, so nothing asks "lighter?". */
+    private const val GOOD_GROUP_ID = "good"
+
+    /** The gentle question under a story: it never presumes a heavy heart on a good-day feeling. */
+    fun checkInQuestion(feelingKey: String): String =
+        if (isGoodDay(feelingKey)) "Did that add a little light?" else "Feeling a little lighter?"
+
+    /** True for a feeling in the good-day drawer (its check-in and celebration never say "lighter"). */
+    fun isGoodDay(feelingKey: String): Boolean =
+        GROUPS.firstOrNull { it.id == GOOD_GROUP_ID }?.keys?.contains(feelingKey) == true
 
     /** Phrases a reader might type, per feeling (English, Indian English and a little Hinglish). */
     private val PHRASES: Map<String, List<String>> = mapOf(

@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -84,6 +85,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -93,7 +97,7 @@ import java.util.Locale
 
 // ---------------------------------------------------------------------------
 // v3.0.0 The Book Pharmacy tab (the app's hero feature): a painted hero, "Type how you
-// feel", a "Right now" row for the hour, six apothecary drawers of feelings and the
+// feel", a "Close at hand" row for the hour, six apothecary drawers of feelings and the
 // reader's Read list. Every tap on a feeling hands over something new (PharmacyEngine).
 // ---------------------------------------------------------------------------
 
@@ -153,7 +157,20 @@ fun PharmacyTabScreen(
     val busy = remember { booleanArrayOf(false) }
     val writeJob = remember { arrayOfNulls<Job>(1) }
     val listState = rememberLazyListState()
-    val hour = remember { LocalTime.now().hour }
+    // The hour behind "Close at hand": read again whenever the app comes back, so a screen left open overnight
+    // doesn't keep offering the late-night shelf in the morning.
+    var hour by remember { mutableIntStateOf(LocalTime.now().hour) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val h = LocalTime.now().hour
+                if (h != hour) hour = h
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(Unit) {
         try {
@@ -341,7 +358,7 @@ fun PharmacyTabScreen(
     fun toggleFavourite(feelingKey: String, id: String) {
         val set = PharmacyEngine.toggleFavourite(context, feelingKey, id)
         val old = stats
-        stats = PharmacyHomeStats(old.readCounts, old.mostChosen, old.recent, old.totalRead, set)
+        stats = PharmacyHomeStats(old.recent, old.totalRead, set)
         statsVersion++
     }
 
@@ -360,7 +377,7 @@ fun PharmacyTabScreen(
             .padding(horizontal = if (wide) 24.dp else 16.dp)
         val searching = query.isNotBlank() && feelings.isNotEmpty()
         // v3.2.1: no habit labels ("Your usual" was removed). The app never tells a reader which
-        // feeling they pick most; "Right now" is chosen by the hour alone.
+        // feeling they pick most; the "Close at hand" row is chosen by the hour alone.
         val rightNow: List<Pair<String, String>> = remember(hour, byKey) {
             val out = ArrayList<Pair<String, String>>()
             for (k in PharmacyGuide.suggestionsForHour(hour)) if (k in byKey) out.add(Pair(k, ""))
@@ -417,7 +434,9 @@ fun PharmacyTabScreen(
             if (searching) {
                 item(key = "search") {
                     Column(column) {
-                        val matches: List<PharmacyFeeling> = PharmacyGuide.match(query, byKey.keys).mapNotNull { byKey[it] }
+                        val matches: List<PharmacyFeeling> = remember(query, byKey) {
+                            PharmacyGuide.match(query, byKey.keys).mapNotNull { byKey[it] }
+                        }
                         Spacer(Modifier.height(14.dp))
                         if (matches.isNotEmpty()) {
                             PharmLabel(palette, "SOUNDS LIKE")
@@ -473,7 +492,8 @@ fun PharmacyTabScreen(
                     item(key = "now") {
                         Column(column) {
                             Spacer(Modifier.height(if (shortLandscape) 18.dp else 24.dp))
-                            PharmLabel(palette, "RIGHT NOW  ·  " + PharmacyGuide.partOfDay(hour).uppercase())
+                            // v3.5.2: "Close at hand", not "Right now": a shelf for the hour, never a guess at how the reader feels.
+                            PharmLabel(palette, "CLOSE AT HAND  ·  " + PharmacyGuide.partOfDay(hour).uppercase())
                             Spacer(Modifier.height(10.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (wide) 14.dp else 10.dp)) {
                                 for (pair in rightNow) {
@@ -541,7 +561,6 @@ fun PharmacyTabScreen(
                             ApothecaryShelf(
                                 group = g,
                                 byKey = byKey,
-                                counts = stats.readCounts,
                                 highlighted = openGroup == g.id,
                                 calmMotion = calmMotion,
                                 onFeeling = onFeeling,
@@ -559,7 +578,6 @@ fun PharmacyTabScreen(
                                     ApothecaryShelf(
                                         group = g,
                                         byKey = byKey,
-                                        counts = stats.readCounts,
                                         highlighted = openGroup == g.id,
                                         calmMotion = calmMotion,
                                         onFeeling = onFeeling,
@@ -865,7 +883,7 @@ private fun PharmFeelField(
         if (value.isNotEmpty()) {
             Box(
                 Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onClear),
                 contentAlignment = Alignment.Center
@@ -955,7 +973,7 @@ private fun PharmGroupShortcut(palette: ThemePalette, group: PharmacyGroup, onCl
     }
 }
 
-/** One card of the "Right now" row. */
+/** One card of the "Close at hand" row. */
 @Composable
 private fun PharmNowCard(
     palette: ThemePalette,
@@ -1135,7 +1153,7 @@ private fun PharmReadRow(palette: ThemePalette, item: PharmacyReadItem, onOpen: 
         }
         Box(
             Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onToggleFavourite),
             contentAlignment = Alignment.Center
@@ -1233,7 +1251,7 @@ private fun PharmacyReadListDialog(
             ) {
                 Box(
                     Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onDismiss),
                     contentAlignment = Alignment.Center

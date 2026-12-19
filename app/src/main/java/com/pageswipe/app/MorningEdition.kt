@@ -352,7 +352,7 @@ private fun MorningMasthead(palette: ThemePalette, dateLabel: String, onClose: (
             )
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClickLabel = "Close the Morning Edition", onClick = onClose),
                 contentAlignment = Alignment.Center
@@ -464,13 +464,13 @@ private fun MorningSection(title: String, palette: ThemePalette, content: @Compo
 // v3.0: the compact Book Pharmacy entry (the Pharmacy is its own tab now)
 // ---------------------------------------------------------------------------
 
-/** Three feelings that often fit the time of day, shown as small pills (labels from the Pharmacy's 24 feelings). */
+/** Three of the Pharmacy's 24 feelings for the time of day, shown as small pills: examples, never a guess at the reader's mood. */
 internal class PharmacyMoment(val title: String, val feelings: List<String>)
 
 internal object PharmacyMoments {
     fun at(hour: Int): PharmacyMoment = when (hour) {
         in 5..10 -> PharmacyMoment("this morning", listOf("Just woke up", "Before a big day", "Grateful"))
-        in 11..16 -> PharmacyMoment("this afternoon", listOf("Overwhelmed", "Stuck at work", "Unmotivated"))
+        in 11..16 -> PharmacyMoment("this afternoon", listOf("Overwhelmed", "Uncertain", "Hopeful"))
         in 17..21 -> PharmacyMoment("this evening", listOf("Burnt out", "Lonely", "Hopeful"))
         else -> PharmacyMoment("tonight", listOf("Can't sleep", "Anxious", "Restless"))
     }
@@ -515,7 +515,7 @@ fun PharmacyMorningEntry(palette: ThemePalette, onOpen: () -> Unit, modifier: Mo
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    "A new story every time. Often helpful ${moment.title}:",
+                    "A new story for whatever you feel.",
                     fontSize = 11.sp,
                     lineHeight = 14.sp,
                     color = palette.secondaryText,

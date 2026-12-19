@@ -102,7 +102,13 @@ object QuoteOfTheOpen {
      */
     fun advance(context: Context): BookQuote? = runCatching { advanceInternal(context) }.getOrNull()
 
-    private fun advanceInternal(context: Context): BookQuote? {
+    // v3.5.2: the app open, the Morning Edition alarm and the lock-screen alarm can each advance the order (on
+    // different threads); one at a time, so two of them never pick the same slot or lose a "shown" entry.
+    private val lock = Any()
+
+    private fun advanceInternal(context: Context): BookQuote? = synchronized(lock) { advanceLocked(context) }
+
+    private fun advanceLocked(context: Context): BookQuote? {
         val all = BookQuoteLibrary.all
         if (all.isEmpty()) return null
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

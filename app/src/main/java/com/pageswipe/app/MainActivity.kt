@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,7 +40,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -51,6 +54,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -63,8 +69,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.HourglassBottom
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Search
@@ -88,7 +92,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -130,7 +133,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -141,11 +146,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -158,6 +164,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
@@ -165,6 +172,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Callable
+import java.util.concurrent.Future
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -199,7 +210,16 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applyOrientationPolicy(resources.configuration)
+        // v3.5.2: the saved shelf (one large JSON) is read and parsed off the main thread while the window is
+        // set up; the first composition takes the result (or reads it itself if that thread failed).
+        val vaultPreload = FutureTask(Callable { CompleteProfileVault.loadFromDevice(applicationContext) })
+        Thread(vaultPreload, "leafwhirl-vault-load").start()
+        applyOrientationPolicy(resources.configuration, isInMultiWindowMode)
+        // Leaving split screen can report the new window before the multi-window flag changes: re-check here.
+        this.addOnMultiWindowModeChangedListener { info ->
+            val newConfig = runCatching { info.newConfig }.getOrNull() ?: resources.configuration
+            applyOrientationPolicy(newConfig, info.isInMultiWindowMode)
+        }
         enableEdgeToEdge()
         ReadingReminder.ensureChannel(this)
         val freshOpen = savedInstanceState == null
@@ -246,6 +266,7 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(LocalScreenShape provides screenShape) {
                 PageSwipeV14App(
                     isUnfolded = isUnfolded,
+                    initialState = vaultPreload,
                     quoteOfTheOpen = quoteOfTheOpen,
                     firstOpenToday = firstOpenToday,
                     morningSignal = morningSignal.intValue,
@@ -264,7 +285,7 @@ class MainActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         // v3.5: a fold / unfold can move between a phone-sized and a tablet-sized screen.
-        applyOrientationPolicy(newConfig)
+        applyOrientationPolicy(newConfig, isInMultiWindowMode)
         val night = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
         if (night != lastNightMode) {
             lastNightMode = night
@@ -279,10 +300,10 @@ class MainActivity : ComponentActivity() {
      * Checked at start and after every configuration change (fold, unfold); only set when it differs, so it never
      * loops. Not in the manifest: a fixed lock there would hold the inner screen too.
      */
-    private fun applyOrientationPolicy(config: Configuration) {
+    private fun applyOrientationPolicy(config: Configuration, multiWindow: Boolean) {
         val sw = config.smallestScreenWidthDp
         if (sw == Configuration.SMALLEST_SCREEN_WIDTH_DP_UNDEFINED) return
-        val want = if (sw < 600 && !isInMultiWindowMode) {
+        val want = if (sw < 600 && !multiWindow) {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         } else {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -290,7 +311,11 @@ class MainActivity : ComponentActivity() {
         if (requestedOrientation != want) requestedOrientation = want
     }
 
-    /** Remembers the resting bar-icon colours and, while the opening plays, shows light icons over it. */
+    /**
+     * Remembers the resting bar-icon colours and, while the opening plays, shows light icons over it.
+     * v3.5.2: PageSwipeV14App then sets the resting colours of the chosen room or theme (and re-applies them
+     * after a dark-mode change, which resets them here).
+     */
     private fun applySystemBarIcons() {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         LeafwhirlOpening.restingLightStatusBars = controller.isAppearanceLightStatusBars
@@ -308,13 +333,66 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun shareExLibrisCardBitmap(
+/** v3.5.2: a backup or library file larger than this is refused (it cannot be one, and would not fit in memory). */
+private const val MAX_PICKED_FILE_CHARS = 24_000_000
+
+/** Reads a file the reader picked (a backup or a library list) as text; call off the main thread. */
+private fun readPickedText(context: android.content.Context, uri: Uri): String {
+    val stream = context.contentResolver.openInputStream(uri) ?: error("unable to open that file")
+    return stream.bufferedReader().use { reader ->
+        val out = StringBuilder()
+        val buffer = CharArray(16 * 1024)
+        while (true) {
+            val n = reader.read(buffer)
+            if (n < 0) break
+            out.append(buffer, 0, n)
+            if (out.length > MAX_PICKED_FILE_CHARS) error("that file is too large")
+        }
+        out.toString()
+    }
+}
+
+/**
+ * v3.5.2: dark system-bar icons only over a light backdrop. The painted rooms are dark at the top except the
+ * Botanical Conservatory, the Enchanted Archive and the Seaside Porch by day (measured on their paintings).
+ */
+private fun wantsDarkStatusBarIcons(theme: AppVisualTheme, roomNight: Boolean): Boolean =
+    if (theme.isRoomTheme) {
+        !roomNight && (
+            theme == AppVisualTheme.BOTANICAL ||
+                theme == AppVisualTheme.ENCHANTED_ARCHIVE ||
+                theme == AppVisualTheme.SEASIDE_PORCH
+            )
+    } else {
+        !paletteForTheme(theme).isDarkTheme
+    }
+
+/** Navigation bar: the paintings are darker at the bottom; only the Seaside Porch by day is light there. */
+private fun wantsDarkNavigationBarIcons(theme: AppVisualTheme, roomNight: Boolean): Boolean =
+    if (theme.isRoomTheme) {
+        !roomNight && theme == AppVisualTheme.SEASIDE_PORCH
+    } else {
+        !paletteForTheme(theme).isDarkTheme
+    }
+
+/** Shrinks [paint]'s text size (not below [minSize]) until [text] fits in [maxWidth] pixels. */
+private fun fitTextSize(paint: Paint, text: String, maxWidth: Float, minSize: Float) {
+    while (paint.textSize > minSize && paint.measureText(text) > maxWidth) {
+        paint.textSize = (paint.textSize - 2f).coerceAtLeast(minSize)
+    }
+}
+
+/**
+ * The Reading DNA card. v3.5.2: drawn, compressed and saved off the main thread (a 1080 x 1350 PNG took a
+ * visible moment on tap); long archetype names shrink to fit the card. Returns false when it could not be shared.
+ */
+private suspend fun shareExLibrisCardBitmap(
     context: android.content.Context,
     palette: ThemePalette,
     personality: ReadingPersonalityProfile,
     dna: ReadingDnaSnapshot
-) {
-    runCatching {
+): Boolean {
+    val uri = withContext(Dispatchers.IO) { runCatching {
         val width = 1080
         val height = 1350
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -359,9 +437,12 @@ private fun shareExLibrisCardBitmap(
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
 
+        val blendLine = "Blend: ${personality.secondaryBlend}"
+        fitTextSize(titleText, personality.archetypeTitle, width - 240f, 36f)
+        val blendText = Paint(bodyText).apply { fitTextSize(this, blendLine, width - 240f, 24f) }
         canvas.drawText("LEAFWHIRL • READING DNA", 120f, 175f, goldText)
         canvas.drawText(personality.archetypeTitle, 120f, 265f, titleText)
-        canvas.drawText("Blend: ${personality.secondaryBlend}", 120f, 325f, bodyText)
+        canvas.drawText(blendLine, 120f, 325f, blendText)
         canvas.drawLine(120f, 370f, width - 120f, 370f, borderPaint)
 
         val rows = listOf(
@@ -384,22 +465,30 @@ private fun shareExLibrisCardBitmap(
 
         val shareDir = File(context.cacheDir, "shared_ex_libris").apply { mkdirs() }
         val file = File(shareDir, "Leafwhirl-Reading-DNA-Card.png")
-        FileOutputStream(file).use { out ->
-            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        try {
+            FileOutputStream(file).use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+        } finally {
+            bmp.recycle()
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }.getOrNull() } ?: return false
+    return runCatching {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "Share Leafwhirl Reading DNA Card"))
-    }
+    }.isSuccess
 }
 
 @Composable
 fun PageSwipeV14App(
     isUnfolded: Boolean,
+    // v3.5.2: the saved state, being read off the main thread (see MainActivity.onCreate); null reads it here.
+    initialState: Future<CompleteProfileVault.AppStateBundle>? = null,
     quoteOfTheOpen: BookQuote? = null,
     firstOpenToday: Boolean = false,
     morningSignal: Int = 0,
@@ -410,7 +499,10 @@ fun PageSwipeV14App(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val initialBundle = remember { CompleteProfileVault.loadFromDevice(context) }
+    val initialBundle = remember {
+        initialState?.let { pending -> runCatching { pending.get(10, TimeUnit.SECONDS) }.getOrNull() }
+            ?: CompleteProfileVault.loadFromDevice(context)
+    }
 
     var phase by remember { mutableStateOf(initialBundle.phase) }
     var visualTheme by remember { mutableStateOf(initialBundle.visualTheme) }
@@ -443,8 +535,23 @@ fun PageSwipeV14App(
     var freshRowCards by remember { mutableStateOf<List<FreshCard>>(emptyList()) }
     var supplyBusy by remember { mutableStateOf(false) }
     val libraryCurate = remember { LibraryCurateState() }
-    var alreadyReadDialogBook by remember { mutableStateOf<BookVolume?>(null) }
-    var finishedWantBookPrompt by remember { mutableStateOf<BookVolume?>(null) }
+    // v3.5.2: an open rating dialog survives the activity being recreated (its book is found again by id).
+    var alreadyReadDialogId by rememberSaveable { mutableStateOf<String?>(null) }
+    var alreadyReadDialogPicked by remember { mutableStateOf<BookVolume?>(null) }
+    val alreadyReadDialogBook: BookVolume? =
+        alreadyReadDialogPicked ?: alreadyReadDialogId?.let { id -> books.firstOrNull { it.id == id } }
+    fun showAlreadyRead(book: BookVolume?) {
+        alreadyReadDialogPicked = book
+        alreadyReadDialogId = book?.id
+    }
+    var finishedWantPromptId by rememberSaveable { mutableStateOf<String?>(null) }
+    var finishedWantPromptPicked by remember { mutableStateOf<BookVolume?>(null) }
+    val finishedWantBookPrompt: BookVolume? =
+        finishedWantPromptPicked ?: finishedWantPromptId?.let { id -> books.firstOrNull { it.id == id } }
+    fun showFinishedWant(book: BookVolume?) {
+        finishedWantPromptPicked = book
+        finishedWantPromptId = book?.id
+    }
     var statusToast by remember { mutableStateOf("") }
 
     // v2.4 session state: quote card, daily mood check-in, blind dates and the reading desk.
@@ -736,6 +843,15 @@ fun PageSwipeV14App(
                 moodFilter = MoodContextFilter.ALL
                 blindDateAll = true
             }
+            CheckInMood.STEADY -> {
+                pacingFilter = PacingFilter.ALL
+                moodFilter = MoodContextFilter.ALL
+            }
+            CheckInMood.LOW -> {
+                pacingFilter = PacingFilter.ALL
+                moodFilter = MoodContextFilter.PALETTE_CLEANSER
+                heartfeltBoost = true
+            }
         }
         statusToast = MoodCheckIn.confirmation(mood)
         moodCheckInVisible = false
@@ -828,6 +944,25 @@ fun PageSwipeV14App(
     val paletteStep = roomPaletteStep.value
     val palette = remember(visualTheme, paletteStep) { roomPaletteFor(visualTheme, paletteStep / 12f) }
 
+    // v3.5.2: the status and navigation bar icons follow what is drawn under them (this room or theme), not the
+    // phone's dark mode: dark icons on a navy room in light mode, or light icons on a pale page in dark mode, vanished.
+    // While the cold-start opening plays it keeps its own light icons and restores these when it leaves.
+    val darkStatusIcons = wantsDarkStatusBarIcons(visualTheme, roomNight)
+    val darkNavIcons = wantsDarkNavigationBarIcons(visualTheme, roomNight)
+    val systemUiMode = LocalConfiguration.current.uiMode
+    LaunchedEffect(darkStatusIcons, darkNavIcons, openingActive, systemUiMode) {
+        val window = (context as? android.app.Activity)?.window ?: return@LaunchedEffect
+        // API 26-28: enableEdgeToEdge paints an opaque light or dark nav-bar scrim chosen by the phone's dark mode,
+        // so the nav icons keep the colour it picked for that scrim (API 29+ draws the scrim to match the icons).
+        val themeNavIcons = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        LeafwhirlOpening.restingLightStatusBars = darkStatusIcons
+        if (themeNavIcons) LeafwhirlOpening.restingLightNavigationBars = darkNavIcons
+        if (openingActive) return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = darkStatusIcons
+        if (themeNavIcons) controller.isAppearanceLightNavigationBars = darkNavIcons
+    }
+
     // v2.7 Lock Screen Line: today's quote on the lock screen in this room's colours (drawn and set off the main thread).
     LaunchedEffect(extras.lockScreenLine, visualTheme, roomNight, dayQuote) {
         LockScreenLine.configure(context, extras.lockScreenLine, visualTheme, roomNight)
@@ -866,10 +1001,11 @@ fun PageSwipeV14App(
     )
 
     LaunchedEffect(phase, visualTheme, selectedStyles, books, baselineDna, tasteOverrides, extras) {
-        // v3.2: the save (JSON of the whole shelf, on the main thread) waits for the cold-start opening;
-        // a newer state restarts this effect, so the latest one is what gets saved.
+        // v3.2: the save waits for the cold-start opening; a newer state restarts this effect.
+        // v3.5.2: the JSON is built and written on the vault's own thread (in order, newest state wins),
+        // so a slider drag or a run of swipes never serializes the whole shelf on the main thread.
         LeafwhirlOpening.awaitFinished()
-        CompleteProfileVault.saveToDevice(
+        CompleteProfileVault.saveToDeviceAsync(
             context,
             CompleteProfileVault.AppStateBundle(
                 phase = phase,
@@ -882,14 +1018,28 @@ fun PageSwipeV14App(
             )
         )
     }
+    // v3.5.2: leaving the screen hands any queued save to SharedPreferences first, so Android writes it to disk
+    // when the activity stops (a save still being built would otherwise be lost if the process is then ended).
+    DisposableEffect(appLifecycleOwner) {
+        val saveObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) CompleteProfileVault.awaitPendingSaves(1500L)
+        }
+        appLifecycleOwner.lifecycle.addObserver(saveObserver)
+        onDispose { appLifecycleOwner.lifecycle.removeObserver(saveObserver) }
+    }
 
     fun mergeNewBooksAtTop(incoming: List<BookVolume>): Int {
         val existingKeys = books.map { "${it.title.lowercase().trim()}|${it.author.lowercase().trim()}" }.toMutableSet()
+        // v3.5.2: ids stay unique too (an import's row ids can repeat across files; lists are keyed by id).
+        val existingIds = books.map { it.id }.toHashSet()
         val additions = mutableListOf<BookVolume>()
         for (item in incoming) {
             val key = "${item.title.lowercase().trim()}|${item.author.lowercase().trim()}"
             if (existingKeys.add(key)) {
-                additions.add(item)
+                var id = item.id
+                var n = 2
+                while (!existingIds.add(id)) id = "${item.id}_${n++}"
+                additions.add(if (id == item.id) item else item.copy(id = id))
             }
         }
         if (additions.isNotEmpty()) {
@@ -1030,28 +1180,41 @@ fun PageSwipeV14App(
         revealFreshBatch(userAsked = false)
     }
 
+    // v3.5.2: backups and library files are read, parsed and written off the main thread.
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
         if (uri != null) {
-            runCatching {
-                val json = CompleteProfileVault.serializeToJson(
-                    CompleteProfileVault.AppStateBundle(
-                        phase = phase,
-                        visualTheme = visualTheme,
-                        selectedStyles = selectedStyles,
-                        books = books,
-                        baselineDna = baselineDna,
-                        tasteOverrides = tasteOverrides,
-                        extras = extras
-                    ),
-                    morningContent = runCatching { MorningContent.exportJson(context) }.getOrNull(),
-                    discoverySupply = runCatching { BookSupply.exportJson(context) }.getOrNull()
+            val bundle = CompleteProfileVault.AppStateBundle(
+                phase = phase,
+                visualTheme = visualTheme,
+                selectedStyles = selectedStyles,
+                books = books,
+                baselineDna = baselineDna,
+                tasteOverrides = tasteOverrides,
+                extras = extras
+            )
+            val morningJson = runCatching { MorningContent.exportJson(context) }.getOrNull()
+            val supplyJson = runCatching { BookSupply.exportJson(context) }.getOrNull()
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val json = CompleteProfileVault.serializeToJson(
+                            bundle,
+                            morningContent = morningJson,
+                            discoverySupply = supplyJson
+                        )
+                        // "wt" truncates: writing over an older, longer backup must not leave its tail behind.
+                        val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+                            ?: context.contentResolver.openOutputStream(uri)
+                            ?: error("unable to write file")
+                        out.bufferedWriter().use { it.write(json) }
+                    }
+                }
+                statusToast = result.fold(
+                    onSuccess = { "Saved complete Reading Profile & DNA backup!" },
+                    onFailure = { err -> "Backup failed: ${err.message ?: "unable to write file"}" }
                 )
-                context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
-                statusToast = "Saved complete Reading Profile & DNA backup!"
-            }.onFailure { err ->
-                statusToast = "Backup failed: ${err.message ?: "unable to write file"}"
             }
         }
     }
@@ -1060,28 +1223,41 @@ fun PageSwipeV14App(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            runCatching {
-                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    ?: error("Empty file")
-                val restored = CompleteProfileVault.deserializeFromJson(raw)
-                    ?: error("Unrecognized Leafwhirl backup format")
-                phase = restored.phase
-                visualTheme = restored.visualTheme
-                selectedStyles = restored.selectedStyles
-                books = restored.books
-                baselineDna = restored.baselineDna ?: ReadingDnaSnapshot.neutralBaseline
-                tasteOverrides = restored.tasteOverrides
-                // Older backups have no extras: keep this device's bookplates, friends and settings.
-                val mergedExtras = restored.extras?.mergedOnto(extras) ?: extras
-                extras = mergedExtras
-                // v2.7: the Morning Edition's serial place, story and pharmacy history and text size.
-                CompleteProfileVault.morningContentOf(raw)?.let { m -> runCatching { MorningContent.importJson(context, m) } }
-                // v2.8.2: books already seen in discovery stay seen after a restore.
-                CompleteProfileVault.discoverySupplyOf(raw)?.let { d -> runCatching { BookSupply.importJson(context, d) } }
-                CompleteProfileVault.saveToDevice(context, restored.copy(extras = mergedExtras))
-                statusToast = "Restored backup: ${restored.books.count { it.vibe != ShelfVibe.UNRATED }} rated books loaded."
-            }.onFailure { err ->
-                statusToast = "Restore failed: ${err.message ?: "unable to read file"}"
+            scope.launch {
+                val loaded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val raw = readPickedText(context, uri)
+                        if (raw.isBlank()) error("Empty file")
+                        // Any other JSON would otherwise "restore" as an empty shelf over the reader's books.
+                        if (!CompleteProfileVault.looksLikeBackup(raw)) error("Unrecognized Leafwhirl backup format")
+                        val restored = CompleteProfileVault.deserializeFromJson(raw)
+                            ?: error("Unrecognized Leafwhirl backup format")
+                        Triple(restored, CompleteProfileVault.morningContentOf(raw), CompleteProfileVault.discoverySupplyOf(raw))
+                    }
+                }
+                loaded.onSuccess { (restored, morningJson, supplyJson) ->
+                    runCatching {
+                        phase = restored.phase
+                        visualTheme = restored.visualTheme
+                        selectedStyles = restored.selectedStyles
+                        books = restored.books
+                        baselineDna = restored.baselineDna ?: ReadingDnaSnapshot.neutralBaseline
+                        tasteOverrides = restored.tasteOverrides
+                        // Older backups have no extras: keep this device's bookplates, friends and settings.
+                        val mergedExtras = restored.extras?.mergedOnto(extras) ?: extras
+                        extras = mergedExtras
+                        // v2.7: the Morning Edition's serial place, story and pharmacy history and text size.
+                        morningJson?.let { m -> runCatching { MorningContent.importJson(context, m) } }
+                        // v2.8.2: books already seen in discovery stay seen after a restore.
+                        supplyJson?.let { d -> runCatching { BookSupply.importJson(context, d) } }
+                        CompleteProfileVault.saveToDeviceAsync(context, restored.copy(extras = mergedExtras))
+                        statusToast = "Restored backup: ${restored.books.count { it.vibe != ShelfVibe.UNRATED }} rated books loaded."
+                    }.onFailure { err ->
+                        statusToast = "Restore failed: ${err.message ?: "unable to read file"}"
+                    }
+                }.onFailure { err ->
+                    statusToast = "Restore failed: ${err.message ?: "unable to read file"}"
+                }
             }
         }
     }
@@ -1090,19 +1266,25 @@ fun PageSwipeV14App(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            runCatching {
-                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    ?: error("Empty library file")
-                val defaultSt = selectedStyles.firstOrNull() ?: BookThemeStyle.EMOTIONAL_HISTORICAL
-                val parsed = ExternalLibraryImporter.parseImportedBooks(raw, defaultSt)
-                val added = mergeNewBooksAtTop(parsed)
-                statusToast = if (added > 0) {
-                    "Imported $added books from your library file!"
-                } else {
-                    "All ${parsed.size} books in that file were already in your pool."
+            val defaultSt = selectedStyles.firstOrNull() ?: BookThemeStyle.EMOTIONAL_HISTORICAL
+            scope.launch {
+                val parsedResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val raw = readPickedText(context, uri)
+                        if (raw.isBlank()) error("Empty library file")
+                        ExternalLibraryImporter.parseImportedBooks(raw, defaultSt)
+                    }
                 }
-            }.onFailure { err ->
-                statusToast = "Import error: ${err.message ?: "could not parse file"}"
+                parsedResult.onSuccess { parsed ->
+                    val added = mergeNewBooksAtTop(parsed)
+                    statusToast = if (added > 0) {
+                        "Imported $added books from your library file!"
+                    } else {
+                        "All ${parsed.size} books in that file were already in your pool."
+                    }
+                }.onFailure { err ->
+                    statusToast = "Import error: ${err.message ?: "could not parse file"}"
+                }
             }
         }
     }
@@ -1481,7 +1663,7 @@ fun PageSwipeV14App(
                                             }
                                         },
                                         onAlreadyRead = { book ->
-                                            alreadyReadDialogBook = book
+                                            showAlreadyRead(book)
                                         },
                                         onResetDismissed = {
                                             // Skipped books become visible again, but their skipCount (the learning) is kept.
@@ -1521,7 +1703,14 @@ fun PageSwipeV14App(
                                             statusToast = "Back to learning automatically for ${mute.label}."
                                         },
                                         onShareExLibris = {
-                                            shareExLibrisCardBitmap(context, palette, personality, liveDna)
+                                            val cardPalette = palette
+                                            val cardPersonality = personality
+                                            val cardDna = liveDna
+                                            scope.launch {
+                                                if (!shareExLibrisCardBitmap(context, cardPalette, cardPersonality, cardDna)) {
+                                                    statusToast = "Couldn't create the Reading DNA card on this device."
+                                                }
+                                            }
                                         },
                                         onSaveBackup = {
                                             exportBackupLauncher.launch("Leafwhirl-ReadingProfile-Backup.json")
@@ -1571,7 +1760,7 @@ fun PageSwipeV14App(
                                             }
                                         },
                                         onAlreadyRead = { book ->
-                                            alreadyReadDialogBook = book
+                                            showAlreadyRead(book)
                                         }
                                     )
 
@@ -1588,9 +1777,10 @@ fun PageSwipeV14App(
                                                 },
                                                 onAddAndRateBook = { newBook, vibe, dnfPct ->
                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    val existingIdx = books.indexOfFirst {
-                                                        it.title.equals(newBook.title, ignoreCase = true)
-                                                    }
+                                                    // v3.5.2: the same id first (never two books with one id), then the same title.
+                                                    val existingIdx = books.indexOfFirst { it.id == newBook.id }
+                                                        .takeIf { it >= 0 }
+                                                        ?: books.indexOfFirst { it.title.equals(newBook.title, ignoreCase = true) }
                                                     books = if (existingIdx >= 0) {
                                                         books.mapIndexed { idx, b ->
                                                             if (idx == existingIdx) {
@@ -1653,7 +1843,7 @@ fun PageSwipeV14App(
                                                     }
                                                 },
                                                 onMarkFinishedAndRate = { book ->
-                                                    finishedWantBookPrompt = book
+                                                    showFinishedWant(book)
                                                 },
                                                 onRemoveFromWant = { id ->
                                                     books = books.map {
@@ -1877,7 +2067,7 @@ fun PageSwipeV14App(
                 headline = "Already Read / Tried: ${target.title}",
                 subtitle = "How was it? This immediately updates your Reading DNA & suggestions:",
                 book = target,
-                onDismiss = { alreadyReadDialogBook = null },
+                onDismiss = { showAlreadyRead(null) },
                 onSelectVibe = { chosenVibe, dnfPct ->
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     val now = System.currentTimeMillis()
@@ -1895,7 +2085,7 @@ fun PageSwipeV14App(
                         }
                     }
                     statusToast = "Reading DNA updated from ${target.title}!"
-                    alreadyReadDialogBook = null
+                    showAlreadyRead(null)
                 }
             )
         }
@@ -1906,7 +2096,7 @@ fun PageSwipeV14App(
                 headline = "Finished ${target.title}!",
                 subtitle = "Rate how it felt so your Reading DNA evolves with every finished book:",
                 book = target,
-                onDismiss = { finishedWantBookPrompt = null },
+                onDismiss = { showFinishedWant(null) },
                 onSelectVibe = { chosenVibe, dnfPct ->
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     books = books.map {
@@ -1926,7 +2116,7 @@ fun PageSwipeV14App(
                         }
                     }
                     statusToast = "Updated shelf & Reading DNA!"
-                    finishedWantBookPrompt = null
+                    showFinishedWant(null)
                 }
             )
         }
@@ -2761,6 +2951,18 @@ private fun StudioNavRail(
 private fun navSelectedColor(palette: ThemePalette): Color =
     if (palette.isDarkTheme) palette.accentHighlight else palette.accentGold
 
+private val BadgeLightInk = Color(0xFFFFFBF2)
+
+/** Whichever of [darkInk] and a warm white reads better on the opaque [background] (WCAG contrast). */
+private fun readableOn(background: Color, darkInk: Color): Color {
+    val bg = background.luminance()
+    fun contrast(fg: Color): Float {
+        val l = fg.luminance()
+        return (maxOf(l, bg) + 0.05f) / (minOf(l, bg) + 0.05f)
+    }
+    return if (contrast(darkInk) >= contrast(BadgeLightInk)) darkInk else BadgeLightInk
+}
+
 @Composable
 private fun NavPillItem(
     palette: ThemePalette,
@@ -2772,11 +2974,20 @@ private fun NavPillItem(
     modifier: Modifier = Modifier
 ) {
     val tint = if (selected) navSelectedColor(palette) else palette.primaryText.copy(alpha = 0.8f)
+    // v3.5.2: the count stays readable on every theme (the dark ink of the light rooms' accent hid dark digits).
+    val badgeFill = if (selected) {
+        navSelectedColor(palette)
+    } else if (palette.isDarkTheme) {
+        palette.hairline(0.85f)
+    } else {
+        palette.accentGold
+    }
+    val badgeText = remember(badgeFill, palette) { readableOn(badgeFill.compositeOver(palette.elevatedSurface), palette.onAccent) }
     Column(
         modifier = modifier
             .fillMaxHeight()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(role = Role.Tab, onClickLabel = label, onClick = onClick),
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -2788,7 +2999,7 @@ private fun NavPillItem(
                         .align(Alignment.TopEnd)
                         .offset(x = 12.dp, y = (-5).dp)
                         .clip(RoundedCornerShape(50))
-                        .background(if (selected) navSelectedColor(palette) else palette.hairline(0.85f))
+                        .background(badgeFill)
                         .padding(horizontal = 4.dp)
                 ) {
                     Text(
@@ -2796,7 +3007,7 @@ private fun NavPillItem(
                         fontSize = 8.sp,
                         lineHeight = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = palette.onAccent,
+                        color = badgeText,
                         maxLines = 1
                     )
                 }
@@ -2840,7 +3051,7 @@ private fun MatchmakerNavItem(
     Column(
         modifier = modifier
             .fillMaxHeight()
-            .clickable(role = Role.Tab, onClickLabel = "Matchmaker", onClick = onClick),
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -2893,49 +3104,6 @@ fun StarFieldOverlay(modifier: Modifier = Modifier) {
                 color = Color.White.copy(alpha = star[3]),
                 radius = star[2].dp.toPx(),
                 center = Offset(star[0] * size.width, star[1] * size.height)
-            )
-        }
-    }
-}
-
-@Composable
-fun VintageStudyAtmosphereOverlay() {
-    // Subtle espresso-room atmosphere: warm lamp glow, faint vertical grain and a quiet vinyl echo.
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        val glowCenter = Offset(w * 0.14f, h * 0.08f)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0x24E4C98F), Color(0x0DC9A86A), Color.Transparent),
-                center = glowCenter,
-                radius = w * 0.8f
-            ),
-            radius = w * 0.8f,
-            center = glowCenter
-        )
-        val step = 6.dp.toPx()
-        val grainLight = Color.White.copy(alpha = 0.018f)
-        val grainDark = Color.Black.copy(alpha = 0.05f)
-        var x = 0f
-        var i = 0
-        while (x < w) {
-            drawLine(
-                color = if (i % 3 == 0) grainLight else grainDark,
-                start = Offset(x, 0f),
-                end = Offset(x, h),
-                strokeWidth = 1f
-            )
-            x += step
-            i++
-        }
-        val vinylCenter = Offset(w * 0.92f, h * 0.94f)
-        for (r in 40..160 step 20) {
-            drawCircle(
-                color = Color(0x0FE4C98F),
-                radius = r.dp.toPx(),
-                center = vinylCenter,
-                style = Stroke(width = 1.dp.toPx())
             )
         }
     }
@@ -3453,7 +3621,9 @@ private fun DiscoveryFilterPanel(
                 BlindDateMaskButton(palette = palette, on = blindDateAll, onToggle = onToggleBlindDate)
             }
             if (heartfeltBoost) {
-                PillChip(label = "💔 Heartfelt first  ✕", palette = palette, selected = true, onClick = onClearHeartfeltBoost)
+                // v3.5.2: no broken heart here: the Low check-in lifts the same tender books, and the chip names the books,
+                // not the reader's feelings.
+                PillChip(label = "♡ Heartfelt first  ✕", palette = palette, selected = true, onClick = onClearHeartfeltBoost)
             }
             PillChip(label = "↻ New picks", palette = palette, onClick = onNewPicks)
         }
@@ -4420,6 +4590,9 @@ fun StoryCard(palette: ThemePalette, book: BookVolume, modifier: Modifier = Modi
     val sections = remember(shown.id, shown.synopsis) { storySections(shown.synopsis) }
     val tags = remember(book.id) { moodTagsFor(book) }
     val brush = remember(palette) { Brush.linearGradient(listOf(palette.storyCardTop, palette.storyCardBottom)) }
+    // v3.5.2: the small capitals on the cream card, nudged toward the ink so they read on its darker end
+    // (the raw accent was 3.3–4.4 : 1 there in several rooms; this keeps the hue and passes 4.5 : 1).
+    val labelInk = remember(palette) { lerp(palette.storyAccent, palette.storyText, 0.35f) }
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = modifier
@@ -4434,13 +4607,13 @@ fun StoryCard(palette: ThemePalette, book: BookVolume, modifier: Modifier = Modi
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SectionLabel("02 / The story", palette, color = palette.storyAccent)
+            SectionLabel("02 / The story", palette, color = labelInk)
             Text(
                 "SPOILER-FREE",
                 fontSize = 9.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 1.5.sp,
-                color = palette.storyAccent
+                color = labelInk
             )
         }
         StoryPremiseText(
@@ -4450,11 +4623,11 @@ fun StoryCard(palette: ThemePalette, book: BookVolume, modifier: Modifier = Modi
             fetching = SynopsisEnricher.isFetching(book)
         )
         if (sections.pacing.isNotBlank()) {
-            Text("PACING & VIBE", fontSize = 9.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.SemiBold, color = palette.storyAccent)
+            Text("PACING & VIBE", fontSize = 9.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.SemiBold, color = labelInk)
             Text(sections.pacing, fontSize = 12.sp, lineHeight = 18.sp, color = palette.storyText.copy(alpha = 0.85f))
         }
         if (sections.bestFit.isNotBlank()) {
-            Text("BEST FIT", fontSize = 9.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.SemiBold, color = palette.storyAccent)
+            Text("BEST FIT", fontSize = 9.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.SemiBold, color = labelInk)
             Text(sections.bestFit, fontSize = 12.sp, lineHeight = 18.sp, color = palette.storyText.copy(alpha = 0.85f))
         }
         WrapRow {
@@ -5050,7 +5223,7 @@ private fun TasteTurnOffsCard(
         }
         if (nothingMuted) {
             Text(
-                "When the evidence is clear — e.g. 3 skips in a genre you never like, or two books by an author that didn't work — " +
+                "When the evidence is clear — e.g. 3 skips in a genre with no likes yet, or two books by an author that didn't work — " +
                     "I'll show that kind of book less often and list it here so you can undo it. Nothing is ever blocked.",
                 fontSize = 12.sp,
                 lineHeight = 17.sp,
@@ -5080,7 +5253,7 @@ private fun TasteTurnOffsCard(
             }
         }
         if (themes.isNotEmpty()) {
-            TasteChipGroup(title = "Themes you keep passing on (ranked lower)", palette = palette) {
+            TasteChipGroup(title = "Themes passed on more than once (ranked lower)", palette = palette) {
                 themes.forEach { m -> MuteChip(mute = m, palette = palette, onClick = { onUnmute(m) }) }
             }
         }
@@ -5220,8 +5393,12 @@ fun PostCalibrationSearchAndAddTab(
     onAddAndRateBook: (BookVolume, ShelfVibe, Int?) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
+    // v3.5.2: the typed search survives anything that recreates the screen.
+    var query by rememberSaveable { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
+    val searchJob = remember { arrayOfNulls<Job>(1) }
+    val searchToken = remember { arrayOfNulls<Any>(1) }
+    val keyboard = LocalSoftwareKeyboardController.current
     // A long wait turns the flipbook into an hourglass.
     var longSearch by remember { mutableStateOf(false) }
     LaunchedEffect(isSearching) {
@@ -5245,12 +5422,34 @@ fun PostCalibrationSearchAndAddTab(
 
     val combined = remember(localMatches, searchResults) {
         val seenKeys = mutableSetOf<String>()
+        val seenIds = HashSet<String>()
         val out = mutableListOf<BookVolume>()
         (localMatches + searchResults).forEach { b ->
             val key = "${b.title.lowercase().trim()}|${b.author.lowercase().trim()}"
-            if (seenKeys.add(key)) out.add(b)
+            // The list below is keyed by id: a repeated id would crash it.
+            if (seenKeys.add(key) && seenIds.add(b.id)) out.add(b)
         }
         out
+    }
+
+    // v3.5.2: one search at a time (a new one replaces the last), never stuck "searching", and the keyboard's
+    // own Search key works too.
+    fun runSearch() {
+        if (query.isBlank()) return
+        keyboard?.hide()
+        searchJob[0]?.cancel()
+        val asked = query
+        val token = Any()
+        searchToken[0] = token
+        searchJob[0] = scope.launch {
+            isSearching = true
+            try {
+                searchResults = PublicBookSearchService.searchBooks(asked, defaultStyle, 0, 18)
+            } finally {
+                // A replaced search finishes later; only the newest one ends the loader.
+                if (searchToken[0] === token) isSearching = false
+            }
+        }
     }
 
     // v3.4: a phone held sideways keeps the search header to one short block so results have room.
@@ -5297,6 +5496,8 @@ fun PostCalibrationSearchAndAddTab(
                     onValueChange = { query = it },
                     placeholder = { Text("e.g., The Vegetarian, Han Kang, Blake Crouch...", fontSize = 13.sp) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { runSearch() }),
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = palette.primaryText,
@@ -5314,13 +5515,7 @@ fun PostCalibrationSearchAndAddTab(
                 GoldIconButton(
                     icon = Icons.Rounded.Search,
                     contentDescription = "Search books",
-                    onClick = {
-                        scope.launch {
-                            isSearching = true
-                            searchResults = PublicBookSearchService.searchBooks(query, defaultStyle, 0, 18)
-                            isSearching = false
-                        }
-                    },
+                    onClick = { runSearch() },
                     palette = palette
                 )
             }
@@ -5346,6 +5541,9 @@ fun PostCalibrationSearchAndAddTab(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
+                // v3.5.2: with the keyboard up (edge-to-edge does not resize the window) the last results can
+                // still be scrolled above it.
+                contentPadding = WindowInsets.ime.asPaddingValues(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (combined.isEmpty() && !isSearching) {

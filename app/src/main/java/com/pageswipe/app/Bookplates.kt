@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -687,29 +688,32 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
                         maxWidth >= 460.dp -> 3
                         else -> 2
                     }
-                    Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                    // v3.5.2: lazy rows. Two years of weekly plates plus the catalogue is ~150 plates of canvases;
+                    // composing them all at once made the dialog stutter as it opened.
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         sections.forEach { (group, defs) ->
                             if (defs.isNotEmpty()) {
-                                val got = defs.count { it.id in earned }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    SectionLabel(group.label, palette, modifier = Modifier.weight(1f))
-                                    Text(
-                                        if (group == PlateGroup.WEEKLY) "$got kept" else "$got of ${defs.size}",
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Serif,
-                                        fontStyle = FontStyle.Italic,
-                                        color = palette.secondaryText
-                                    )
+                                item(key = "head_" + group.name) {
+                                    val got = defs.count { it.id in earned }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        SectionLabel(group.label, palette, modifier = Modifier.weight(1f))
+                                        Text(
+                                            if (group == PlateGroup.WEEKLY) "$got kept" else "$got of ${defs.size}",
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Serif,
+                                            fontStyle = FontStyle.Italic,
+                                            color = palette.secondaryText
+                                        )
+                                    }
                                 }
-                                defs.chunked(columns).forEach { row ->
+                                val plateRows = defs.chunked(columns)
+                                items(plateRows.size, key = { "row_" + group.name + "_" + it }) { ri ->
+                                    val row = plateRows[ri]
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         row.forEach { def ->
                                             val at = earned[def.id]
@@ -730,12 +734,14 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
                                 }
                             }
                         }
-                        Text(
-                            "Bookplates are worked out from your own shelf, Reading Desk, Morning Edition reading and rooms. A week counts from Monday to Sunday once you read at least a page. Each plate is dated the day Leafwhirl first saw it.",
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
-                            color = palette.secondaryText
-                        )
+                        item(key = "footnote") {
+                            Text(
+                                "Bookplates are worked out from your own shelf, Reading Desk, Morning Edition reading and rooms. A week counts from Monday to Sunday once you read at least a page. Each plate is dated the day Leafwhirl first saw it.",
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                color = palette.secondaryText
+                            )
+                        }
                     }
                 }
             }

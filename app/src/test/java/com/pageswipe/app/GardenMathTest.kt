@@ -241,12 +241,44 @@ class GardenMathTest {
 
     @Test
     fun theBunnyKeepsItsSizeAcrossPosesAndDepth() {
-        // By day the awake bunny is the sitting one; by night the sitting pose matches the sleeping sprite exactly.
+        // One bunny, day and night: the day bunny is unchanged at its spot; asleep it is the same bunny curled up.
         assertEquals(GardenMath.bunnyH(), GardenMath.bunnyH(GardenMath.BUNNY_Y), 0f)
-        assertEquals(GardenMath.bunnyH(0.8f), GardenMath.bunnyAwakeH(0.8f, 0f), 0.00001f)
-        assertEquals(GardenMath.sleepH(0.8f), GardenMath.bunnyAwakeH(0.8f, 1f) * GardenMath.BUNNY_SLEEP_PER_SIT, 0.00001f)
-        assertTrue(GardenMath.bunnyAwakeH(0.6f, 1f) < GardenMath.bunnyAwakeH(0.9f, 1f))
+        assertEquals(0.6f * GardenMath.flowerH(GardenMath.BUNNY_Y), GardenMath.bunnyH(), 0.00001f)
+        assertEquals(GardenMath.BUNNY_SLEEP_PER_SIT * GardenMath.bunnyH(0.8f), GardenMath.sleepH(0.8f), 0.00001f)
         assertTrue(GardenMath.bunnyH(0.6f) < GardenMath.bunnyH(0.9f))
+        assertTrue(GardenMath.sleepH(0.47f) < GardenMath.sleepH(0.75f))
+        // Asleep by the lantern or the bench (further back) it is a little smaller than the day bunny on screen: never
+        // the 2.4x giant of 3.5.1's night pose, never a speck.
+        for (level in intArrayOf(GardenMath.LEVEL_LANTERN, GardenMath.LEVEL_TREE)) {
+            val h = GardenMath.bunnyH(GardenMath.sleepY(level))
+            assertTrue("level $level: $h", h < GardenMath.bunnyH() && h >= 0.85f * GardenMath.bunnyH())
+        }
+        // Beside the first flowers (before the lantern), near the day spot: the same size as by day, give or take.
+        assertEquals(GardenMath.bunnyH(), GardenMath.bunnyH(0.75f), 0.05f * GardenMath.bunnyH())
+        for (i in 0..100) {
+            val y = 0.3f + 0.7f * i / 100f
+            assertTrue(GardenMath.bunnyH(y) > 0f && !GardenMath.bunnyH(y).isNaN())
+        }
+    }
+
+    @Test
+    fun dayAndNightBunnyNeverShowAtOnce() {
+        assertEquals(1f, GardenMath.bunnyDayWeight(0f), 0f)
+        assertEquals(0f, GardenMath.bunnyNightWeight(0f), 0f)
+        assertEquals(0f, GardenMath.bunnyDayWeight(1f), 0f)
+        assertEquals(1f, GardenMath.bunnyNightWeight(1f), 0f)
+        var prevDay = 1f
+        var prevNight = 0f
+        for (i in 0..200) {
+            val n = i / 200f
+            val d = GardenMath.bunnyDayWeight(n)
+            val k = GardenMath.bunnyNightWeight(n)
+            // Through a day <-> night cross-fade one pose fades out before the other fades in: no double bunny.
+            assertTrue("night $n: day $d, night $k", d == 0f || k == 0f)
+            assertTrue(d <= prevDay && k >= prevNight)
+            prevDay = d
+            prevNight = k
+        }
     }
 
     @Test

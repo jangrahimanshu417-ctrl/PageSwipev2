@@ -32,6 +32,15 @@ class WidgetSizingTest {
     }
 
     @Test
+    fun wideAndTallWidgetsHaveAFullSizeBucket() {
+        // RemoteViews(Map) accepts at most 16 sizes.
+        assertTrue(WidgetSizing.DOSE_BUCKETS.size <= 16)
+        assertTrue(WidgetSizing.TONIGHT_BUCKETS.size <= 16)
+        assertTrue(WidgetSizing.DOSE_BUCKETS.any { it[0] >= 400f && WidgetSizing.dosePlan(it[0], it[1]).form == WidgetForm.STANDARD })
+        assertTrue(WidgetSizing.TONIGHT_BUCKETS.any { it[0] >= 400f && WidgetSizing.tonightPlan(it[0], it[1]).form == WidgetForm.STANDARD })
+    }
+
+    @Test
     fun unknownSizesFallBackToTheStandardSlip() {
         assertEquals(WidgetForm.STANDARD, WidgetSizing.dosePlan(0f, 0f).form)
     }

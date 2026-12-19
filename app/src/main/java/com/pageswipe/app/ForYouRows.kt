@@ -196,7 +196,7 @@ object ForYouRowsEngine {
         if (chosen.size < MIN_ITEMS) return null
         return ForYouRow(
             key = "short",
-            title = "Short reads for a busy week",
+            title = "Short reads, whenever suits you",
             subtitle = "Under 300 pages, high match",
             items = chosen.map { r ->
                 val hours = r.book.pages / ReadingDeskLogic.DEFAULT_PAGES_PER_HOUR
@@ -227,7 +227,7 @@ object ForYouRowsEngine {
                     }
                     ForYouRowItem(r.book, r.matchPercent, "Continues ${ref.title}, which you $verb")
                 }
-                r.isNextInSeries -> ForYouRowItem(r.book, r.matchPercent, "Next in a series you loved")
+                r.isNextInSeries -> ForYouRowItem(r.book, r.matchPercent, "Next in a series you rated highly")
                 else -> null
             }
         }.take(MAX_ITEMS)

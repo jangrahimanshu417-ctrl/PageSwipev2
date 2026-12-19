@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -186,7 +187,8 @@ private fun RoomPanel(
         if (!calmMotion) appear.animateTo(1f, tween(220))
     }
     val shape = RoundedCornerShape(20.dp)
-    val glassName = RoomGlass.glassName(view.glass)
+    // Read through a derived name: dragging the dial redraws, and the panel recomposes only when the name changes.
+    val glassName by remember(view) { derivedStateOf { RoomGlass.glassName(view.glass) } }
     val maxH = (LocalConfiguration.current.screenHeightDp - 96).coerceAtLeast(260).dp
 
     fun glideTo(target: Float) {

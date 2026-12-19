@@ -123,7 +123,21 @@ object CoverUrls {
 
 /** The one place cover ImageRequests are built, so display and prefetch share memory and disk cache keys. */
 object CoverRequests {
-    fun build(context: Context, url: String, placeholderKey: String? = null, inMemory: Boolean = true): ImageRequest {
+    /** Prefetch decode bounds: a tile is at most ~140 dp tall, the hero cover at most ~400 dp. */
+    const val PREFETCH_TILE_PX = 512
+    const val PREFETCH_HERO_PX = 1080
+
+    /**
+     * [maxPx] > 0 bounds the decode for a request that has no view to size it (prefetch); without it Coil decodes
+     * the original image, and an Open Library "-L" scan can be thousands of pixels tall.
+     */
+    fun build(
+        context: Context,
+        url: String,
+        placeholderKey: String? = null,
+        inMemory: Boolean = true,
+        maxPx: Int = 0
+    ): ImageRequest {
         val builder = ImageRequest.Builder(context)
             .data(url)
             .memoryCacheKey(MemoryCache.Key(url))
@@ -133,6 +147,8 @@ object CoverRequests {
             // Disk-only warm-up: skip the memory cache and decode tiny, the bytes on disk are what matter.
             builder.memoryCachePolicy(CachePolicy.DISABLED)
             builder.size(64) // kt_check:ignore (ImageRequest.Builder.size, a member)
+        } else if (maxPx > 0) {
+            builder.size(maxPx) // kt_check:ignore (ImageRequest.Builder.size, a member)
         }
         if (placeholderKey != null && placeholderKey != url) builder.placeholderMemoryCacheKey(MemoryCache.Key(placeholderKey))
         return builder.build()
@@ -351,7 +367,8 @@ object CoverPrefetch {
         val loader = app.imageLoader
         for (source in sources) {
             val url = CoverUrls.sized(source, task.large)
-            val result = loader.execute(CoverRequests.build(app, url, null, task.inMemory))
+            val maxPx = if (task.large) CoverRequests.PREFETCH_HERO_PX else CoverRequests.PREFETCH_TILE_PX
+            val result = loader.execute(CoverRequests.build(app, url, null, task.inMemory, maxPx))
             if (result is SuccessResult) {
                 if (source != naturalFirst) CoverMemory.rememberWinner(app, CoverUrls.memoryKey(book), source)
                 return true
@@ -371,7 +388,10 @@ object CoverPrefetch {
         val job: Deferred<String?> = synchronized(lock) {
             lookups.getOrPut(isbn) {
                 scope.async {
-                    val id: Long? = runCatching { lookupCoverId(isbn) }.getOrNull()
+                    val outcome = runCatching { lookupCoverId(isbn) }
+                    // Offline, a timeout or a rate limit is not an answer: forget it so a later look can retry.
+                    if (outcome.isFailure) synchronized(lock) { lookups.remove(isbn) }
+                    val id: Long? = outcome.getOrNull()
                     if (id != null && id > 0L) CoverUrls.idSource(id) else null
                 }
             }
@@ -390,7 +410,10 @@ object CoverPrefetch {
             setRequestProperty("Accept", "application/json")
         }
         try {
-            if (conn.responseCode !in 200..299) return null
+            val code = conn.responseCode
+            // 404 = no such edition (a real answer); anything else that is not 2xx is a transient failure.
+            if (code == 404) return null
+            if (code !in 200..299) throw java.io.IOException("HTTP $code")
             val body = conn.inputStream.use { it.readBytes().decodeToString() }
             val covers = JSONObject(body).optJSONArray("covers") ?: return null
             for (i in 0 until covers.length()) {

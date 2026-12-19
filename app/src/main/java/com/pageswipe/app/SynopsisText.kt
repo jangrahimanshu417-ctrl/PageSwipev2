@@ -36,13 +36,24 @@ object SynopsisText {
     private val SENTENCE_SPLIT = Regex("""(?<=[.!?])\s+""")
     private val TEMPLATE_PAGE_LINE = Regex("""^.{1,200}\sby\s.{1,120}\sis an?\s\d+-page\s.+\.$""")
 
-    private val NAMED_ENTITIES = listOf(
-        "&nbsp;" to " ", "&amp;" to "&", "&quot;" to "\"", "&apos;" to "'", "&#39;" to "'",
+    // "&amp;" is decoded last so an escaped entity ("&amp;lt;") stays literal text instead of being decoded twice.
+    private val SYMBOL_ENTITIES = listOf(
+        "&nbsp;" to " ", "&quot;" to "\"", "&apos;" to "'",
         "&lt;" to "<", "&gt;" to ">", "&mdash;" to "—", "&ndash;" to "–", "&hellip;" to "…",
-        "&rsquo;" to "’", "&lsquo;" to "‘", "&rdquo;" to "”", "&ldquo;" to "“", "&eacute;" to "é",
-        "&egrave;" to "è", "&ouml;" to "ö", "&uuml;" to "ü", "&auml;" to "ä", "&ntilde;" to "ñ",
-        "&ccedil;" to "ç", "&copy;" to "©", "&reg;" to "®", "&trade;" to "™", "&bull;" to "•"
+        "&rsquo;" to "’", "&lsquo;" to "‘", "&rdquo;" to "”", "&ldquo;" to "“",
+        "&copy;" to "©", "&reg;" to "®", "&trade;" to "™", "&bull;" to "•", "&middot;" to "·",
+        "&laquo;" to "«", "&raquo;" to "»", "&ensp;" to " ", "&emsp;" to " ", "&thinsp;" to " ", "&shy;" to ""
     )
+
+    /** Letter entities are case-sensitive ("&Eacute;" is É, "&eacute;" is é). */
+    private val LETTER_ENTITIES = listOf(
+        "&eacute;" to "é", "&Eacute;" to "É", "&egrave;" to "è", "&Egrave;" to "È", "&aacute;" to "á",
+        "&Aacute;" to "Á", "&agrave;" to "à", "&iacute;" to "í", "&oacute;" to "ó", "&uacute;" to "ú",
+        "&ouml;" to "ö", "&Ouml;" to "Ö", "&uuml;" to "ü", "&Uuml;" to "Ü", "&auml;" to "ä", "&Auml;" to "Ä",
+        "&ntilde;" to "ñ", "&ccedil;" to "ç", "&szlig;" to "ß", "&ecirc;" to "ê", "&ocirc;" to "ô"
+    )
+
+    private val BLOCK_TAG = Regex("""(?i)<\s*/?\s*(p|div|li|ul|ol|h[1-6]|blockquote|tr|td)(\s[^>]*)?/?>""")
 
     /** Phrases the app itself writes into placeholder stories (enrichSynopsis inputs and import paths). */
     private val TEMPLATE_PHRASES = listOf(
@@ -172,16 +183,33 @@ object SynopsisText {
     // ------------------------------------------------------------------ cleaning online text
 
     fun decodeEntities(raw: String): String {
+        if (raw.indexOf('&') < 0) return raw
         var t = raw
-        for ((k, v) in NAMED_ENTITIES) t = t.replace(k, v, ignoreCase = true)
+        for ((k, v) in SYMBOL_ENTITIES) t = t.replace(k, v, ignoreCase = true)
+        for ((k, v) in LETTER_ENTITIES) t = t.replace(k, v)
         t = NUMERIC_ENTITY.replace(t) { m -> codePointText(m.groupValues[1].toIntOrNull()) }
         t = HEX_ENTITY.replace(t) { m -> codePointText(m.groupValues[1].toIntOrNull(16)) }
-        return t
+        return t.replace("&amp;", "&", ignoreCase = true)
     }
 
     private fun codePointText(code: Int?): String {
         if (code == null || code < 32 || !Character.isValidCodePoint(code)) return " "
+        // A lone surrogate is not a character and would render as a broken glyph.
+        if (code in 0xD800..0xDFFF) return " "
         return StringBuilder().appendCodePoint(code).toString()
+    }
+
+    /**
+     * At most [maxChars] chars of [text] without splitting a surrogate pair (an emoji or a rare letter)
+     * or leaving a dangling zero-width joiner from an emoji sequence.
+     */
+    fun safeTake(text: String, maxChars: Int): String {
+        if (maxChars <= 0) return ""
+        if (text.length <= maxChars) return text
+        var end = maxChars
+        if (Character.isHighSurrogate(text[end - 1]) && Character.isLowSurrogate(text[end])) end -= 1
+        while (end > 0 && text[end - 1] == '\u200D') end -= 1
+        return text.substring(0, end)
     }
 
     /** Google Books descriptions are simple HTML (p, br, b, i) with entities. */
@@ -189,7 +217,7 @@ object SynopsisText {
         if (raw.isBlank()) return ""
         val noTags = raw
             .replace(Regex("""(?i)<\s*br\s*/?>"""), " ")
-            .replace(Regex("""(?i)</\s*p\s*>"""), " ")
+            .replace(BLOCK_TAG, " ")
             .replace(TAG, "")
         return decodeEntities(noTags).replace(WS, " ").trim()
     }
@@ -228,7 +256,7 @@ object SynopsisText {
             sb.append(next)
         }
         if (sb.length >= maxChars / 3) return sb.toString().trim()
-        val cut = t.take(maxChars)
+        val cut = safeTake(t, maxChars)
         val space = cut.lastIndexOf(' ')
         return (if (space > maxChars / 2) cut.take(space) else cut).trimEnd(',', ';', ':', ' ') + "…"
     }
