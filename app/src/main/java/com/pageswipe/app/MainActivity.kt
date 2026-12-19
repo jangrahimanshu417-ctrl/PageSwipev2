@@ -14,9 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -176,7 +174,6 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Future
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -603,6 +600,10 @@ fun PageSwipeV14App(
     }
     // v3.2: the cold-start "Lamp-lit aisle" opening, drawn over the app while it loads underneath.
     var openingActive by remember { mutableStateOf(showOpening) }
+    // v3.6 Pip's tour (PipTour.kt): his welcome question comes right after the opening; the other first-run popups
+    // (mood check-in, Morning Edition, bookplate reveals, the rooms banner) wait until it is answered and any tour ends.
+    val pipTour = rememberPipTourState()
+    val pipQuiet = pipTour.isQuiet
     // The app was left open overnight and brought back: that is the day's first open too.
     val appLifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(appLifecycleOwner) {
@@ -902,6 +903,9 @@ fun PageSwipeV14App(
     // v3.2: the room underneath rests (no sensor, no life clock) while the cold-start opening covers it.
     val tilt = rememberTiltState(enabled = !calmMotion && tiltWanted && !openingActive)
     val roomCovered = corridorOpen || yearOpen || platesOpen || tasteMatchOpen
+    // v3.6: windows of the app's own over the screen; Pip's question and hints wait for them to close.
+    val pipCovered = roomCovered || reminderOpen || focusOpen || quickReadOpen || quoteCardOpen ||
+        alreadyReadDialogBook != null || finishedWantBookPrompt != null
     val lifeClock = rememberLifeClock(
         running = !calmMotion && !roomCovered && !openingActive && (visualTheme.isRoomTheme || seasonDecor?.animated == true)
     )
@@ -1312,7 +1316,8 @@ fun PageSwipeV14App(
         LocalRoomEffects provides roomEffects,
         LocalTilt provides tiltOrNull,
         LocalRoomView provides roomView,
-        LocalReadingWpm provides ReadingSpeed.wpm(extras)
+        LocalReadingWpm provides ReadingSpeed.wpm(extras),
+        LocalPipTour provides pipTour
     ) {
     MaterialTheme(colorScheme = colorScheme, typography = roomTypography) {
         Box(
@@ -1320,6 +1325,8 @@ fun PageSwipeV14App(
                 .fillMaxSize()
                 .background(palette.outerBackdrop)
                 .roomTapToEnter(roomTour)
+                // v3.6: while Pip's question or tour is up, TalkBack reaches only Pip (PipTour.kt).
+                .pipHiddenFromAccessibility(pipTour)
         ) {
             if (visualTheme == AppVisualTheme.AMOLED_STARS) {
                 StarFieldOverlay()
@@ -1571,7 +1578,9 @@ fun PageSwipeV14App(
                                         } else {
                                             "Calm motion off: the room comes alive again."
                                         }
-                                    }
+                                    },
+                                    // v3.6: replay Pip's tour (hints come back on too).
+                                    onPipTour = { pipTour.startTour() }
                                 ),
                                 lamp = if (visualTheme.isRoomTheme) brassLamp else null,
                                 compact = shortLandscape
@@ -1585,7 +1594,8 @@ fun PageSwipeV14App(
                                     activeTab = activeTab,
                                     onSelectTab = { activeTab = it },
                                     forYouCount = recommendations.size,
-                                    shelfCount = wantList.size
+                                    shelfCount = wantList.size,
+                                    modifier = Modifier.pipTarget(PipTargets.BAR)
                                 )
                             }
                             Box(
@@ -1903,7 +1913,7 @@ fun PageSwipeV14App(
 
                                 // v2.6 one-time hint: the new rooms and where to find them.
                                 androidx.compose.animation.AnimatedVisibility(
-                                    visible = !extras.corridorHintSeen && !corridorOpen,
+                                    visible = !extras.corridorHintSeen && !corridorOpen && pipQuiet,
                                     modifier = Modifier
                                         .align(Alignment.TopCenter)
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1924,7 +1934,7 @@ fun PageSwipeV14App(
                                 }
 
                                 androidx.compose.animation.AnimatedVisibility(
-                                    visible = moodCheckInVisible,
+                                    visible = moodCheckInVisible && pipQuiet,
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1948,6 +1958,12 @@ fun PageSwipeV14App(
                                     visible = activeTab == AppTabs.FOR_YOU && !roomCovered && !openingActive,
                                     onReadingLogged = { words, millis -> learnReadingSpeed(words, millis) },
                                     modifier = Modifier.align(Alignment.BottomStart)
+                                )
+
+                                // v3.6: Pip's one-time hint the first time the Pharmacy, Matchmaker or Reading DNA opens.
+                                PipHintLayer(
+                                    id = PipHints.forTab(activeTab),
+                                    ready = !pipCovered && !morningOpen && !openingActive && !(moodCheckInVisible && pipQuiet)
                                 )
                             }
                             }
@@ -1999,6 +2015,15 @@ fun PageSwipeV14App(
             LeafwhirlOpeningOverlay(calmMotion = calmMotion, onFinished = { openingActive = false })
         }
 
+        // v3.6 Pip's welcome question and tour (PipTour.kt), over the whole window once the opening has gone.
+        PipTourHost(
+            state = pipTour,
+            palette = palette,
+            calmMotion = calmMotion,
+            blocked = openingActive || pipCovered,
+            onShowForYou = { activeTab = AppTabs.FOR_YOU }
+        )
+
         if (yearOpen) {
             YearInBooksDialog(palette = palette, stats = yearStats, onDismiss = { yearOpen = false })
         }
@@ -2042,7 +2067,7 @@ fun PageSwipeV14App(
         val revealBatch = extras.plateLedger.revealQueue.firstOrNull()
         if (revealBatch != null && plateRevealsReady > 0 && !corridorOpen && !yearOpen && !platesOpen && !tasteMatchOpen && !reminderOpen &&
             alreadyReadDialogBook == null && finishedWantBookPrompt == null && !quoteCardOpen &&
-            !morningOpen && !focusOpen && !quickReadOpen && !openingActive
+            !morningOpen && !focusOpen && !quickReadOpen && !openingActive && pipQuiet
         ) {
             BookplateEnvelopeReveal(
                 palette = palette,
@@ -2131,7 +2156,7 @@ fun PageSwipeV14App(
         }
 
         // v2.7 Morning Edition: the day's front page, over the room.
-        if (morningOpen && !openingActive) {
+        if (morningOpen && !openingActive && pipQuiet) {
             MorningEditionDialog(
                 palette = palette,
                 calmMotion = calmMotion,
@@ -2356,7 +2381,9 @@ class ReadingRoomMenu(
     val discoveryAdventure: Float = 0.3f,
     val onDiscoveryMix: ((Float) -> Unit)? = null,
     // v3.0: Add Books left the bottom bar; it is also here in the menu.
-    val onAddBooks: (() -> Unit)? = null
+    val onAddBooks: (() -> Unit)? = null,
+    // v3.6: "Take the tour with Pip" (PipTour.kt).
+    val onPipTour: (() -> Unit)? = null
 )
 
 @Composable
@@ -2385,6 +2412,7 @@ private fun TopBarActions(
         Box {
             Box(
                 modifier = Modifier
+                    .pipTarget(PipTargets.SETTINGS)
                     .size(TopBarButtonSize)
                     .clip(CircleShape)
                     .background(palette.cardSurface)
@@ -2681,6 +2709,18 @@ private fun TopBarActions(
                             if (roomMenu.calmMotionOn) Icon(Icons.Rounded.Check, contentDescription = "On", tint = palette.accentGold)
                         }
                     )
+                    // v3.6: Pip's tour, any time (PipTour.kt).
+                    val pipTourStart = roomMenu.onPipTour
+                    if (pipTourStart != null) {
+                        DropdownMenuItem(
+                            text = { Text("Take the tour with Pip", fontSize = 14.sp, color = palette.primaryText) },
+                            onClick = {
+                                menuOpen = false
+                                pipTourStart()
+                            },
+                            leadingIcon = { PipMenuIcon() }
+                        )
+                    }
                     HorizontalDivider(
                         color = palette.hairline(0.25f),
                         modifier = Modifier.padding(vertical = 4.dp)
@@ -2760,7 +2800,9 @@ fun StudioBottomBar(
                     onSelectTab = onSelectTab,
                     forYouCount = forYouCount,
                     shelfCount = shelfCount,
-                    modifier = Modifier.weight(1.7f)
+                    modifier = Modifier
+                        .weight(1.7f)
+                        .pipTarget(PipTargets.BAR)
                 )
 
                 Column(
@@ -2796,6 +2838,7 @@ fun StudioBottomBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 10.dp, end = 10.dp, top = 14.dp, bottom = 8.dp)
+                    .pipTarget(PipTargets.BAR)
             )
         }
     }
@@ -3242,7 +3285,8 @@ fun MatchmakerTab(
             palette = palette,
             isUnfolded = isUnfolded,
             book = pick,
-            nextBook = pool.firstOrNull { it.id != pick.id },
+            // The next pick is drawn at random (OnePickMatchmaker.choose), so no card waits underneath here.
+            nextBook = null,
             matchLabel = "One pick • ${pick.pacingCategory().shortTag}",
             reason = OnePickMatchmaker.reason(pick, pace, tasteProfile),
             isNextInSeries = false,
@@ -3553,6 +3597,9 @@ fun ForYouRecommendationsTab(
                         hideNextTitle = hideNextTitle,
                         pageCurl = pageCurl,
                         calmMotion = calmMotion,
+                        // v3.6: the next card waits underneath the swipe card exactly as it will look on top.
+                        nextMatchLabel = next?.let { TasteEngine.matchLabel(it.matchPercent, tasteProfile) },
+                        nextIsNextInSeries = next?.isNextInSeries == true,
                         extraContent = {
                             ForYouRowsSection(
                                 rows = rows,
@@ -3690,8 +3737,17 @@ fun BookDiscoveryLayout(
     hideNextTitle: Boolean = false,
     pageCurl: Boolean = false,
     calmMotion: Boolean = false,
+    nextMatchLabel: String? = null,
+    nextIsNextInSeries: Boolean = false,
     extraContent: @Composable ColumnScope.() -> Unit = {}
 ) {
+    // v3.6: Want to Read / Not interested fly the card off exactly like a swipe (then call the same callbacks);
+    // a tap while a card is already flying is ignored, so a swipe is never committed twice.
+    val heroSwipe = remember { HeroSwipeController() }
+    val wantViaCard: () -> Unit = { if (!heroSwipe.swipe(true)) onWantToRead() }
+    val passViaCard: () -> Unit = { if (!heroSwipe.swipe(false)) onNotInterested() }
+    // Already Read on a card that is already flying off for a swipe would act on the same book twice.
+    val alreadyViaCard: () -> Unit = { if (!heroSwipe.isFlying()) onAlreadyRead() }
     // A wrapped blind date keeps its secrets in the dossier too (the match reason can name the author).
     val isWrapped = blind?.wrapped == true
     val shownReason = if (isWrapped) BlindDate.wrappedReason(matchLabel.substringBefore(" · ").let { if (it.endsWith("match")) it else "$it match" }) else reason
@@ -3718,6 +3774,7 @@ fun BookDiscoveryLayout(
             ) {
                 SwipeableBookHero(
                     palette = palette,
+                    modifier = Modifier.pipTarget(PipTargets.CARD),
                     isUnfolded = false,
                     book = book,
                     nextBook = nextBook,
@@ -3730,13 +3787,16 @@ fun BookDiscoveryLayout(
                     hideNextTitle = hideNextTitle,
                     pageCurl = pageCurl,
                     calmMotion = calmMotion,
-                    compact = true
+                    compact = true,
+                    nextMatchLabel = nextMatchLabel,
+                    nextIsNextInSeries = nextIsNextInSeries,
+                    swipeController = heroSwipe
                 )
                 ThreeOptionActionButtons(
                     palette = palette,
-                    onNotInterested = onNotInterested,
-                    onAlreadyRead = onAlreadyRead,
-                    onWantToRead = onWantToRead,
+                    onNotInterested = passViaCard,
+                    onAlreadyRead = alreadyViaCard,
+                    onWantToRead = wantViaCard,
                     height = 48.dp
                 )
             }
@@ -3792,6 +3852,7 @@ fun BookDiscoveryLayout(
                 topContent()
                 SwipeableBookHero(
                     palette = palette,
+                    modifier = Modifier.pipTarget(PipTargets.CARD),
                     isUnfolded = true,
                     book = book,
                     nextBook = nextBook,
@@ -3803,13 +3864,16 @@ fun BookDiscoveryLayout(
                     onUnwrapped = onUnwrapped,
                     hideNextTitle = hideNextTitle,
                     pageCurl = pageCurl,
-                    calmMotion = calmMotion
+                    calmMotion = calmMotion,
+                    nextMatchLabel = nextMatchLabel,
+                    nextIsNextInSeries = nextIsNextInSeries,
+                    swipeController = heroSwipe
                 )
                 ThreeOptionActionButtons(
                     palette = palette,
-                    onNotInterested = onNotInterested,
-                    onAlreadyRead = onAlreadyRead,
-                    onWantToRead = onWantToRead
+                    onNotInterested = passViaCard,
+                    onAlreadyRead = alreadyViaCard,
+                    onWantToRead = wantViaCard
                 )
                 belowActions()
             }
@@ -3883,6 +3947,7 @@ fun BookDiscoveryLayout(
                 topContent()
                 SwipeableBookHero(
                     palette = palette,
+                    modifier = Modifier.pipTarget(PipTargets.CARD),
                     isUnfolded = false,
                     book = book,
                     nextBook = nextBook,
@@ -3894,13 +3959,16 @@ fun BookDiscoveryLayout(
                     onUnwrapped = onUnwrapped,
                     hideNextTitle = hideNextTitle,
                     pageCurl = pageCurl,
-                    calmMotion = calmMotion
+                    calmMotion = calmMotion,
+                    nextMatchLabel = nextMatchLabel,
+                    nextIsNextInSeries = nextIsNextInSeries,
+                    swipeController = heroSwipe
                 )
                 ThreeOptionActionButtons(
                     palette = palette,
-                    onNotInterested = onNotInterested,
-                    onAlreadyRead = onAlreadyRead,
-                    onWantToRead = onWantToRead
+                    onNotInterested = passViaCard,
+                    onAlreadyRead = alreadyViaCard,
+                    onWantToRead = wantViaCard
                 )
                 belowActions()
                 Spacer(Modifier.height(4.dp))
@@ -3957,21 +4025,68 @@ private fun pageCurlProgress(x: Float): Float = (abs(x) / 700f).coerceIn(0f, 1f)
 
 // Swipe-card exit hand-off: slots of the card's exit array and its modes.
 private const val HERO_EXIT_MODE = 0
+/** Offset at release. */
 private const val HERO_EXIT_X = 1
-private const val HERO_EXIT_V = 2
-private const val HERO_EXIT_SLOTS = 3
+/** Offset the exit animation ends at. */
+private const val HERO_EXIT_TARGET = 2
+/** How far the next card had risen (0..1) at release. */
+private const val HERO_EXIT_UNDER = 3
+private const val HERO_EXIT_SLOTS = 4
 private const val HERO_EXIT_NONE = 0f
-/** Left swipe: the card drifts down and away like a leaf. */
+/** Left swipe: the card flies off to the left, sinking a little like a leaf. */
 private const val HERO_EXIT_DRIFT = 1f
-/** Right swipe: the cover lifts off to the shelf while the card glides on and fades. */
+/** Right swipe: the cover lifts off to the shelf while the card flies on and fades. */
 private const val HERO_EXIT_GLIDE = 2f
-/** Calm motion: a quick fade in place. */
+/** Calm motion: a short slide that fades in place. */
 private const val HERO_EXIT_FADE = 3f
-private const val HERO_DRIFT_MILLIS = 680
-private const val HERO_GLIDE_MILLIS = 320
-private const val HERO_CALM_FADE_MILLIS = 200
 /** How long the card keeps its own cover under the fading-in flight before hiding it. */
 private const val HERO_COVER_HANDOFF_MILLIS = 50L
+
+// Swipe-card feel (v3.6). Distances are shares of the card's measured width, never fixed pixels.
+/** A release past this share of the card's width commits the swipe (page-curl rooms keep PAGE_CURL_COMMIT_PX). */
+private const val HERO_COMMIT_FRACTION = 0.3f
+/** A release faster than this (dp/s) commits the swipe in the flick's direction, however short the drag. */
+private const val HERO_FLICK_VELOCITY_DP = 1000f
+/** The exit carries the card this many card widths from rest (out of its column), fading as it goes. */
+private const val HERO_FLY_DISTANCE_FRACTION = 1.3f
+/** The fly-off takes about this multiple of (distance / release speed), clamped to the range below. */
+private const val HERO_FLY_TIME_FACTOR = 1.6f
+private const val HERO_FLY_MIN_MILLIS = 170
+private const val HERO_FLY_MAX_MILLIS = 340
+/** End slope of the fly-off curve: still moving as it fades out, never parking in view. */
+private const val HERO_FLY_END_SLOPE = 0.6f
+/** Calm motion: a short, non-bouncy slide and fade. */
+private const val HERO_CALM_EXIT_MILLIS = 200
+private const val HERO_CALM_TRAVEL_FRACTION = 0.12f
+/** Snap-back when released short: a soft spring that starts at the release velocity. */
+private const val HERO_SETTLE_DAMPING = 0.75f
+private val HERO_SETTLE_STIFFNESS: Float = Spring.StiffnessMediumLow
+/** Tilt (degrees) per card width of travel, and its cap; the 3D turn (rotationY) is gentler still. */
+private const val HERO_TILT_DEGREES = 10f
+private const val HERO_TILT_MAX_DEGREES = 12f
+private const val HERO_TURN_DEGREES = 8f
+/** The next card waits underneath at this scale, slightly lowered, and rises to 1 as the top card leaves. */
+private const val HERO_UNDER_SCALE = 0.94f
+private const val HERO_UNDER_LIFT_DP = 10f
+/** Drag (share of width) at which the next card would be fully risen; the exit always completes the rise. */
+private const val HERO_UNDER_FULL_FRACTION = 0.6f
+private const val HERO_UNDER_FULL_FRACTION_CURL = 0.25f
+/**
+ * The next card stays invisible until the top card has moved this share of its way off (its width; page curl:
+ * the full turn), then fades in (smoothstep) to exactly 1 once the top card has left: never a double image.
+ */
+private const val HERO_UNDER_REVEAL_START = 0.38f
+/** Page curl before the sheet has been measured: a full turn is roughly this many card widths. */
+private const val HERO_UNDER_CURL_TURN_WIDTHS = 1.8f
+/** The next card is composed this long after the deck changes, so the swap frame itself stays light. */
+private const val HERO_UNDER_COMPOSE_DELAY_MILLIS = 160L
+/** Hint badges fade in from this share of the width, over the following share. */
+private const val HERO_HINT_START_FRACTION = 0.04f
+private const val HERO_HINT_RAMP_FRACTION = 0.18f
+/** Only until the card has been measured (zero width on the first frame). */
+private const val HERO_FALLBACK_WIDTH_PX = 1080f
+/** If a committed swipe did not replace the card by then, the card comes back instead of staying invisible. */
+private const val HERO_STUCK_RESET_MILLIS = 1500L
 
 @Composable
 fun SwipeableBookHero(
@@ -3990,42 +4105,45 @@ fun SwipeableBookHero(
     pageCurl: Boolean = false,
     calmMotion: Boolean = false,
     // v3.4: phone held sideways: a smaller cover beside the title block, so card and actions fit without scrolling.
-    compact: Boolean = false
+    compact: Boolean = false,
+    // v3.6: the next card's own chip line, so it can wait underneath exactly as it will look on top.
+    nextMatchLabel: String? = null,
+    nextIsNextInSeries: Boolean = false,
+    // v3.6: lets the Want to Read / Not interested buttons fly the card off like a swipe.
+    swipeController: HeroSwipeController? = null
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val landing = LocalSwipeLanding.current
-    val offsetX = remember(book.id) { Animatable(0f) }
-    // Exit after a committed swipe (0..1): the card itself carries on from exactly where it was released.
-    val exitProgress = remember(book.id) { Animatable(0f) }
-    // Exit mode, release offset and release velocity (plain array: read by the layer, no recomposition).
+    // v3.6: the card's offset is written in the pointer callback itself (same frame as the finger) and read only
+    // inside graphicsLayer / draw lambdas, so a drag never recomposes the card.
+    val motion = remember(book.id) { HeroSwipeMotion() }
+    // Exit mode, release offset, exit target and the next card's rise at release (plain array: read by the
+    // layers, no recomposition). The exit itself is one animation of the offset.
     val exitState = remember(book.id) { FloatArray(HERO_EXIT_SLOTS) }
-    // Set once a swipe commits: later drags are ignored so the exit and its callback always run to the end.
+    // Set once a swipe commits: later drags, flicks and button taps are ignored so the exit and its callback run once.
     val exitLock = remember(book.id) { booleanArrayOf(false) }
-    // Release velocity: fed with the summed horizontal drag (the card moves with the finger).
+    // Release velocity: fed with the summed horizontal drag, in the card's untransformed (screen-aligned) space.
     val dragVelocity = remember(book.id) { VelocityTracker() }
     val dragSum = remember(book.id) { FloatArray(1) }
+    // The first move after touch slop also carries the slop itself, so the card stays under the finger (1:1).
+    val firstMove = remember(book.id) { booleanArrayOf(false) }
+    // The card's measured width (px): thresholds and travel are shares of it (phone, foldable pane, tablet).
+    val cardWidth = remember { FloatArray(1) }
+    val currentBookId = rememberUpdatedState(book.id)
     // Haptic tick state for the page curl (plain array: no recomposition while dragging).
     val curlTicked = remember(book.id) { booleanArrayOf(false) }
     // Page curl: sheet size, grab point, vertical finger travel and completion distance (see PageCurl.kt).
     val curlState = remember(book.id) { FloatArray(CURL_SLOTS) }
     val curlGeometry = remember { PageCurlGeometry() }
     // The cover box's coordinates: a right swipe lifts the cover out of the card from exactly where it is.
-    val coverCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    // v3.6: kept per book, so the card that rises from underneath already knows where its cover is.
+    val coverCoords = remember { HashMap<String, LayoutCoordinates>(4) }
     var coverDeparted by remember(book.id) { mutableStateOf(false) }
     // v2.8.1: tapping the cover opens the book (BookOpening.kt) from exactly where the cover sits.
     var coverOpening by remember(book.id) { mutableStateOf(false) }
     var coverOrigin by remember(book.id) { mutableStateOf<Rect?>(null) }
     val coverToScreen = rememberScreenRectOf()
-    val swipeHint by remember(book.id) {
-        derivedStateOf {
-            when {
-                offsetX.value > 30f -> 1
-                offsetX.value < -30f -> -1
-                else -> 0
-            }
-        }
-    }
     val curlPaper = palette.pageSurface
     val curlPaperBack = remember(palette) { lerp(palette.storyCardTop, palette.pageSurface, 0.25f) }
 
@@ -4046,21 +4164,100 @@ fun SwipeableBookHero(
         }
     }
 
+    /** The card's measured width; a fallback until the first measure (never zero or NaN). */
+    fun cardWidthPx(): Float {
+        val w = cardWidth[0]
+        return if (w.isFinite() && w > 1f) w else HERO_FALLBACK_WIDTH_PX
+    }
+
+    /** How far the next card has risen from underneath (0..1); read by layers only. */
+    fun underProgress(): Float {
+        val w = cardWidthPx()
+        val x = motion.offset
+        val full = w * (if (pageCurl) HERO_UNDER_FULL_FRACTION_CURL else HERO_UNDER_FULL_FRACTION)
+        val dragged = (abs(x) / full).coerceIn(0f, 1f)
+        if (exitState[HERO_EXIT_MODE] == HERO_EXIT_NONE) return if (dragged.isFinite()) dragged else 0f
+        // During the exit the rise completes exactly as the card leaves, so the next card is in place at the swap.
+        val x0 = exitState[HERO_EXIT_X]
+        val span = abs(exitState[HERO_EXIT_TARGET] - x0).coerceAtLeast(1f)
+        val done = (abs(x - x0) / span).coerceIn(0f, 1f)
+        val p0 = exitState[HERO_EXIT_UNDER]
+        val p = p0 + (1f - p0) * done
+        return if (p.isFinite()) p.coerceIn(0f, 1f) else 1f
+    }
+
+    /** Share of the exit travelled (0..1); 0 while the card is held or settling. */
+    fun exitFraction(): Float {
+        if (exitState[HERO_EXIT_MODE] == HERO_EXIT_NONE) return 0f
+        val x0 = exitState[HERO_EXIT_X]
+        val span = abs(exitState[HERO_EXIT_TARGET] - x0).coerceAtLeast(1f)
+        val f = abs(motion.offset - x0) / span
+        return if (f.isFinite()) f.coerceIn(0f, 1f) else 1f
+    }
+
+    /**
+     * The next card's opacity (0..1): 0 at rest and while the top card still covers most of it (the card has no
+     * opaque backing, so anything more would show as a double image), smoothstepping to exactly 1 once the top
+     * card has left. Calm motion: hidden until the very end of the exit (the frame the top card is gone).
+     */
+    fun underAlpha(): Float {
+        val exiting = exitState[HERO_EXIT_MODE] != HERO_EXIT_NONE
+        if (calmMotion) return if (exiting && exitFraction() >= 0.999f) 1f else 0f
+        val x = motion.offset
+        var full = if (pageCurl) {
+            val turn = pageCurlCompletionDistance(
+                width = curlState[CURL_W],
+                height = curlState[CURL_H],
+                movingRight = x >= 0f,
+                grabY = curlState[CURL_GRAB_Y],
+                dragY = curlState[CURL_DRAG_Y]
+            )
+            if (turn > 1f) turn else cardWidthPx() * HERO_UNDER_CURL_TURN_WIDTHS
+        } else {
+            cardWidthPx()
+        }
+        // During the exit the card always reaches full opacity by the exit's end (|x| = |target| there).
+        if (exiting) full = minOf(full, abs(exitState[HERO_EXIT_TARGET]).coerceAtLeast(1f))
+        val t = (abs(x) / full - HERO_UNDER_REVEAL_START) / (1f - HERO_UNDER_REVEAL_START)
+        if (!t.isFinite()) return if (exiting) 1f else 0f
+        val c = t.coerceIn(0f, 1f)
+        return c * c * (3f - 2f * c)
+    }
+
+    /** Hint badge strength (0..1) for one direction, from how far the card is held that way. */
+    fun hintVisibility(positive: Boolean): Float {
+        val w = cardWidthPx()
+        val toward = if (positive) motion.offset else -motion.offset
+        val v = (toward - w * HERO_HINT_START_FRACTION) / (w * HERO_HINT_RAMP_FRACTION)
+        return if (v.isFinite()) v.coerceIn(0f, 1f) else 0f
+    }
+
     fun settleBack(velocityX: Float) {
-        scope.launch {
-            if (pageCurl) {
-                // A stiff page lies back down firmly: critically damped, no wobble, never past flat.
-                offsetX.animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = PAGE_CURL_SETTLE_STIFFNESS
-                    ),
-                    initialVelocity = pageCurlSettleVelocity(offsetX.value, velocityX)
-                )
-            } else {
-                offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
-            }
+        val v = if (velocityX.isFinite()) velocityX else 0f
+        if (pageCurl) {
+            // A stiff page lies back down firmly: critically damped, no wobble, never past flat.
+            motion.launchTo(
+                scope = scope,
+                target = 0f,
+                initialVelocity = pageCurlSettleVelocity(motion.offset, v),
+                spec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = PAGE_CURL_SETTLE_STIFFNESS)
+            )
+        } else if (calmMotion) {
+            // Calm motion: straight home, no overshoot (so no tilt past upright).
+            motion.launchTo(
+                scope = scope,
+                target = 0f,
+                initialVelocity = v,
+                spec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+            )
+        } else {
+            // A soft spring that starts at the release speed: a short, gentle settle instead of a hard stop.
+            motion.launchTo(
+                scope = scope,
+                target = 0f,
+                initialVelocity = v,
+                spec = spring(dampingRatio = HERO_SETTLE_DAMPING, stiffness = HERO_SETTLE_STIFFNESS)
+            )
         }
     }
 
@@ -4079,7 +4276,8 @@ fun SwipeableBookHero(
                 return if (right) end else -end
             }
         }
-        return if (right) 1450f else -1450f
+        val far = cardWidthPx() * HERO_FLY_DISTANCE_FRACTION
+        return if (right) far else -far
     }
 
     /**
@@ -4089,7 +4287,7 @@ fun SwipeableBookHero(
      */
     fun departCover(velocityX: Float) {
         val target = landing ?: return
-        val coords = coverCoords[0] ?: return
+        val coords = coverCoords[book.id] ?: return
         if (!coords.isAttached) return
         val w = coords.size.width.toFloat()
         val h = coords.size.height.toFloat()
@@ -4120,46 +4318,86 @@ fun SwipeableBookHero(
     }
 
     /**
-     * Carries a committed swipe through to its end, starting from the card's state at release.
-     * Left: the card drifts away like a leaf (or, in page-curl rooms, the completed turn is the exit).
-     * Right: the cover departs for the shelf while the card glides on and fades (or the page turns).
-     * Calm motion: a quick fade in place. The card never vanishes and reappears.
+     * Carries a committed swipe through to its end with ONE animation of the offset: from exactly where the card
+     * was released, at the release speed (VelocityMatchedEasing), out of its column — or, in page-curl rooms,
+     * until the page has turned. Tilt, fade and the next card's rise are read from that offset by the layers.
+     * Right: the cover departs for the shelf as the card flies on. Calm motion: a short slide that fades.
      */
     suspend fun exitCard(right: Boolean, velocityX: Float) {
-        exitState[HERO_EXIT_X] = offsetX.value
-        exitState[HERO_EXIT_V] = velocityX
+        val dir = if (right) 1f else -1f
+        val w = cardWidthPx()
+        val x0 = motion.offset
+        val v = if (velocityX.isFinite()) velocityX else 0f
+        exitState[HERO_EXIT_UNDER] = underProgress()
+        exitState[HERO_EXIT_X] = x0
         when {
             calmMotion -> {
+                val target = x0 + dir * w * HERO_CALM_TRAVEL_FRACTION
+                exitState[HERO_EXIT_TARGET] = target
                 exitState[HERO_EXIT_MODE] = HERO_EXIT_FADE
-                exitProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = HERO_CALM_FADE_MILLIS, easing = LinearEasing)
+                motion.animateTo(
+                    target = target,
+                    initialVelocity = 0f,
+                    spec = tween(durationMillis = HERO_CALM_EXIT_MILLIS, easing = FastOutSlowInEasing)
                 )
                 if (right) landing?.noteShelfArrival(calm = true)
             }
             pageCurl -> {
-                if (right) departCover(velocityX)
-                offsetX.animateTo(
-                    targetValue = exitTarget(right),
-                    animationSpec = tween(durationMillis = PAGE_CURL_TURN_MILLIS, easing = FastOutSlowInEasing)
+                val target = exitTarget(right)
+                exitState[HERO_EXIT_TARGET] = target
+                exitState[HERO_EXIT_MODE] = if (right) HERO_EXIT_GLIDE else HERO_EXIT_DRIFT
+                if (right) departCover(v)
+                val slope = velocityMatchedSlope(v, target - x0, PAGE_CURL_TURN_MILLIS)
+                motion.animateTo(
+                    target = target,
+                    initialVelocity = v,
+                    spec = tween(durationMillis = PAGE_CURL_TURN_MILLIS, easing = VelocityMatchedEasing(slope, 0f))
                 )
             }
             else -> {
+                val target = dir * maxOf(w * HERO_FLY_DISTANCE_FRACTION, abs(x0) + w * HERO_COMMIT_FRACTION)
+                exitState[HERO_EXIT_TARGET] = target
                 exitState[HERO_EXIT_MODE] = if (right) HERO_EXIT_GLIDE else HERO_EXIT_DRIFT
-                if (right) departCover(velocityX)
-                exitProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(
-                        durationMillis = if (right) HERO_GLIDE_MILLIS else HERO_DRIFT_MILLIS,
-                        easing = LinearEasing
-                    )
+                if (right) departCover(v)
+                val distance = target - x0
+                val toward = v * dir
+                val millis = if (toward > 1f) {
+                    (HERO_FLY_TIME_FACTOR * abs(distance) / toward * 1000f).toInt()
+                        .coerceIn(HERO_FLY_MIN_MILLIS, HERO_FLY_MAX_MILLIS)
+                } else {
+                    HERO_FLY_MAX_MILLIS
+                }
+                val slope = velocityMatchedSlope(v, distance, millis)
+                motion.animateTo(
+                    target = target,
+                    initialVelocity = v,
+                    spec = tween(durationMillis = millis, easing = VelocityMatchedEasing(slope, HERO_FLY_END_SLOPE))
                 )
             }
         }
     }
 
+    /**
+     * Hands the swipe to the deck only once the card has left (the heavy work — saving, re-ranking — never
+     * shares a frame with the fly-away). Failsafe: if the deck did not replace the card, it comes back.
+     */
+    suspend fun commitSwipe(right: Boolean) {
+        val id = book.id
+        if (right) onSwipeRight() else onSwipeLeft()
+        delay(HERO_STUCK_RESET_MILLIS)
+        if (currentBookId.value == id && exitLock[0]) {
+            exitState.fill(0f)
+            motion.snapTo(0f)
+            coverDeparted = false
+            exitLock[0] = false
+        }
+    }
+
     fun flyOff(right: Boolean, velocityX: Float) {
         if (exitLock[0]) return
+        // Catch the card wherever it is (mid-settle too) and carry on from there.
+        val carried = if (velocityX.isFinite() && velocityX != 0f) velocityX else motion.animatedVelocity
+        motion.stop()
         val wrap = blind
         if (right && wrap != null && wrap.wrapped) {
             if (wrap.busy) {
@@ -4170,90 +4408,186 @@ fun SwipeableBookHero(
             wrap.busy = true
             exitLock[0] = true
             scope.launch {
-                offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
+                motion.animateTo(
+                    target = 0f,
+                    initialVelocity = carried,
+                    spec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                )
                 wrap.unwrap { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                 onUnwrapped()
                 delay(650L)
                 exitCard(right = true, velocityX = 0f)
                 wrap.busy = false
-                onSwipeRight()
+                commitSwipe(true)
             }
             return
         }
         exitLock[0] = true
-        scope.launch {
-            exitCard(right, velocityX)
-            if (right) onSwipeRight() else onSwipeLeft()
+        // Undispatched: the exit (and the cover's lift-off) starts in this very callback, not a frame later.
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            exitCard(right, carried)
+            commitSwipe(right)
         }
     }
 
+    /** Finger lifted: a fast flick commits in its own direction; otherwise far enough commits, else settle back. */
+    fun release(velocity: Offset, flickPx: Float) {
+        if (exitLock[0]) return
+        val vx = if (velocity.x.isFinite()) velocity.x else 0f
+        val vy = if (velocity.y.isFinite()) velocity.y else 0f
+        val x = motion.offset
+        val commitAt = if (pageCurl) PAGE_CURL_COMMIT_PX else cardWidthPx() * HERO_COMMIT_FRACTION
+        when {
+            abs(vx) > flickPx && abs(vx) > abs(vy) -> flyOff(vx > 0f, vx)
+            x > commitAt -> flyOff(true, vx)
+            x < -commitAt -> flyOff(false, vx)
+            else -> settleBack(vx)
+        }
+    }
+
+    // The gesture lives across recompositions (keyed by book); it always calls the latest release logic.
+    val onRelease: (Offset, Float) -> Unit = { velocity, flickPx -> release(velocity, flickPx) }
+    val latestRelease = rememberUpdatedState(onRelease)
+    // The action buttons fly the card off exactly like a swipe (and a tap while it is flying is ignored).
+    val onButtonSwipe: (Boolean) -> Unit = { right ->
+        if (pageCurl && !exitLock[0] && abs(motion.offset) < 1f) {
+            // No finger to lean the fold: a button turns the page from the middle of its edge.
+            curlState[CURL_GRAB_Y] = curlState[CURL_H] * 0.5f
+            curlState[CURL_START_Y] = curlState[CURL_GRAB_Y]
+            curlState[CURL_DRAG_Y] = 0f
+        }
+        flyOff(right, 0f)
+    }
+    val latestButtonSwipe = rememberUpdatedState(onButtonSwipe)
+    val latestExitLock = rememberUpdatedState(exitLock)
+    DisposableEffect(swipeController) {
+        val controller = swipeController
+        val handler: (Boolean) -> Unit = { right -> latestButtonSwipe.value.invoke(right) }
+        val flying: () -> Boolean = { latestExitLock.value[0] }
+        controller?.handler = handler
+        controller?.flying = flying
+        onDispose {
+            if (controller != null && controller.handler === handler) controller.handler = null
+            if (controller != null && controller.flying === flying) controller.flying = null
+        }
+    }
+    // The next card's cover is warmed into memory (deduplicated with the deck's own prefetch).
+    CoverPrefetchEffect(books = listOfNotNull(nextBook), large = true)
+
     val haloSize = if (compact) 164.dp else if (isUnfolded) 300.dp else 272.dp
-    val pacingText = book.pacing.ifBlank { book.pacingCategory().label }
-    val pitch = remember(book.id) { pitchLineFor(book) }
+
+    // v3.6: the next card waits underneath as the real card (cover already loaded), slightly smaller and
+    // invisible, and fades in (underAlpha) only once the top card has mostly moved off it, rising as it leaves. Each card is one composition kept by key, so when the deck
+    // moves on, the card underneath simply becomes the top card in place: no reload, no jump. It is composed a
+    // moment after the deck changes, so the swap frame stays light.
+    val under = nextBook?.takeIf { it.id != book.id }
+    var underReadyId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(under?.id) {
+        val id = under?.id
+        if (id != null && underReadyId != id) {
+            delay(HERO_UNDER_COMPOSE_DELAY_MILLIS)
+            underReadyId = id
+        }
+    }
+    val deckCards = if (under != null && underReadyId == under.id) listOf(under, book) else listOf(book)
 
     Box(modifier = modifier.fillMaxWidth()) {
-        if (nextBook != null) {
-            // The next book peeks in behind the block while it is being swiped away.
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .graphicsLayer {
+        deckCards.forEach { cardBook ->
+        androidx.compose.runtime.key(cardBook.id) {
+        val isTop = cardBook.id == book.id
+        // The card underneath shows exactly what it will show on top (a predicted blind date stays wrapped).
+        val faceWrapped = if (isTop) isWrapped else hideNextTitle
+        val faceShowPaper = if (isTop) showPaper else hideNextTitle
+        val faceShowCover = if (isTop) showCover else !hideNextTitle
+        val faceMatchLabel = if (isTop) matchLabel else nextMatchLabel
+        val faceNextInSeries = if (isTop) isNextInSeries else nextIsNextInSeries
+        val pacingText = cardBook.pacing.ifBlank { cardBook.pacingCategory().label }
+        val pitch = remember(cardBook.id) { pitchLineFor(cardBook) }
+        val cardModifier = if (!isTop) {
+            Modifier
+                .matchParentSize()
+                .swipeUnderCardLayout()
+                .graphicsLayer {
+                    val p = underProgress()
+                    if (pageCurl) {
                         // Under a page curl the next card lies flat beneath the lifting sheet.
-                        val exitT = exitProgress.value
-                        val swiped = (abs(offsetX.value) / (if (pageCurl) 220f else 550f)).coerceIn(0f, 1f)
-                        // While the card leaves on its own, the next one keeps coming forward.
-                        val ratio = if (exitState[HERO_EXIT_MODE] != HERO_EXIT_NONE) maxOf(swiped, exitT) else swiped
-                        val s = if (pageCurl) 1f else 0.92f + ratio * 0.08f
+                        scaleX = 1f
+                        scaleY = 1f
+                        translationY = 0f
+                    } else {
+                        val s = HERO_UNDER_SCALE + (1f - HERO_UNDER_SCALE) * p
                         scaleX = s
                         scaleY = s
-                        alpha = ratio
+                        translationY = if (calmMotion) 0f else HERO_UNDER_LIFT_DP.dp.toPx() * (1f - p)
                     }
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(palette.cardSurface)
-                    .border(1.dp, palette.hairline(0.35f), RoundedCornerShape(22.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(24.dp)
-                ) {
-                    SectionLabel("Up next", palette)
-                    Spacer(Modifier.height(6.dp))
-                    if (hideNextTitle) {
-                        BlindDateMiniParcel()
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "A blind date",
-                            fontFamily = FontFamily.Serif,
-                            fontSize = 20.sp,
-                            color = palette.primaryText,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1
-                        )
-                    } else {
-                        Text(
-                            nextBook.title,
-                            fontFamily = FontFamily.Serif,
-                            fontSize = 20.sp,
-                            color = palette.primaryText,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(nextBook.author, fontSize = 12.sp, color = palette.secondaryText, maxLines = 1)
-                    }
+                    // Scale/lift follow the rise; opacity stays 0 until the top card has mostly moved off it.
+                    alpha = underAlpha()
                 }
-            }
-        }
-
-        Column(
-            modifier = Modifier
+                .drawWithContent {
+                    // Nothing to draw until it is revealed (neither card has an opaque backing: no double image).
+                    if (underAlpha() > 0.002f) drawContent()
+                }
+        } else {
+            Modifier
                 .fillMaxWidth()
+                .recordWidthPx(cardWidth)
+                // Before the layer: touches are read in the card's resting, screen-aligned space, so the tilted,
+                // moving card follows the finger 1:1 and the release velocity is the finger's real speed.
+                .pointerInput(book.id, pageCurl, calmMotion) {
+                    val slop = viewConfiguration.touchSlop
+                    val flickPx = HERO_FLICK_VELOCITY_DP.dp.toPx()
+                    detectHorizontalDragGestures(
+                        onDragStart = { start ->
+                            if (!exitLock[0]) {
+                                // Catch the card mid-settle: the drag carries on from wherever it is.
+                                motion.stop()
+                                curlState[CURL_GRAB_Y] = start.y
+                                curlState[CURL_START_Y] = start.y
+                                curlState[CURL_DRAG_Y] = 0f
+                            }
+                            firstMove[0] = true
+                            dragVelocity.resetTracking()
+                            dragSum[0] = 0f
+                        },
+                        onDragEnd = {
+                            if (!exitLock[0]) latestRelease.value.invoke(dragVelocity.calculateVelocity().let { Offset(it.x, it.y) }, flickPx)
+                        },
+                        onDragCancel = {
+                            if (!exitLock[0]) settleBack(0f)
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            if (!exitLock[0]) {
+                                var amount = dragAmount
+                                if (firstMove[0]) {
+                                    firstMove[0] = false
+                                    amount += if (dragAmount > 0f) slop else if (dragAmount < 0f) -slop else 0f
+                                }
+                                dragSum[0] += amount
+                                dragVelocity.addPosition(change.uptimeMillis, Offset(dragSum[0], change.position.y))
+                                if (pageCurl) {
+                                    curlState[CURL_DRAG_Y] = change.position.y - curlState[CURL_START_Y]
+                                }
+                                // Same frame as the finger: a plain state write, read only by the layers below.
+                                motion.dragBy(amount)
+                                if (pageCurl) {
+                                    val past = abs(motion.offset) > PAGE_CURL_COMMIT_PX
+                                    if (past && !curlTicked[0]) {
+                                        curlTicked[0] = true
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (!past && curlTicked[0]) {
+                                        curlTicked[0] = false
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
                 .graphicsLayer {
-                    val x = offsetX.value
-                    // Read every frame so the layer follows the exit as soon as it starts.
-                    val t = exitProgress.value
+                    // Everything is read from the one offset (drag, settle or exit): no recomposition while moving.
+                    val x = motion.offset
                     val mode = exitState[HERO_EXIT_MODE]
+                    val exitT = exitFraction()
                     if (pageCurl) {
                         // Page turn (drawn below): the page stays on the desk; it fades only as the turn completes.
                         translationX = 0f
@@ -4261,50 +4595,34 @@ fun SwipeableBookHero(
                         rotationZ = 0f
                         val end = curlState[CURL_END]
                         val turned = if (end > 0f) (1f - ((abs(x) / end - 0.8f) / 0.2f)).coerceIn(0f, 1f) else 1f
-                        alpha = if (mode == HERO_EXIT_FADE) turned * (1f - t) else turned
+                        alpha = if (mode == HERO_EXIT_FADE) turned * (1f - exitT) else turned
                     } else {
-                        // During an exit, everything starts from the card's pose at release (x0).
-                        val x0 = if (mode == HERO_EXIT_NONE) x else exitState[HERO_EXIT_X]
-                        val ratio = (abs(x0) / 550f).coerceIn(0f, 1f)
-                        val restAlpha = (1f - ratio * 0.4f).coerceIn(0.35f, 1f)
-                        val restRotationY = (x0 / 20f).coerceIn(-48f, 48f)
-                        val restRotationZ = (x0 / 34f).coerceIn(-16f, 16f)
+                        val share = x / cardWidthPx()
+                        translationX = x
+                        // Subtle tilt tied to the drag (calm motion: no 3D turn).
+                        rotationZ = (share * HERO_TILT_DEGREES).coerceIn(-HERO_TILT_MAX_DEGREES, HERO_TILT_MAX_DEGREES)
+                        rotationY = if (calmMotion) 0f else (share * HERO_TURN_DEGREES).coerceIn(-HERO_TURN_DEGREES, HERO_TURN_DEGREES)
                         cameraDistance = 13f * density
-                        if (mode == HERO_EXIT_DRIFT || mode == HERO_EXIT_GLIDE) {
-                            val drift = mode == HERO_EXIT_DRIFT
-                            val dir = if (drift) -1f else 1f
-                            val seconds = (if (drift) HERO_DRIFT_MILLIS else HERO_GLIDE_MILLIS) / 1000f
-                            val speed = (exitState[HERO_EXIT_V] * dir)
-                                .coerceIn(if (drift) 300f else 500f, if (drift) 2600f else 3200f)
-                            val ease = t * (2f - t)
-                            // Keeps the finger's release speed (d/dt at t = 0), then eases off.
-                            val carry = dir * speed * seconds * (t - 0.5f * t * t)
-                            if (drift) {
-                                // Let go like a leaf: a soft sway down and away, turning a little, shrinking, fading.
-                                val sway = sin(t * 1.5f * PI.toFloat()) * (1f - t)
-                                translationX = x0 + carry + dir * (26.dp.toPx() * t * t + 16.dp.toPx() * sway)
-                                translationY = 150.dp.toPx() * t * t * (1.4f - 0.4f * t)
-                                rotationZ = restRotationZ + dir * (10f * ease + 5f * sway)
-                                rotationY = restRotationY * (1f - 0.7f * ease)
-                                val shrink = 1f - 0.12f * ease
-                                scaleX = shrink
-                                scaleY = shrink
-                                alpha = restAlpha * (1f - t * t * (0.5f + 0.5f * t))
-                            } else {
-                                // The cover has lifted off to the shelf; the card glides on and fades.
-                                translationX = x0 + carry + dir * 40.dp.toPx() * t * t
-                                rotationZ = restRotationZ + dir * 4f * ease
-                                rotationY = restRotationY
-                                val shrink = 1f - 0.04f * ease
-                                scaleX = shrink
-                                scaleY = shrink
-                                alpha = restAlpha * (1f - ease)
-                            }
+                        val held = 1f - 0.25f * abs(share).coerceIn(0f, 1f)
+                        if (mode == HERO_EXIT_DRIFT) {
+                            // Left: flies off, sinking a little like a leaf, shrinking and fading as it goes.
+                            translationY = 36.dp.toPx() * exitT * exitT
+                            val shrink = 1f - 0.06f * exitT
+                            scaleX = shrink
+                            scaleY = shrink
+                            alpha = held * (1f - exitT * exitT)
+                        } else if (mode == HERO_EXIT_GLIDE) {
+                            // Right: the cover has lifted off to the shelf; the card flies on and fades.
+                            translationY = 0f
+                            val shrink = 1f - 0.03f * exitT
+                            scaleX = shrink
+                            scaleY = shrink
+                            alpha = held * (1f - exitT * exitT)
                         } else {
-                            translationX = x0
-                            rotationY = restRotationY
-                            rotationZ = restRotationZ
-                            alpha = if (mode == HERO_EXIT_FADE) restAlpha * (1f - t) else restAlpha
+                            translationY = 0f
+                            scaleX = 1f
+                            scaleY = 1f
+                            alpha = if (mode == HERO_EXIT_FADE) held * (1f - exitT) else held
                         }
                     }
                 }
@@ -4313,7 +4631,7 @@ fun SwipeableBookHero(
                         drawContent()
                         return@drawWithContent
                     }
-                    val x = offsetX.value
+                    val x = motion.offset
                     curlState[CURL_W] = size.width
                     curlState[CURL_H] = size.height
                     curlGeometry.update(size.width, size.height, x, curlState[CURL_GRAB_Y], curlState[CURL_DRAG_Y])
@@ -4330,54 +4648,9 @@ fun SwipeableBookHero(
                         shadowStrength = curlGeometry.shadowEnvelope
                     )
                 }
-                .pointerInput(book.id, pageCurl, calmMotion) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { start ->
-                            if (!exitLock[0]) {
-                                curlState[CURL_GRAB_Y] = start.y
-                                curlState[CURL_START_Y] = start.y
-                                curlState[CURL_DRAG_Y] = 0f
-                            }
-                            dragVelocity.resetTracking()
-                            dragSum[0] = 0f
-                        },
-                        onDragEnd = {
-                            if (!exitLock[0]) {
-                                val releaseVelocity = dragVelocity.calculateVelocity().x
-                                when {
-                                    offsetX.value > PAGE_CURL_COMMIT_PX -> flyOff(true, releaseVelocity)
-                                    offsetX.value < -PAGE_CURL_COMMIT_PX -> flyOff(false, releaseVelocity)
-                                    else -> settleBack(releaseVelocity)
-                                }
-                            }
-                        },
-                        onDragCancel = {
-                            if (!exitLock[0]) settleBack(0f)
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            if (!exitLock[0]) {
-                                dragSum[0] += dragAmount
-                                dragVelocity.addPosition(change.uptimeMillis, Offset(dragSum[0], 0f))
-                                if (pageCurl) {
-                                    curlState[CURL_DRAG_Y] = change.position.y - curlState[CURL_START_Y]
-                                }
-                                scope.launch {
-                                    offsetX.snapTo(offsetX.value + dragAmount)
-                                    if (pageCurl) {
-                                        val past = abs(offsetX.value) > PAGE_CURL_COMMIT_PX
-                                        if (past && !curlTicked[0]) {
-                                            curlTicked[0] = true
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        } else if (!past && curlTicked[0]) {
-                                            curlTicked[0] = false
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    )
-                },
+        }
+        Column(
+            modifier = cardModifier,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -4385,8 +4658,8 @@ fun SwipeableBookHero(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SectionLabel(if (isWrapped) "01 / A blind date" else "01 / The book", palette)
-                PillChip(label = matchLabel, palette = palette)
+                SectionLabel(if (faceWrapped) "01 / A blind date" else "01 / The book", palette)
+                if (faceMatchLabel != null) PillChip(label = faceMatchLabel, palette = palette)
             }
 
             // v3.4: the cover on its halo, and the title block, are shared by the stacked card and the compact
@@ -4398,26 +4671,29 @@ fun SwipeableBookHero(
                 contentAlignment = Alignment.Center
             ) {
                 HaloRings(palette = palette, modifier = Modifier.size(haloSize))
-                if (showCover) {
+                if (faceShowCover) {
                     Box(
                         modifier = Modifier
                             .width(coverWidth)
                             .height(coverHeight)
                             // Before the layer: the cover box as placed in the (moving) card.
-                            .onGloballyPositioned { coords -> coverCoords[0] = coords }
+                            .onGloballyPositioned { coords ->
+                                coverCoords[cardBook.id] = coords
+                                if (coverCoords.size > 2) coverCoords.values.removeAll { !it.isAttached }
+                            }
                             .graphicsLayer {
                                 // Hidden once the cover has lifted off to the shelf (it is flying in the overlay)
                                 // and while the opened book is showing.
-                                alpha = if (coverDeparted || coverOpening) 0f else 1f
+                                alpha = if (isTop && (coverDeparted || coverOpening)) 0f else 1f
                             }
-                            .clickable(onClickLabel = "Open the book") {
-                                coverOrigin = coverToScreen(coverCoords[0])
+                            .clickable(enabled = isTop, onClickLabel = "Open the book") {
+                                coverOrigin = coverToScreen(coverCoords[book.id])
                                 coverOpening = true
                             }
                     ) {
-                        HeroBook3D(book = book, modifier = Modifier.fillMaxSize())
+                        HeroBook3D(book = cardBook, modifier = Modifier.fillMaxSize())
                     }
-                    if (coverOpening) {
+                    if (isTop && coverOpening) {
                         BookOpeningDialog(
                             book = book,
                             palette = palette,
@@ -4426,33 +4702,42 @@ fun SwipeableBookHero(
                         )
                     }
                 }
-                if (showPaper && blind != null) {
+                if (faceShowPaper) {
+                    val tear = if (isTop) blind?.tear else null
                     KraftWrapping(
-                        progress = { blind.tear.value },
-                        seed = book.id.hashCode(),
+                        progress = { tear?.value ?: 0f },
+                        seed = cardBook.id.hashCode(),
                         modifier = Modifier
                             .width(coverWidth + 24.dp)
                             .height(coverHeight + 16.dp)
-                            .clickable(onClickLabel = "Unwrap this blind date") { unwrapNow() }
+                            .clickable(enabled = isTop, onClickLabel = "Unwrap this blind date") { unwrapNow() }
                     )
                 }
-                if (swipeHint != 0) {
+                if (isTop) {
+                    // Both hints stay composed and fade with the drag in their own layers (no recomposition).
                     SwipeHintBadge(
                         palette = palette,
-                        positive = swipeHint > 0,
-                        modifier = Modifier.align(Alignment.TopCenter)
+                        positive = true,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        visibility = { hintVisibility(true) }
+                    )
+                    SwipeHintBadge(
+                        palette = palette,
+                        positive = false,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        visibility = { hintVisibility(false) }
                     )
                 }
             }
             }
 
             val detailsBlock: @Composable () -> Unit = {
-            if (isWrapped) {
-                BlindDateTag(book = book, palette = palette)
+            if (faceWrapped) {
+                BlindDateTag(book = cardBook, palette = palette)
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        book.title,
+                        cardBook.title,
                         fontFamily = FontFamily.Serif,
                         fontSize = if (compact) 22.sp else 30.sp,
                         lineHeight = if (compact) 27.sp else 36.sp,
@@ -4460,19 +4745,19 @@ fun SwipeableBookHero(
                         maxLines = if (compact) 2 else 3,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(book.author, fontSize = 13.sp, color = palette.secondaryText, maxLines = 2)
+                    Text(cardBook.author, fontSize = 13.sp, color = palette.secondaryText, maxLines = 2)
                 }
 
                 WrapRow {
-                    PillChip(label = book.style.label, palette = palette)
-                    if (book.pages > 0) PillChip(label = "${book.pages} pages", palette = palette)
+                    PillChip(label = cardBook.style.label, palette = palette)
+                    if (cardBook.pages > 0) PillChip(label = "${cardBook.pages} pages", palette = palette)
                     PillChip(label = pacingText, palette = palette)
-                    if (isNextInSeries) {
+                    if (faceNextInSeries) {
                         PillChip(label = "Next in series", palette = palette, selected = true)
                     }
                 }
                 // v2.7 Your Time on Cards: this reader's own estimate.
-                TimeForYouLine(book = book, palette = palette)
+                TimeForYouLine(book = cardBook, palette = palette)
 
                 if (pitch.isNotBlank() && !compact) {
                     Row(
@@ -4504,10 +4789,10 @@ fun SwipeableBookHero(
                     coverStage(Modifier.width(haloSize))
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (isWrapped) {
+                        if (faceWrapped) {
                             OutlineButton(
                                 text = "Unwrap",
-                                onClick = { unwrapNow() },
+                                onClick = { if (isTop) unwrapNow() },
                                 palette = palette,
                                 icon = Icons.Rounded.CardGiftcard,
                                 height = 48.dp,
@@ -4519,10 +4804,10 @@ fun SwipeableBookHero(
                 }
             } else {
                 coverStage(Modifier.fillMaxWidth())
-            if (isWrapped) {
+            if (faceWrapped) {
                 OutlineButton(
                     text = "Unwrap",
-                    onClick = { unwrapNow() },
+                    onClick = { if (isTop) unwrapNow() },
                     palette = palette,
                     icon = Icons.Rounded.CardGiftcard,
                     modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -4534,8 +4819,8 @@ fun SwipeableBookHero(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
                         .clip(RoundedCornerShape(50))
-                        .clickable(onClickLabel = "Open the book") {
-                            coverOrigin = coverToScreen(coverCoords[0])
+                        .clickable(enabled = isTop, onClickLabel = "Open the book") {
+                            coverOrigin = coverToScreen(coverCoords[book.id])
                             coverOpening = true
                         }
                         .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -4559,15 +4844,24 @@ fun SwipeableBookHero(
                 detailsBlock()
             }
         }
+        }
+        }
     }
 }
 
+/** [visibility] (0..1) fades and grows the badge in its own layer, so following the drag never recomposes it. */
 @Composable
-private fun SwipeHintBadge(palette: ThemePalette, positive: Boolean, modifier: Modifier = Modifier) {
+private fun SwipeHintBadge(
+    palette: ThemePalette,
+    positive: Boolean,
+    modifier: Modifier = Modifier,
+    visibility: () -> Float = { 1f }
+) {
     val color = if (positive) palette.positiveGreen else palette.negativeCrimson
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
+            .swipeHintFade(visibility)
             .clip(shape)
             .background(palette.elevatedSurface)
             .border(1.5.dp, color, shape)

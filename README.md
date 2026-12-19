@@ -51,6 +51,18 @@ If the workflow is missing, check step 9 of the upload guide. If your branch is 
 
 This APK is debug-signed for personal testing, not a Play Store release. GitHub debug keys may change across runs. If updating fails, **export a local JSON backup before uninstalling**, reinstall, then restore. Never upload signing keys, passwords or tokens.
 
+## New in v3.6.0: Pip's tour and smoother swiping
+- **Meet Pip, the firefly elf.** On first open, after the Leafwhirl opening, Pip politely asks whether you'd like a
+  short tour or would rather explore on your own. The tour has five stops (hello, the book card, the tab bar, the
+  settings menu, goodbye) with a soft spotlight, Back / Next and Skip at every step.
+- **One-time hints.** If you took the tour, Pip pops by once the first time you open the Book Pharmacy, the Meadow,
+  a reader with the word card, Rooms, Matchmaker, Reading DNA and the Morning Edition. "No more hints" turns them off.
+- **Settings → Take the tour with Pip** replays the tour any time.
+- **Smoother swiping.** The card now follows your finger frame by frame, flies off from your release speed, a quick
+  flick counts as a swipe, a half swipe springs back softly, and the next book rises from underneath instead of
+  popping in. Calm motion keeps it gentle.
+- Pip's art (lw_pip_fly, lw_pip_point, lw_pip_sit, lw_pip_firefly) is cut straight from the approved concept painting.
+
 ## New in v3.5.2: the polish pass
 
 A full independent review of every screen, line by line: about 210 fixes, with nothing new to learn.

@@ -335,6 +335,8 @@ fun MorningEditionDialog(
                     )
                 }
             }
+            // v3.6: Pip's one-time hint about the Morning Edition (PipTour.kt).
+            PipHintLayer(id = PipHints.MORNING)
         }
     }
 }

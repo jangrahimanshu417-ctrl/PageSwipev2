@@ -1056,6 +1056,11 @@ internal fun PharmacyStoryReader(
                     )
                 }
             }
+            // v3.6: Pip's one-time hint about the word card, once the painting has settled (PipTour.kt).
+            PipHintLayer(
+                id = PipHints.READER,
+                ready = !revealing && !readerHidden && !celebrating && !viewerOpen && !sharing
+            )
             val viewerKey = artKey
             if (viewerOpen && viewerKey != null && !revealing && !readerHidden) {
                 PaintingViewer(artKey = viewerKey, calmMotion = calmMotion, onClose = { viewerOpen = false })

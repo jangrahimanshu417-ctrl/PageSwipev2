@@ -1,23 +1,30 @@
 package com.pageswipe.app
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -25,10 +32,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -379,3 +391,128 @@ fun ShelfLandingSlot(
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The swipe card's motion (used by SwipeableBookHero in MainActivity.kt).
+// ---------------------------------------------------------------------------
+
+/**
+ * The swipe card's horizontal offset in px. A drag writes it synchronously from the pointer callback
+ * (same frame, no coroutine per event); settle and exit animations write it from one coroutine at a time.
+ * Only graphicsLayer / draw lambdas read it, so moving the card re-runs its layers, never its composition.
+ */
+class HeroSwipeMotion {
+    private val x = mutableFloatStateOf(0f)
+    private var job: Job? = null
+
+    /** Speed of the running animation (px/s), so a card caught mid-settle hands that speed on. */
+    var animatedVelocity = 0f
+        private set
+
+    val offset: Float get() = x.floatValue
+
+    /** Stops a running settle (a drag or an exit takes over from wherever the card is). */
+    fun stop() {
+        job?.cancel()
+        job = null
+        animatedVelocity = 0f
+    }
+
+    fun dragBy(delta: Float) {
+        if (delta.isFinite()) x.floatValue += delta
+    }
+
+    fun snapTo(value: Float) {
+        stop()
+        x.floatValue = if (value.isFinite()) value else 0f
+    }
+
+    /** Settles toward [target] in [scope] (cancelling the previous settle), carrying [initialVelocity]. */
+    fun launchTo(scope: CoroutineScope, target: Float, initialVelocity: Float, spec: AnimationSpec<Float>) {
+        stop()
+        // Undispatched: the settle starts from this very callback (no frame where the card hangs still).
+        job = scope.launch(start = CoroutineStart.UNDISPATCHED) { animateTo(target, initialVelocity, spec) }
+    }
+
+    /** One animation from the current offset; the caller owns the coroutine (used by the exit). */
+    suspend fun animateTo(target: Float, initialVelocity: Float, spec: AnimationSpec<Float>) {
+        val to = if (target.isFinite()) target else 0f
+        val v = if (initialVelocity.isFinite()) initialVelocity else 0f
+        animate(initialValue = x.floatValue, targetValue = to, initialVelocity = v, animationSpec = spec) { value, velocity ->
+            x.floatValue = value
+            animatedVelocity = velocity
+        }
+        animatedVelocity = 0f
+    }
+}
+
+/**
+ * A cubic ease (Hermite) that starts with slope [startSlope] and ends with slope [endSlope], both in
+ * "whole distance per whole duration", so a tween can begin at exactly the finger's release speed.
+ * Both slopes are kept in 0..3, where the curve is monotonic (no overshoot, never backs up).
+ */
+internal class VelocityMatchedEasing(startSlope: Float, endSlope: Float) : Easing {
+    private val s = if (startSlope.isFinite()) startSlope.coerceIn(0f, 3f) else 0f
+    private val e = if (endSlope.isFinite()) endSlope.coerceIn(0f, 3f) else 0f
+
+    override fun transform(fraction: Float): Float {
+        val t = fraction.coerceIn(0f, 1f)
+        val t2 = t * t
+        val t3 = t2 * t
+        return (t3 - 2f * t2 + t) * s + (3f * t2 - 2f * t3) + (t3 - t2) * e
+    }
+}
+
+/**
+ * Start slope for [VelocityMatchedEasing]: a release [velocity] (px/s) over [distance] px in [millis] ms.
+ * Zero for a release away from the target or a degenerate distance.
+ */
+internal fun velocityMatchedSlope(velocity: Float, distance: Float, millis: Int): Float {
+    if (!velocity.isFinite() || !distance.isFinite() || abs(distance) < 1f || millis <= 0) return 0f
+    val slope = velocity * (millis / 1000f) / distance
+    return if (slope.isFinite()) slope.coerceIn(0f, 3f) else 0f
+}
+
+/**
+ * Lets the Want to Read / Not interested buttons run the same fly-away as a swipe on the card.
+ * The card registers itself while it is on screen.
+ */
+class HeroSwipeController {
+    internal var handler: ((Boolean) -> Unit)? = null
+    internal var flying: (() -> Boolean)? = null
+
+    /** Flies the card off ([right] = Want to Read); false when no card is listening (call the action directly). */
+    fun swipe(right: Boolean): Boolean {
+        val h = handler ?: return false
+        h(right)
+        return true
+    }
+
+    /** True while the card is flying off for a committed swipe: other actions on that card are ignored. */
+    fun isFlying(): Boolean = flying?.invoke() == true
+}
+
+/** Records a node's measured width (px) into [into] without causing a recomposition. */
+internal fun Modifier.recordWidthPx(into: FloatArray): Modifier = this.onSizeChanged { into[0] = it.width.toFloat() }
+
+/**
+ * The next card waiting underneath the swipe card: laid out at its own natural height from the top
+ * (so it is already where it will sit once it is on top), clipped to the current card's box, and kept
+ * out of the accessibility tree until it is on top.
+ */
+internal fun Modifier.swipeUnderCardLayout(): Modifier = this
+    .clipToBounds()
+    .wrapContentHeight(align = Alignment.Top, unbounded = true)
+    .clearAndSetSemantics { }
+
+/** A swipe hint that fades and grows in with [visibility] (0..1) in its own layer; hidden from TalkBack. */
+internal fun Modifier.swipeHintFade(visibility: () -> Float): Modifier = this
+    .clearAndSetSemantics { }
+    .graphicsLayer {
+        val v = visibility()
+        val a = if (v.isFinite()) v.coerceIn(0f, 1f) else 0f
+        alpha = a
+        val s = 0.9f + 0.1f * a
+        scaleX = s
+        scaleY = s
+    }

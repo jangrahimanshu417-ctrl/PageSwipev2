@@ -543,6 +543,8 @@ fun CorridorDialog(
                     }
                 }
             }
+            // v3.6: Pip's one-time hint about the rooms (PipTour.kt).
+            PipHintLayer(id = PipHints.ROOMS, ready = chosen == null)
         }
     }
 }

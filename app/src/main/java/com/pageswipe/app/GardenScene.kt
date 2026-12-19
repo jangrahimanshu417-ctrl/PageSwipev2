@@ -2520,7 +2520,11 @@ internal fun LighterGardenDialog(calmMotion: Boolean, onClose: () -> Unit) {
     ) {
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect { runCatching { dialogWindow?.setDimAmount(0f) } }
-        GardenScene(calmMotion = calmMotion, plant = false, hold = false, onClose = onClose)
+        Box(Modifier.fillMaxSize()) {
+            GardenScene(calmMotion = calmMotion, plant = false, hold = false, onClose = onClose)
+            // v3.6: Pip's one-time hint about the meadow (PipTour.kt).
+            PipHintLayer(id = PipHints.MEADOW)
+        }
     }
 }
 

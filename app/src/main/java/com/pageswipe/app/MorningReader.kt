@@ -539,6 +539,8 @@ internal fun MorningReader(
             }
             // v3.5.1: composed above the switch, so folding / unfolding never closes an open meaning card.
             WordLookupCard(palette, lookup)
+            // v3.6: Pip's one-time hint: press and hold a word for its meaning (PipTour.kt).
+            PipHintLayer(id = PipHints.READER)
         }
     }
 }
