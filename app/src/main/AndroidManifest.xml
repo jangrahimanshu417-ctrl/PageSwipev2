@@ -82,20 +82,29 @@
                 <data android:pathPattern=".*\\..*\\..*\\.lwb" />
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.lwb" />
             </intent-filter>
-            <!-- Older backups (.leafwhirl.json, Leafwhirl-Backup-….json) open as JSON. -->
+            <!-- Older backups (.leafwhirl.json, Leafwhirl-Backup-….json, …ReadingProfile-Backup.json, renamed or saved
+                 as .txt) open as JSON or text. v3.6.5: the app judges the file by what is inside, never by its type.
+                 No catch-all type for Open with: Leafwhirl would be offered for every file on the phone. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
                 <data android:scheme="file" />
                 <data android:mimeType="application/json" />
+                <data android:mimeType="application/x-json" />
+                <data android:mimeType="text/*" />
             </intent-filter>
-            <!-- Share → Leafwhirl (from Drive, email, a chat…): the shared file goes to the same confirm card. -->
+            <!-- Share → Leafwhirl (from a Files app, Drive, email, a chat…): the shared file goes to the same confirm
+                 card. v3.6.5: any type (Files apps send a .json as application/json, text/plain,
+                 application/octet-stream or a wildcard type); a file that isn't a backup gets one plain message. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="application/json" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
 

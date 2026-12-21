@@ -157,7 +157,7 @@ object BackupFiles {
             if (password == null) throw PasswordNeededException()
             return String(BackupCrypto.decrypt(bytes, password), StandardCharsets.UTF_8)
         }
-        return String(bytes, StandardCharsets.UTF_8).removePrefix("\uFEFF")
+        return BackupNaming.decodeText(bytes)
     }
 
     /** (books, rated) in a backup's JSON, or null when it has no "books" list. */
@@ -284,6 +284,8 @@ object BackupFiles {
         }
         var removed = 0
         for (e in plan) {
+            // v3.6.5: only Leafwhirl-backup-….lwb is ever removed automatically (older formats are always kept).
+            if (!BackupNaming.isAutoRemovableName(e.name)) continue
             val f = File(e.key)
             if (runCatching { f.delete() }.getOrDefault(false)) {
                 removed += 1
@@ -367,6 +369,7 @@ object BackupFiles {
                 BackupNaming.keepNewestPlan(entries, keepNewest ?: BackupPrefs.DEFAULT_KEEP)
             }
             for (e in plan) {
+                if (!BackupNaming.isAutoRemovableName(e.name)) continue
                 if (runCatching { resolver.delete(Uri.parse(e.key), null, null) }.getOrDefault(0) > 0) removed += 1
             }
         }
@@ -418,14 +421,79 @@ object BackupFiles {
     private fun listDir(dir: File): List<File> =
         dir.listFiles()?.filter { it.isFile && BackupNaming.isRecognisedName(it.name) }.orEmpty()
 
-    /** Every backup in Backups/Leafwhirl and the fallback folder, newest first. */
+    /** One folder the backup lists look in; [subfolders]: its visible subfolders too (one level, no deeper). */
+    private class ScanPlace(val rel: String, val place: Place, val subfolders: Boolean)
+
+    // v3.6.5: every place a Leafwhirl / PageSwipe backup has ever been saved: 3.6.4 (Backups/Leafwhirl and the
+    // fallback), 3.6.3 (the folder picked once: Backups, Download, Documents or the top of the storage, each with a
+    // Leafwhirl subfolder), 3.6.1 (Download/Leafwhirl) and the old "Save to" picker (anywhere, often Download or
+    // Documents, sometimes a subfolder of them). The first place that lists a file names it.
+    private fun scanPlaces(): List<ScanPlace> = listOf(
+        ScanPlace(BackupNaming.FOLDER_PATH, Place.FOLDER, false),
+        ScanPlace(BackupNaming.FALLBACK_PATH, Place.FALLBACK, false),
+        ScanPlace("Backups", Place.OTHER, true),
+        ScanPlace(Environment.DIRECTORY_DOWNLOADS + "/Leafwhirl", Place.OTHER, false),
+        ScanPlace(Environment.DIRECTORY_DOWNLOADS, Place.OTHER, true),
+        ScanPlace(Environment.DIRECTORY_DOCUMENTS + "/Leafwhirl", Place.OTHER, false),
+        ScanPlace(Environment.DIRECTORY_DOCUMENTS, Place.OTHER, true),
+        ScanPlace("Leafwhirl", Place.OTHER, false),
+        ScanPlace("", Place.OTHER, false)
+    )
+
+    private const val MAX_SCANNED_FILES = 600
+
+    /**
+     * v3.6.5: every backup in the scanned places, judged by what is inside, never by the name alone: any *.lwb, and
+     * any *.json / *.txt / extension-less file up to 24 MB whose first bytes look like a Leafwhirl or PageSwipe backup
+     * (a renamed "my books.json" counts). Files with a backup's name are listed even when damaged, greyed out with
+     * the reason. [everyJsonFile]: "Show every .json file", so a file is listed even when the sniffing misses it (the
+     * confirm card then says exactly what is wrong with it). Needs storage access; newest first.
+     */
+    private fun scanForBackups(everyJsonFile: Boolean): List<Found> {
+        val root = storageRoot()
+        val seen = HashSet<String>()
+        val out = ArrayList<Found>()
+        var examined = 0
+        fun consider(f: File, place: Place, label: String) {
+            if (examined >= MAX_SCANNED_FILES) return
+            val name = f.name
+            val recognised = BackupNaming.isRecognisedName(name)
+            val listAnyway = everyJsonFile && BackupNaming.isJsonOrTextName(name)
+            if (!recognised && !listAnyway && !BackupNaming.isSniffableName(name)) return
+            val key = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+            if (!seen.add(key)) return
+            examined += 1
+            val size = runCatching { f.length() }.getOrDefault(-1L)
+            if (!recognised && !listAnyway) {
+                if (size <= 0L || size > MAX_BYTES) return
+                val head = runCatching { f.inputStream().use { readUpTo(it, HEAD_BYTES) } }.getOrNull() ?: return
+                if (!BackupNaming.looksLikeBackupHead(head)) return
+            }
+            out.add(describeFile(f, place, label, name))
+        }
+        for (p in scanPlaces()) {
+            val dir = if (p.rel.isEmpty()) root else File(root, p.rel)
+            val label = if (p.rel.isEmpty()) BackupNaming.INTERNAL_STORAGE else p.rel
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            children.filter { it.isFile }.forEach { consider(it, p.place, label) }
+            if (!p.subfolders) continue
+            children.filter { it.isDirectory && !it.name.startsWith(".") }.sortedBy { it.name }.forEach { sub ->
+                val inner = runCatching { sub.listFiles() }.getOrNull() ?: return@forEach
+                inner.filter { it.isFile }.forEach { consider(it, Place.OTHER, "${p.rel}/${sub.name}") }
+            }
+        }
+        return newestFirst(out)
+    }
+
+    /**
+     * "All backups" and "Restore latest": with access, every backup in the scanned places (Backups/Leafwhirl,
+     * Backups, Download, Documents, … see [scanPlaces]); without it, the fallback files this install made.
+     */
     fun listBackups(context: Context): List<Found> {
         val app = context.applicationContext
+        if (hasAccess(app)) return scanForBackups(everyJsonFile = false)
         val out = ArrayList<Found>()
-        if (hasAccess(app)) {
-            listDir(folder()).forEach { out.add(describeFile(it, Place.FOLDER, BackupNaming.FOLDER_PATH, it.name)) }
-            listDir(fallbackFolder()).forEach { out.add(describeFile(it, Place.FALLBACK, BackupNaming.FALLBACK_PATH, it.name)) }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { queryFallbackRows(app) }.getOrDefault(emptyList()).forEach { r ->
                 out.add(describeUri(app, r.uri, r.name, Place.FALLBACK, BackupNaming.FALLBACK_PATH, r.lastModified, r.size))
             }
@@ -433,35 +501,10 @@ object BackupFiles {
         return newestFirst(out)
     }
 
-    /** "Import a file": backup-like files in Download and Documents (and Backups), newest first. Needs access. */
-    fun importCandidates(context: Context): List<Found> {
+    /** "Import a file": the same places; [everyJsonFile] also lists every .json / .txt file there. Needs access. */
+    fun importCandidates(context: Context, everyJsonFile: Boolean = false): List<Found> {
         if (!hasAccess(context.applicationContext)) return emptyList()
-        val root = storageRoot()
-        val places = listOf(
-            Environment.DIRECTORY_DOWNLOADS,
-            Environment.DIRECTORY_DOWNLOADS + "/Leafwhirl",
-            Environment.DIRECTORY_DOCUMENTS,
-            Environment.DIRECTORY_DOCUMENTS + "/Leafwhirl",
-            BackupNaming.FALLBACK_PATH,
-            "Backups",
-            BackupNaming.FOLDER_PATH
-        )
-        val seen = HashSet<String>()
-        val out = ArrayList<Found>()
-        for (rel in places) {
-            val dir = File(root, rel)
-            for (f in listDir(dir)) {
-                val key = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
-                if (!seen.add(key)) continue
-                val place = when (rel) {
-                    BackupNaming.FOLDER_PATH -> Place.FOLDER
-                    BackupNaming.FALLBACK_PATH -> Place.FALLBACK
-                    else -> Place.OTHER
-                }
-                out.add(describeFile(f, place, rel, f.name))
-            }
-        }
-        return newestFirst(out)
+        return scanForBackups(everyJsonFile)
     }
 
     private fun newestFirst(list: List<Found>): List<Found> {
@@ -533,30 +576,65 @@ object BackupFiles {
         if (size == 0L) return result(false, null, null, entryTime, "empty file")
         if (size > MAX_BYTES) return result(false, null, null, entryTime, "too large to be a Leafwhirl backup")
         val first = head() ?: return result(false, null, null, entryTime, "couldn't be opened")
-        return when (BackupNaming.sniff(first)) {
-            BackupNaming.Format.ENCRYPTED -> {
-                val h = BackupCrypto.readHeader(first)
-                val damaged = h == null || (size >= 0L && size < h.length + BackupCrypto.TAG_BITS / 8)
-                result(true, null, null, entryTime, if (damaged) "damaged (the file is cut short)" else null)
-            }
-            BackupNaming.Format.JSON -> {
-                val cutShort = tail()?.let { BackupNaming.jsonLooksCutShort(it) } ?: false
-                if (cutShort) return result(false, null, null, entryTime, "damaged (the file is cut short)")
-                val summary = BackupNaming.headerSummary(String(first, StandardCharsets.UTF_8))
-                if (summary != null) {
-                    val saved = if (summary.savedAt > 0L) summary.savedAt else entryTime
-                    result(false, summary.books, summary.rated, saved, null)
-                } else {
-                    val text = whole()?.let { String(it, StandardCharsets.UTF_8).removePrefix("\uFEFF") }
-                    val counts = text?.let { countsOf(it) }
-                    if (counts == null) {
-                        result(false, null, null, entryTime, "isn't a Leafwhirl backup, or is damaged")
-                    } else {
-                        result(false, counts.first, counts.second, entryTime, null)
-                    }
-                }
-            }
-            BackupNaming.Format.UNKNOWN -> result(false, null, null, entryTime, "isn't a Leafwhirl backup")
+        val format = BackupNaming.sniff(first)
+        if (format == BackupNaming.Format.ENCRYPTED) {
+            val h = BackupCrypto.readHeader(first)
+            val damaged = h == null || (size >= 0L && size < h.length + BackupCrypto.TAG_BITS / 8)
+            return result(true, null, null, entryTime, if (damaged) "damaged (the file is cut short)" else null)
+        }
+        // v3.6.5: judged by content (a BOM, UTF-16 or a stray line above the JSON is fine).
+        if (format != BackupNaming.Format.JSON && !BackupNaming.looksLikeBackupHead(first)) {
+            return result(false, null, null, entryTime, "isn't a Leafwhirl backup (it doesn't hold backup data)")
+        }
+        val summary = BackupNaming.headerSummary(BackupNaming.decodeText(first))
+        if (summary != null) {
+            val cutShort = tail()?.let { BackupNaming.jsonLooksCutShort(it) } ?: false
+            if (cutShort) return result(false, null, null, entryTime, "damaged (the file is cut short)")
+            val saved = if (summary.savedAt > 0L) summary.savedAt else entryTime
+            return result(false, summary.books, summary.rated, saved, null)
+        }
+        // Any backup before 3.6.4 has no header: the whole file is read once and judged exactly as a restore reads it.
+        val bytes = whole() ?: return result(false, null, null, entryTime, "couldn't be read")
+        return when (val j = judgePlain(bytes)) {
+            is Judged.Ok -> result(false, j.books, j.rated, entryTime, null)
+            is Judged.Bad -> result(false, null, null, entryTime, j.reason)
+        }
+    }
+
+    /** What a plain (unprotected) backup holds, judged exactly as the confirm card and the restore read it. */
+    private sealed class Judged {
+        class Ok(val text: String, val books: Int, val rated: Int) : Judged()
+        class Bad(val reason: String) : Judged()
+    }
+
+    /**
+     * v3.6.5: a plain backup's bytes judged by content only (never the name): UTF-8 or UTF-16, a BOM, pretty or
+     * compact, any field order, and a JSON object with something stray before or after it all restore. The reason
+     * a file isn't one is said in plain words.
+     */
+    private fun judgePlain(bytes: ByteArray): Judged {
+        val text = BackupNaming.decodeText(bytes)
+        if (text.isBlank()) return Judged.Bad("it's empty")
+        val inner = BackupNaming.extractJsonObject(text)
+        val tries = ArrayList<String>(2)
+        tries.add(text)
+        if (inner != null && inner != text.trim()) tries.add(inner)
+        for (t in tries) {
+            if (!CompleteProfileVault.looksLikeBackup(t)) continue
+            val counts = countsOf(t) ?: continue
+            return Judged.Ok(t, counts.first, counts.second)
+        }
+        val parsed = inner != null && runCatching { JSONObject(inner) }.isSuccess
+        val tail = bytes.copyOfRange(maxOf(0, bytes.size - 64), bytes.size)
+        // A photo or other binary file often holds a stray "{" byte: it must not read as a damaged backup.
+        val head = bytes.copyOf(minOf(bytes.size, HEAD_BYTES))
+        val jsonLike = BackupNaming.sniff(head) == BackupNaming.Format.JSON || BackupNaming.looksLikeBackupHead(head)
+        return when {
+            !jsonLike || (inner == null && !text.contains('{')) ->
+                Judged.Bad("it isn't a Leafwhirl backup (it holds no backup data)")
+            parsed -> Judged.Bad("it's a JSON file, but not a Leafwhirl backup (it has no list of books)")
+            BackupNaming.jsonLooksCutShort(tail) -> Judged.Bad("damaged (the file is cut short)")
+            else -> Judged.Bad("damaged (its contents can't be read as a backup)")
         }
     }
 
@@ -579,11 +657,11 @@ object BackupFiles {
             readBytes(app, f)
         } catch (t: Throwable) {
             BackupLog.add(app, "open failed: read ${BackupLog.describe(t)}")
-            return Opened.Problem("That file couldn't be read.")
+            return Opened.Problem("Couldn't read that file: ${readProblem(t)}.")
         }
-        if (bytes.isEmpty()) return Opened.Problem("That file is empty.")
+        if (bytes.isEmpty()) return Opened.Problem("That file is empty, so it can't be a Leafwhirl backup.")
         var usedPhonePassword = false
-        val text: String = if (BackupCrypto.hasMagic(bytes)) {
+        val plainBytes: ByteArray = if (BackupCrypto.hasMagic(bytes)) {
             val phone = if (password == null && tryPhonePassword) BackupPrefs.rememberedPassword(app) else null
             val pw = password ?: phone ?: return Opened.NeedsPassword
             val plain = try {
@@ -598,18 +676,37 @@ object BackupFiles {
                 phone?.fill(' ')
             }
             usedPhonePassword = phone != null
-            String(plain, StandardCharsets.UTF_8)
+            plain
         } else {
-            String(bytes, StandardCharsets.UTF_8).removePrefix("\uFEFF")
+            bytes
         }
-        if (!CompleteProfileVault.looksLikeBackup(text)) {
-            BackupLog.add(app, "open: not a backup (${BackupNaming.sniff(bytes.copyOf(minOf(bytes.size, 64)))})")
-            return Opened.Problem("That file isn't a Leafwhirl backup.")
+        // v3.6.5: judged by content only; the file's name and type play no part.
+        val judged = judgePlain(plainBytes)
+        if (judged is Judged.Bad) {
+            BackupLog.add(
+                app,
+                "open: not restorable (${judged.reason}; ${BackupNaming.sniff(bytes.copyOf(minOf(bytes.size, 64)))}, " +
+                    "${bytes.size} bytes)"
+            )
+            return Opened.Problem("Can't restore that file: ${judged.reason}.")
         }
-        val counts = countsOf(text) ?: return Opened.Problem("That backup is damaged.")
-        val header = BackupNaming.headerSummary(text.take(HEAD_BYTES))
+        val ok = judged as Judged.Ok
+        val header = BackupNaming.headerSummary(ok.text.take(HEAD_BYTES))
         val savedAt = header?.savedAt?.takeIf { it > 0L } ?: f.savedAt
-        return Opened.Ready(text, counts.first, counts.second, savedAt, usedPhonePassword)
+        BackupLog.add(app, "open ok: ${bytes.size} bytes, books=${ok.books} rated=${ok.rated}" + if (header == null) ", older format" else "")
+        return Opened.Ready(ok.text, ok.books, ok.rated, savedAt, usedPhonePassword)
+    }
+
+    /** Why a file couldn't be read, in plain words (never a path or a uri). */
+    fun readProblem(t: Throwable): String {
+        val msg = t.message.orEmpty()
+        return when {
+            msg.contains("too large", ignoreCase = true) -> "it's larger than 24 MB, too large to be a Leafwhirl backup"
+            t is SecurityException -> "Leafwhirl wasn't given permission to open it"
+            t is java.io.FileNotFoundException -> "it isn't there any more, or Leafwhirl isn't allowed to open it"
+            msg.isNotBlank() -> BackupNaming.sanitizeForLog(msg).take(80)
+            else -> t.javaClass.simpleName
+        }
     }
 
     private fun readBytes(context: Context, f: Found): ByteArray {
@@ -627,6 +724,8 @@ object BackupFiles {
         var n = 0
         for (f in targets) {
             if (!BackupNaming.isOwnName(f.name)) continue
+            // v3.6.5: the lists also show Download / Documents; clean up only ever touches the backup folders.
+            if (f.place != Place.FOLDER && f.place != Place.FALLBACK) continue
             val ok = runCatching {
                 val file = f.file
                 val uri = f.uri
@@ -672,19 +771,50 @@ object BackupFiles {
 
     // ---- Open with… / Share → Leafwhirl ----
 
-    /** Copies a file handed to the app into its own cache (the sender's grant may not last) and describes it. */
+    /**
+     * Copies a file handed to the app into its own cache (the sender's grant may not last) and describes it. v3.6.5:
+     * any type and any name (content: or file:); only what is inside decides.
+     */
     fun takeIncoming(context: Context, uri: Uri): Found {
         val app = context.applicationContext
         val resolver = context.contentResolver
-        val shown = queryName(resolver, uri)?.takeIf { it.isNotBlank() } ?: "Shared file"
-        val bytes = resolver.openInputStream(uri)?.use { readCapped(it) } ?: error("couldn't open the shared file")
+        val shown = queryName(resolver, uri)?.takeIf { it.isNotBlank() }
+            ?: (if (uri.scheme == "file") uri.lastPathSegment else null)?.takeIf { it.isNotBlank() }
+            ?: "Shared file"
+        val bytes = resolver.openInputStream(uri)?.use { readCapped(it) }
+            ?: error("the app that shared it didn't hand the file over")
+        return keepIncoming(app, bytes, shown)
+    }
+
+    /** v3.6.5: a backup shared as text (some apps share a file's contents instead of the file). */
+    fun takeIncomingText(context: Context, text: String): Found =
+        keepIncoming(context.applicationContext, text.toByteArray(StandardCharsets.UTF_8), "Shared text")
+
+    private fun keepIncoming(app: Context, bytes: ByteArray, shown: String): Found {
         val dir = File(app.cacheDir, INCOMING_DIR).apply { mkdirs() }
         dir.listFiles()?.forEach { old -> runCatching { old.delete() } }
         val copy = File(dir, "incoming-${System.currentTimeMillis()}.bin")
         copy.writeBytes(bytes)
-        BackupLog.add(app, "incoming file received: ${bytes.size} bytes")
-        return describeFile(copy, Place.INCOMING, "Shared with Leafwhirl", shown)
+        BackupLog.add(
+            app,
+            "incoming file received: ${bytes.size} bytes, ${BackupNaming.sniff(bytes.copyOf(minOf(bytes.size, HEAD_BYTES)))}, " +
+                "looks like a backup: ${BackupNaming.looksLikeBackupHead(bytes.copyOf(minOf(bytes.size, HEAD_BYTES)))}"
+        )
+        return describeIncoming(copy, shown)
     }
+
+    /** The app's cached copy of a handed-in file, described (again after a recreated window). */
+    fun describeIncoming(copy: File, shownName: String): Found {
+        if (!copy.isFile) error("the shared file's copy is gone; share it again")
+        return describeFile(copy, Place.INCOMING, "Shared with Leafwhirl", shownName)
+    }
+
+    /** The card's source line for a hand-off that couldn't be read at all. */
+    fun incomingPlaceholder(shownName: String): Found = Found(
+        key = "incoming:$shownName", name = shownName, place = Place.INCOMING, folderLabel = "Shared with Leafwhirl",
+        file = null, uri = null, lastModified = 0L, size = -1L, encrypted = false, books = null, rated = null,
+        savedAt = 0L, problem = "couldn't be read"
+    )
 
     // ---- Small helpers ----
 

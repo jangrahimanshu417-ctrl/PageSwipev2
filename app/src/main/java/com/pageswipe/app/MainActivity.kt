@@ -200,16 +200,27 @@ class MainActivity : ComponentActivity() {
     private fun handleLaunchExtras(launch: Intent?) {
         if (launch == null) return
         if ((launch.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
-        if (launch.getBooleanExtra(EXTRA_QUICK_READ, false)) quickReadSignal.intValue += 1
-        if (launch.getBooleanExtra(EXTRA_OPEN_MORNING, false)) morningSignal.intValue += 1
-        if (launch.getBooleanExtra(EXTRA_OPEN_PHARMACY, false)) pharmacySignal.intValue += 1
+        // v3.6.5: any app can now Share to Leafwhirl; extras that fail to unpack are never worth a crash at launch.
+        runCatching {
+            if (launch.getBooleanExtra(EXTRA_QUICK_READ, false)) quickReadSignal.intValue += 1
+            if (launch.getBooleanExtra(EXTRA_OPEN_MORNING, false)) morningSignal.intValue += 1
+            if (launch.getBooleanExtra(EXTRA_OPEN_PHARMACY, false)) pharmacySignal.intValue += 1
+            Unit
+        }
         // v3.6.4: a backup file opened with Leafwhirl (Open with… / Share) goes to the backup confirm card.
-        BackupIncoming.accept(launch)
+        // v3.6.5: it waits outside composition until the app is ready; getIntent() then stops carrying it.
+        if (BackupIncoming.accept(launch)) this.setIntent(BackupIncoming.cleared(launch))
     }
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // v3.6.5: a backup shared or opened from another app starts a copy of this window inside that app's task.
+        // It is handed on to Leafwhirl's own window (one shelf; the restore lands where the reader looks).
+        if (savedInstanceState == null && !isTaskRoot && BackupIncoming.forwardToOwnTask(this, intent)) {
+            finish()
+            return
+        }
         // v3.5.2: the saved shelf (one large JSON) is read and parsed off the main thread while the window is
         // set up; the first composition takes the result (or reads it itself if that thread failed).
         val vaultPreload = FutureTask(Callable { CompleteProfileVault.loadFromDevice(applicationContext) })

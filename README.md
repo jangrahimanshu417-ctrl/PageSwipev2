@@ -51,6 +51,15 @@ If the workflow is missing, check step 9 of the upload guide. If your branch is 
 
 This APK is debug-signed for personal testing, not a Play Store release. GitHub debug keys may change across runs. If updating fails, **save a backup (menu › Backup & restore › Quick save) before uninstalling**, reinstall, then restore. Never upload signing keys, passwords or tokens.
 
+## New in v3.6.5: old backups always restore
+- Backup lists (All backups, Restore latest, Import a file) now search Backups, Download and Documents (and their
+  Leafwhirl folders, one level deep) and recognise a backup by what's inside it, not its name, so older .json backups,
+  renamed copies and .txt copies are found. Import a file has "Show every .json file".
+- Sharing a backup to Leafwhirl (or Open with) now always opens Leafwhirl's own window and shows the restore card,
+  even during the opening or Pip's welcome. Anything that can't be restored gets a clear one-line reason.
+- Safety: automatic clean-up and "Replace previous backup" now only ever delete new .lwb backups. Older .json backups
+  are never removed automatically (you can still tick them in Clean up old backups).
+
 ## New in v3.6.4: Backup & restore, Pip's letters and bigger buttons
 
 **Backup & restore** (see "Local backup / restore" below for every detail)
@@ -61,11 +70,13 @@ This APK is debug-signed for personal testing, not a Play Store release. GitHub 
 - Every backup is written safely, then read back and checked. A bad file is deleted and older ones are kept.
 - **When I save**: Replace previous (default), Keep a new copy, or Ask each time.
 - **Auto backup**: daily and after big changes. Silent unless it fails; keeps the newest 14 (or 7 or 30).
+- Replace and Auto backup only ever remove `Leafwhirl-backup-….lwb` files. From 3.6.5, older-format backups
+  (`.leafwhirl.json` and any other non-.lwb file) are never removed automatically, only when ticked in Clean up.
 - **Restore** from an in-app list (Latest tag, dates in words, sizes, what's inside). One confirm card with
   **Replace everything** or **Merge** (the newest version of each book wins; removed books stay removed).
 - Optional **password protection** (PBKDF2 + AES-GCM).
 - **Clean up old backups**, **Share a copy**, **Import a file** (Download, Documents, Backups).
-- **Open with / Share → Leafwhirl** for .lwb files.
+- **Open with / Share → Leafwhirl** for .lwb files (from 3.6.5 also any old .json or .txt backup, judged by content).
 - A first-run "Restore your latest backup?" before Pip's welcome.
 - Older backups (.leafwhirl.json, Leafwhirl-Backup-*.json, ReadingProfile backups) still restore.
 - Backups now also carry **Pip's letters** and your **notes to future you**. Older backups simply don't have them.
@@ -295,18 +306,28 @@ removed. No system file or folder picker is used anywhere (it could open the Wor
   The card goes away once allowed or after **Not now** (then a small "Allow access" stays on this screen only). Without
   access, backups are saved in **Documents/Backups/Leafwhirl** instead (Android 10+), and the screen says so in one line.
 - **Quick save**: one tap, no dialog; the status line names the file and folder. (Also the Reading DNA tab's **Save Local Backup**.)
-- **Restore latest** and **All backups**: an in-app list of the backup folders, newest first, with a **Latest** tag, the date
-  in words, the size and what's inside ("86 books · 41 rated"). Protected files say "Locked · enter password to see";
-  damaged files are greyed out with the reason.
-- **When I save**: **Replace previous backup** (default: the new file is written and checked, then older Leafwhirl backups in
-  that folder are deleted), **Keep a new copy each time**, or **Ask each time**.
+- **Restore latest** and **All backups**: an in-app list, newest first, with a **Latest** tag, the date in words, the size and
+  what's inside ("86 books · 41 rated"). It looks in Backups/Leafwhirl, Backups, Documents/Backups/Leafwhirl, Download,
+  Download/Leafwhirl, Documents, Documents/Leafwhirl, Leafwhirl and the top of Internal storage (and one folder below
+  Download, Documents and Backups), and recognises a backup by what is inside, whatever it is called: any .lwb, and any
+  .json, .txt or extension-less file whose first lines are a Leafwhirl or PageSwipe backup. Protected files say "Locked ·
+  enter password to see"; damaged files are greyed out with the reason (tap one to see it in full).
+- **When I save**: **Replace previous backup** (default: the new file is written and checked, then older
+  `Leafwhirl-backup-….lwb` files in that folder are deleted; from 3.6.5 older-format `.leafwhirl.json` backups and any
+  other file are always kept), **Keep a new copy each time**, or **Ask each time**.
 - **Auto backup** (on by default): once a day and about two minutes after a big change (a library import, a Merge restore, 25
-  shelf edits), silent unless it fails. Keeps the newest **7 / 14 / 30** (default 14).
+  shelf edits), silent unless it fails. Keeps the newest **7 / 14 / 30** (default 14) `.lwb` backups; older-format
+  backups are never trimmed.
 - **Protect backups with a password** (off by default): PBKDF2 + AES-GCM, files start with `LEAFWHIRL1`. The password is never stored
   as text; it is kept encrypted by a key in this phone's Android Keystore so auto backups can protect files too.
-- **Clean up old backups**: tick files (with sizes) or "Keep newest N", then **Delete ticked**.
+- **Clean up old backups**: tick files (with sizes) or "Keep newest N", then **Delete ticked**. Only Backups/Leafwhirl
+  and the fallback folder are listed. "Keep newest N" ticks only `.lwb` backups; an older-format `.leafwhirl.json`
+  backup is deleted only if you tick it yourself.
 - **Share a copy**: the Android share sheet (Drive, email, a chat…).
-- **Import a file**: backup files found in Download, Documents and Backups.
+- **Import a file**: the same places and the same content check, plus a **Show every .json file** switch that lists every
+  .json and .txt file there, so an old backup can be picked by name even if the check misses it.
+- **Open with… / Share → Leafwhirl**: any file type from any app (a Files app may send a .json as JSON, text or "any
+  type"); only what is inside decides. A file that isn't a backup, or can't be read, gets one plain line saying why.
 - **Backup diagnostics** (link at the bottom): the last 50 backup events, with no book titles, file names or passwords.
 
 Every restore (the list, Restore latest, Import a file, Open with… Leafwhirl, Share → Leafwhirl, and the first-run

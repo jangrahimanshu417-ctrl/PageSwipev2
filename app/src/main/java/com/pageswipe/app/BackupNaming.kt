@@ -1,5 +1,6 @@
 package com.pageswipe.app
 
+import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -47,8 +48,18 @@ object BackupNaming {
         return runCatching { LocalDateTime.parse(stamp, STAMP) }.getOrNull()
     }
 
-    /** One of this app's own backup files (the only names Replace and cleanup may delete). */
+    /** One of this app's own backup files (the only names "Clean up old backups" may delete, when ticked). */
     fun isOwnName(name: String?): Boolean = name != null && OWN_NAME.matches(name) && parseTime(name) != null
+
+    private val OWN_LWB_NAME = Regex("^Leafwhirl-backup-\\d{4}-\\d{2}-\\d{2}-\\d{6}\\.lwb$")
+
+    /**
+     * v3.6.5: the only files "Replace previous backup", auto backups and "Keep newest N" ever remove: exactly
+     * Leafwhirl-backup-yyyy-MM-dd-HHmmss.lwb. Older-format backups (.leafwhirl.json, any non-.lwb file) are never
+     * removed automatically; the reader can still tick them in "Clean up old backups".
+     */
+    fun isAutoRemovableName(name: String?): Boolean =
+        name != null && OWN_LWB_NAME.matches(name) && parseTime(name) != null
 
     /**
      * Any file this app recognises as a backup, old names included: any *.lwb, and *.json named Leafwhirl-…backup…
@@ -66,17 +77,90 @@ object BackupNaming {
         return ours && lower.contains("backup")
     }
 
+    // ---- v3.6.5: which files are worth opening (the content decides, never the name alone) ----
+
+    /** The lower-case extension of [name] ("json", "txt", "lwb"…), or null when it has none ("Leafwhirl-Backup (1)"). */
+    fun extensionOf(name: String?): String? {
+        if (name.isNullOrBlank()) return null
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0 || dot == name.length - 1) return null
+        val ext = name.substring(dot + 1).lowercase(Locale.ROOT)
+        // "Backup 21.12.2026" or "notes. old" have no real extension.
+        if (ext.length > 6 || ext.any { !it.isLetterOrDigit() } || ext.none { it.isLetter() }) return null
+        return ext
+    }
+
+    private val SNIFFABLE_EXTENSIONS = setOf("lwb", "json", "txt", "text", "bak", "backup")
+
+    /**
+     * A file the backup list opens to look inside: any *.lwb, *.json, *.txt (also .bak) or a name with no extension,
+     * renamed or not. Hidden files and half-written ".part" files never count.
+     */
+    fun isSniffableName(name: String?): Boolean {
+        if (name.isNullOrBlank() || name.startsWith(".")) return false
+        if (name.endsWith(".part", ignoreCase = true)) return false
+        val ext = extensionOf(name) ?: return true
+        return ext in SNIFFABLE_EXTENSIONS
+    }
+
+    /** "Show every .json file" in Import a file: every visible .json (and .txt) file, whatever is inside. */
+    fun isJsonOrTextName(name: String?): Boolean {
+        if (name.isNullOrBlank() || name.startsWith(".")) return false
+        val ext = extensionOf(name)
+        return ext == "json" || ext == "txt"
+    }
+
     // ---- What a file holds (from its first bytes) ----
 
     enum class Format { ENCRYPTED, JSON, UNKNOWN }
 
-    /** Sniffs the first bytes of a file: the protected magic, a JSON object (a UTF-8 BOM and spaces allowed), or other. */
+    /**
+     * The text of a plain backup's bytes: UTF-8 (a BOM is dropped), or UTF-16 when the file starts with a UTF-16
+     * BOM (some text editors save that way).
+     */
+    fun decodeText(bytes: ByteArray): String {
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16LE)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16BE)
+        }
+        return String(bytes, StandardCharsets.UTF_8).removePrefix("\uFEFF")
+    }
+
+    private val LEADING = charArrayOf('\uFEFF', ' ', '\n', '\r', '\t', '\u0000')
+
+    /** Sniffs the first bytes of a file: the protected magic, a JSON object (a BOM, UTF-16 and spaces allowed), or other. */
     fun sniff(head: ByteArray): Format {
         if (BackupCrypto.hasMagic(head)) return Format.ENCRYPTED
-        var i = 0
-        if (head.size >= 3 && head[0] == 0xEF.toByte() && head[1] == 0xBB.toByte() && head[2] == 0xBF.toByte()) i = 3
-        while (i < head.size && isJsonSpace(head[i])) i++
-        return if (i < head.size && head[i] == '{'.code.toByte()) Format.JSON else Format.UNKNOWN
+        return if (decodeText(head).trimStart(*LEADING).startsWith("{")) Format.JSON else Format.UNKNOWN
+    }
+
+    /**
+     * The JSON object inside [text] when something stands before or after it (a stray line pasted above it, a
+     * mail footer below): from the first "{" (within the first KB) to the last "}". Null when there is none.
+     */
+    fun extractJsonObject(text: String): String? {
+        val start = text.indexOf('{')
+        if (start < 0 || start > 1024) return null
+        val end = text.lastIndexOf('}')
+        if (end <= start) return null
+        return text.substring(start, end + 1)
+    }
+
+    /**
+     * v3.6.5: true when the first bytes of a file look like a Leafwhirl or PageSwipe backup, whatever the file is
+     * called: the protected magic, a v3.6.4 "backupHeader", or the fields every older backup wrote (pretty-printed
+     * or compact, with a BOM, UTF-8 or UTF-16, "version" first or anywhere, keys sorted by another tool).
+     */
+    fun looksLikeBackupHead(head: ByteArray): Boolean {
+        if (BackupCrypto.hasMagic(head)) return true
+        val text = decodeText(head)
+        val start = text.indexOf('{')
+        if (start < 0 || start > 1024) return false
+        val t = text.substring(start)
+        if (HEADER.containsMatchIn(t)) return true
+        return looksLikeOldBackupHead(t)
     }
 
     /** True when a JSON file was cut short: its last non-space byte is not the closing brace. */
@@ -86,8 +170,10 @@ object BackupNaming {
         return i < 0 || tail[i] != '}'.code.toByte()
     }
 
+    // A NUL counts as space: UTF-16 text ends "}\u0000", and some sync tools pad a file with NULs.
     private fun isJsonSpace(b: Byte): Boolean =
-        b == ' '.code.toByte() || b == '\n'.code.toByte() || b == '\r'.code.toByte() || b == '\t'.code.toByte()
+        b == ' '.code.toByte() || b == '\n'.code.toByte() || b == '\r'.code.toByte() || b == '\t'.code.toByte() ||
+            b == 0.toByte()
 
     /** What the "backupHeader" near the top of a v3.6.4 backup says (an older backup has none). */
     data class Summary(val books: Int, val rated: Int, val savedAt: Long)
@@ -105,15 +191,27 @@ object BackupNaming {
         return Summary(books.toInt(), rated.toInt(), (number("savedAt") ?: 0L).coerceAtLeast(0L))
     }
 
+    // The top-level fields only Leafwhirl / PageSwipe backups write (base363 serializeToJson and earlier).
+    private val BACKUP_KEYS = listOf(
+        "\"phase\"", "\"visualTheme\"", "\"selectedStyles\"", "\"baselineDna\"", "\"liveReadingDna\"",
+        "\"readerExtras\"", "\"tasteOverrides\"", "\"morningContent\"", "\"discoverySupply\""
+    )
+    private val BOOKS_LIST = Regex("\"books\"\\s*:\\s*\\[")
+
     /**
-     * An older (pre-3.6.4) plain backup, judged from its first bytes: a JSON object starting with the fields every
-     * Leafwhirl / PageSwipe backup has written first ("version", then "phase" or "visualTheme"), with no header.
+     * An older (pre-3.6.4) plain backup, judged from its first bytes: a JSON object with no header holding "version"
+     * and one of the fields every Leafwhirl / PageSwipe backup wrote ("phase", "visualTheme", … or the "books" list);
+     * or, when another tool moved "version" further down, two of those fields, or a "books" list of rated books.
      */
     fun looksLikeOldBackupHead(headText: String): Boolean {
-        val t = headText.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+        val t = headText.trimStart(*LEADING)
         if (!t.startsWith("{")) return false
         if (HEADER.containsMatchIn(t)) return false
-        return t.contains("\"version\"") && (t.contains("\"phase\"") || t.contains("\"visualTheme\"") || t.contains("\"books\""))
+        val keys = BACKUP_KEYS.count { t.contains(it) }
+        val version = t.contains("\"version\"")
+        val books = BOOKS_LIST.containsMatchIn(t)
+        val bookFields = books && t.contains("\"vibe\"") && t.contains("\"title\"")
+        return (version && (keys >= 1 || books)) || keys >= 2 || bookFields
     }
 
     // ---- Sorting, Latest and cleanup ----
@@ -145,8 +243,9 @@ object BackupNaming {
         newestFirst(entries.filter { it.good && it.size != 0L }, zone).firstOrNull()
 
     /**
-     * "Replace previous backup": after [justWritten] was written AND verified, every other own backup in the folder.
-     * Never: anything when verification failed, a name that isn't this app's own, the newest file, or [justWritten].
+     * "Replace previous backup": after [justWritten] was written AND verified, every other own .lwb backup in the
+     * folder. Never: anything when verification failed, an older-format or other name ([isAutoRemovableName]), the
+     * newest file, or [justWritten].
      */
     fun replacePlan(
         entries: List<Entry>,
@@ -157,12 +256,12 @@ object BackupNaming {
         if (!verified) return emptyList()
         if (entries.none { it.name == justWritten }) return emptyList()
         val newest = newestFirst(entries, zone).firstOrNull()
-        return entries.filter { isOwnName(it.name) && it.name != justWritten && it.key != newest?.key }
+        return entries.filter { isAutoRemovableName(it.name) && it.name != justWritten && it.key != newest?.key }
     }
 
     /**
-     * Auto backups and "Keep newest N": own backups beyond the newest [keep] (at least 1). Never after a failed
-     * verification, never the newest, never a non-own name, and never the only good backup left.
+     * Auto backups and "Keep newest N": own .lwb backups beyond the newest [keep] (at least 1). Never after a failed
+     * verification, never the newest, never an older-format or other name, and never the only good backup left.
      */
     fun keepNewestPlan(
         entries: List<Entry>,
@@ -171,13 +270,16 @@ object BackupNaming {
         zone: ZoneId = ZoneId.systemDefault()
     ): List<Entry> {
         if (!verified) return emptyList()
-        val own = newestFirst(entries.filter { isOwnName(it.name) }, zone)
+        val own = newestFirst(entries.filter { isAutoRemovableName(it.name) }, zone)
         val n = keep.coerceAtLeast(1)
         if (own.size <= n) return emptyList()
         return protectLastGood(entries, own.drop(n), zone)
     }
 
-    /** "Clean up old backups": the ticked own files, minus the newest and minus the only good one left. */
+    /**
+     * "Clean up old backups": the ticked own files (older-format .leafwhirl.json ones too, only when the reader ticks
+     * them), minus the newest and minus the only good one left.
+     */
     fun manualPlan(entries: List<Entry>, ticked: Set<String>, zone: ZoneId = ZoneId.systemDefault()): List<Entry> {
         val newest = newestFirst(entries, zone).firstOrNull()
         val drop = entries.filter { it.key in ticked && isOwnName(it.name) && it.key != newest?.key }

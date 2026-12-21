@@ -1,5 +1,8 @@
 package com.pageswipe.app
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -20,37 +23,148 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Collections
 import java.util.IdentityHashMap
 
 /**
  * v3.6.4: a file handed to Leafwhirl with Open with… or Share (MainActivity.handleLaunchExtras calls [accept]).
  * The backup screen takes it and shows the one confirm card; a file is never imported silently.
+ *
+ * v3.6.5: judged by content only, whatever type the sending app gives it (Files apps send .json as
+ * application/json, text/plain, application/octet-stream or a wildcard type). The file is read from EXTRA_STREAM,
+ * the ClipData or the data uri; a backup shared as text works too. It waits here, outside composition, until the app is on screen and ready (the opening, the
+ * first-run check), so it is never dropped, and while its card is up it stays here, so a recreated window shows the
+ * card again. A share that lands inside another app's task is first handed to Leafwhirl's own task
+ * ([forwardToOwnTask]): one window and one shelf, never a second copy of the app that the restore would miss.
  */
 object BackupIncoming {
-    private var pending: Uri? = null
-    val tick = mutableIntStateOf(0)
+    /** What was handed in. */
+    sealed class Item {
+        class Stream(val uri: Uri) : Item()
+        class Text(val text: String) : Item()
+        /** Already copied into the app's cache (the card was up when the window was recreated). */
+        class Copied(val file: File, val shownName: String) : Item()
+        /** A share with nothing readable in it. */
+        object Empty : Item()
+    }
 
-    fun accept(intent: Intent?): Boolean {
-        if (intent == null) return false
+    private const val EXTRA_FORWARDED = "leafwhirl.backup.forwarded"
+
+    /** Waiting to be shown (read by BackupHost; main thread). */
+    var pending by mutableStateOf<Item?>(null)
+        private set
+
+    /** Taken and on the confirm card; cleared when the card closes. */
+    @Volatile
+    private var inFlight: Item? = null
+
+    /** The backup hand-off in [intent] (Open with… / Share), or null when the intent is something else. */
+    fun itemOf(intent: Intent?): Item? {
+        if (intent == null) return null
+        val action = intent.action ?: return null
+        val send = action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE
+        if (action != Intent.ACTION_VIEW && !send) return null
         // A foreign intent's extras can fail to unpack: that is never worth a crash at launch.
-        val uri: Uri? = runCatching {
-            when (intent.action) {
-                Intent.ACTION_VIEW -> intent.data
-                Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-                else -> null
-            }
+        val uri = runCatching { streamUri(intent, send) }.getOrNull()
+        if (uri != null) return Item.Stream(uri)
+        if (!send) return null
+        val text = runCatching {
+            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
         }.getOrNull()
-        if (uri == null) return false
-        synchronized(this) { pending = uri }
-        tick.intValue += 1
+        return if (!text.isNullOrBlank()) Item.Text(text) else Item.Empty
+    }
+
+    @Suppress("DEPRECATION")
+    private fun streamUri(intent: Intent, send: Boolean): Uri? {
+        if (!send) return intent.data ?: clipUri(intent)
+        val typed: Uri? = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.firstOrNull()
+        } else {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+        }
+        if (typed != null) return typed
+        // Some apps put the stream in as text, or only in the ClipData.
+        val raw = runCatching { intent.extras?.get(Intent.EXTRA_STREAM) }.getOrNull()
+        val fromText = (raw as? CharSequence)?.toString()?.trim()
+            ?.takeIf { it.startsWith("content://") || it.startsWith("file://") }
+            ?.let { Uri.parse(it) }
+        return fromText ?: clipUri(intent) ?: intent.data
+    }
+
+    private fun clipUri(intent: Intent): Uri? {
+        val clip = intent.clipData ?: return null
+        for (i in 0 until clip.itemCount) {
+            val u = clip.getItemAt(i)?.uri
+            if (u != null) return u
+        }
+        return null
+    }
+
+    /** Queues the hand-off in [intent]; false when it holds none. Main thread (onCreate / onNewIntent). */
+    fun accept(intent: Intent?): Boolean {
+        val item = itemOf(intent) ?: return false
+        pending = item
         return true
     }
 
-    fun take(): Uri? = synchronized(this) {
-        val u = pending
+    /** The intent to keep as getIntent() once the hand-off is taken, so it is never handed in twice. */
+    fun cleared(intent: Intent): Intent =
+        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(intent.component)
+
+    /**
+     * A share opened inside another app's task (the Files app's): hands it to Leafwhirl's own task, with the read
+     * grant passed on, and the caller finishes this copy of the window. False when it isn't a hand-off, was already
+     * forwarded once, or couldn't be passed on (then it is handled where it is).
+     */
+    fun forwardToOwnTask(activity: Activity, intent: Intent?): Boolean {
+        if (intent == null || itemOf(intent) == null) return false
+        if (runCatching { intent.getBooleanExtra(EXTRA_FORWARDED, false) }.getOrDefault(true)) return false
+        val moved = runCatching {
+            val uri = (itemOf(intent) as? Item.Stream)?.uri
+            val forward = Intent(intent).apply {
+                component = ComponentName(activity, activity.javaClass)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                // The read grant follows the ClipData: it always carries exactly the file that will be read (a
+                // sender's ClipData may hold only text, or other files this app can't pass on).
+                if (uri != null) clipData = ClipData.newRawUri("", uri)
+                putExtra(EXTRA_FORWARDED, true)
+            }
+            activity.startActivity(forward)
+        }.isSuccess
+        runCatching {
+            BackupLog.add(
+                activity,
+                if (moved) "incoming hand-off moved to Leafwhirl's own window" else "incoming hand-off handled where it landed"
+            )
+        }
+        return moved
+    }
+
+    /** Takes the waiting hand-off (main thread); it stays remembered until [finished]. */
+    fun take(): Item? {
+        val item = pending ?: return null
         pending = null
-        u
+        inFlight = item
+        return item
+    }
+
+    /** The hand-off now lives as a copy in the app's cache. */
+    fun noteCopied(item: Item.Copied) {
+        inFlight = item
+    }
+
+    /** Its card closed (restored, cancelled or a problem shown and closed). */
+    fun finished() {
+        inFlight = null
+    }
+
+    /** A new window (the old one was recreated) shows the card that was up again. */
+    fun requeueInFlight() {
+        val item = inFlight ?: return
+        if (pending == null) pending = item
     }
 }
 
@@ -105,6 +219,11 @@ class BackupCenter internal constructor(
         private set
     var candidatesListed by mutableStateOf(false)
         private set
+    /** v3.6.5 Import a file › "Show every .json file": lists every .json / .txt file, even when sniffing misses it. */
+    var showEveryJson by mutableStateOf(false)
+        private set
+    /** A file handed in with Open with… / Share is being read (the card follows). */
+    private var readingIncoming by mutableStateOf(false)
     var saveMode by mutableStateOf(BackupSaveMode.REPLACE)
         private set
     var autoOn by mutableStateOf(true)
@@ -134,7 +253,9 @@ class BackupCenter internal constructor(
     private var loadedOnce = false
 
     /** Pip's welcome question waits while the first-run offer, the confirm card or this screen is up. */
-    val holdsPip: Boolean get() = firstRunPending || firstRunOffer != null || confirm != null || screenOpen
+    val holdsPip: Boolean
+        get() = firstRunPending || firstRunOffer != null || confirm != null || screenOpen ||
+            readingIncoming || BackupIncoming.pending != null
 
     private fun use24h(): Boolean = runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false)
 
@@ -166,6 +287,8 @@ class BackupCenter internal constructor(
     fun start() {
         if (started) return
         started = true
+        // A card for a shared file that was up when the window was recreated comes back.
+        BackupIncoming.requeueInFlight()
         scope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 runCatching {
@@ -311,11 +434,15 @@ class BackupCenter internal constructor(
         scope.launch {
             scanning = true
             val found = withContext(Dispatchers.IO) {
-                runCatching { Pair(BackupFiles.hasAccess(app), BackupFiles.listBackups(app)) }.getOrNull()
+                runCatching { Pair(BackupFiles.hasAccess(app), BackupFiles.listBackups(app)) }
+                    .onFailure { t -> BackupLog.add(app, "backup list failed: ${BackupLog.describe(t)}") }
+                    .getOrNull()
             }
             if (found != null) {
                 hasAccess = found.first
                 backups = found.second
+            } else {
+                say("Couldn't look through the backup folders just now. Backup diagnostics has the details.")
             }
             listed = true
             scanning = false
@@ -323,13 +450,23 @@ class BackupCenter internal constructor(
     }
 
     private fun refreshCandidates() {
+        val everyJson = showEveryJson
         scope.launch {
             candidatesListed = false
             candidates = withContext(Dispatchers.IO) {
-                runCatching { BackupFiles.importCandidates(app) }.getOrDefault(emptyList())
+                runCatching { BackupFiles.importCandidates(app, everyJsonFile = everyJson) }
+                    .onFailure { t -> BackupLog.add(app, "import list failed: ${BackupLog.describe(t)}") }
+                    .getOrDefault(emptyList())
             }
             candidatesListed = true
         }
+    }
+
+    /** Import a file › "Show every .json file". */
+    fun setShowEveryJson(on: Boolean) {
+        if (showEveryJson == on) return
+        showEveryJson = on
+        refreshCandidates()
     }
 
     private fun say(line: String) {
@@ -481,10 +618,18 @@ class BackupCenter internal constructor(
 
     // ---- Cleanup ----
 
+    /**
+     * v3.6.5: the lists now also show backups found in Download, Documents and Backups; clean up still works only in
+     * the backup folders themselves (Backups/Leafwhirl and the fallback), exactly as before.
+     */
+    val cleanupList: List<BackupFiles.Found>
+        get() = backups.filter { it.place == BackupFiles.Place.FOLDER || it.place == BackupFiles.Place.FALLBACK }
+
     /** Own-name files that may be ticked (never the newest). */
     fun tickable(f: BackupFiles.Found): Boolean {
         if (!BackupNaming.isOwnName(f.name)) return false
-        val newest = BackupNaming.newestFirst(backups.map { it.entry() }).firstOrNull()
+        if (f.place != BackupFiles.Place.FOLDER && f.place != BackupFiles.Place.FALLBACK) return false
+        val newest = BackupNaming.newestFirst(cleanupList.map { it.entry() }).firstOrNull()
         return f.key != newest?.key
     }
 
@@ -495,13 +640,13 @@ class BackupCenter internal constructor(
 
     /** "Keep newest N": ticks every own backup beyond the newest N (nothing is deleted until "Delete ticked"). */
     fun tickBeyond(keep: Int) {
-        val plan = BackupNaming.keepNewestPlan(backups.map { it.entry() }, keep)
+        val plan = BackupNaming.keepNewestPlan(cleanupList.map { it.entry() }, keep)
         cleanupTicked = plan.map { it.key }.toSet()
     }
 
     fun deleteTicked() {
         if (busy != null) return
-        val list = backups
+        val list = cleanupList
         val plan = BackupNaming.manualPlan(list.map { it.entry() }, cleanupTicked)
         val keys = plan.map { it.key }.toHashSet()
         val targets = list.filter { it.key in keys }
@@ -532,23 +677,39 @@ class BackupCenter internal constructor(
             backups = list
             listed = true
             val again = latest
-            if (again != null) openConfirm(again) else say("No backups found yet. Quick save makes your first one.")
+            if (again != null) {
+                openConfirm(again)
+            } else if (!hasAccess) {
+                say("Without storage access Leafwhirl only sees the backups it saved itself. Allow access, then try again.")
+            } else {
+                say("No backups found in Backups, Download or Documents. Import a file › Show every .json file lists every file there.")
+            }
         }
     }
 
+    /**
+     * The confirm card for [found]. v3.6.5: every file is opened and judged by what it holds, even one the list
+     * greyed out, so the card always says exactly why a file can't be restored (never a silent tap).
+     */
     fun openConfirm(found: BackupFiles.Found) {
-        if (!found.good) {
-            say("That file can't be restored: ${found.problem}.")
-            return
-        }
         val card = ConfirmState(found)
         confirm = card
         scope.launch {
             card.opened = withContext(Dispatchers.IO) {
                 runCatching { BackupFiles.open(app, found, password = null, tryPhonePassword = true) }
-                    .getOrElse { BackupFiles.Opened.Problem("That file couldn't be read.") }
+                    .getOrElse { t ->
+                        BackupLog.add(app, "open failed: ${BackupLog.describe(t)}")
+                        BackupFiles.Opened.Problem("Couldn't read that file: ${BackupFiles.readProblem(t)}.")
+                    }
             }
         }
+    }
+
+    /** The card with one plain reason (a shared file that couldn't be read at all). */
+    private fun showProblem(shownName: String, reason: String) {
+        val card = ConfirmState(BackupFiles.incomingPlaceholder(shownName))
+        card.opened = BackupFiles.Opened.Problem(reason)
+        confirm = card
     }
 
     fun unlock() {
@@ -581,8 +742,10 @@ class BackupCenter internal constructor(
     }
 
     fun cancelConfirm() {
-        if (confirm?.working == true) return
+        val card = confirm ?: return
+        if (card.working) return
         confirm = null
+        if (card.source.place == BackupFiles.Place.INCOMING) BackupIncoming.finished()
     }
 
     private class Prepared(
@@ -650,6 +813,7 @@ class BackupCenter internal constructor(
                     "rated=${finalBundle.books.count { it.vibe != ShelfVibe.UNRATED }}"
             )
             if (merge) withContext(Dispatchers.IO) { BackupSchedule.afterBigChange(app, "merge") }
+            if (card.source.place == BackupFiles.Place.INCOMING) BackupIncoming.finished()
             confirm = null
             firstRunOffer = null
             closeScreen()
@@ -733,21 +897,50 @@ class BackupCenter internal constructor(
 
     // ---- Import a file, Open with…, Share → Leafwhirl ----
 
+    /**
+     * v3.6.5: shows the card for a file handed in with Open with… / Share. Called by BackupHost once the app is on
+     * screen and ready; a hand-off that comes during the opening, Pip's question or the first-run check waits for
+     * it. Every outcome is visible: the card with the file's contents, or the card with the reason.
+     */
     fun handleIncoming() {
-        val uri = BackupIncoming.take() ?: return
+        if (confirm?.working == true || readingIncoming) return
+        val item = BackupIncoming.take() ?: return
+        firstRunOffer = null
+        readingIncoming = true
         scope.launch {
-            val found = withContext(Dispatchers.IO) {
-                runCatching { BackupFiles.takeIncoming(app, uri) }
-                    .onFailure { t -> BackupLog.add(app, "incoming file couldn't be read: ${BackupLog.describe(t)}") }
-                    .getOrNull()
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    when (item) {
+                        is BackupIncoming.Item.Stream -> BackupFiles.takeIncoming(app, item.uri)
+                        is BackupIncoming.Item.Text -> BackupFiles.takeIncomingText(app, item.text)
+                        is BackupIncoming.Item.Copied -> BackupFiles.describeIncoming(item.file, item.shownName)
+                        BackupIncoming.Item.Empty -> null
+                    }
+                }
             }
-            if (found == null) {
-                say("That file couldn't be opened. If it's in your storage, try Backup & restore › Import a file.")
-            } else if (!found.good) {
-                say("That file can't be restored: ${found.problem}.")
-            } else {
-                openConfirm(found)
+            readingIncoming = false
+            val found = outcome.getOrNull()
+            val copy = found?.file
+            if (found != null && copy != null && item !is BackupIncoming.Item.Copied) {
+                BackupIncoming.noteCopied(BackupIncoming.Item.Copied(copy, found.name))
             }
+            val failure = outcome.exceptionOrNull()
+            when {
+                failure != null -> {
+                    BackupLog.add(app, "incoming file couldn't be read: ${BackupLog.describe(failure)}")
+                    showProblem("Shared file", "Couldn't read that file: ${BackupFiles.readProblem(failure)}.")
+                }
+                found == null -> {
+                    BackupLog.add(app, "incoming share held no file or text")
+                    showProblem(
+                        "Shared with Leafwhirl",
+                        "Nothing readable came with that share. Share the backup file itself, not a link to it."
+                    )
+                }
+                else -> openConfirm(found)
+            }
+            // A second file shared while this one was being read: the newest share is shown.
+            if (BackupIncoming.pending != null) handleIncoming()
         }
     }
 
@@ -763,7 +956,9 @@ class BackupCenter internal constructor(
                     val list = withContext(Dispatchers.IO) { runCatching { BackupFiles.listBackups(app) }.getOrDefault(emptyList()) }
                     backups = list
                     listed = true
-                    latest?.let { firstRunOffer = FirstRunOffer.RestoreLatest(it) }
+                    // A file handed in with Open with… / Share goes first; the offer isn't stacked on its card.
+                    val busyWithIncoming = confirm != null || readingIncoming || BackupIncoming.pending != null
+                    if (!busyWithIncoming) latest?.let { firstRunOffer = FirstRunOffer.RestoreLatest(it) }
                 } else {
                     val folder = withContext(Dispatchers.IO) { BackupFiles.folderExists() }
                     val asked = withContext(Dispatchers.IO) { BackupPrefs.accessPromptDone(app) }

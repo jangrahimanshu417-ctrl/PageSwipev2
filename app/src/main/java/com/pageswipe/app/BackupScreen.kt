@@ -95,16 +95,24 @@ fun BackupHost(center: BackupCenter, palette: ThemePalette, ready: Boolean) {
 
     LaunchedEffect(center) { center.start() }
     val lifecycleOwner = LocalLifecycleOwner.current
+    // v3.6.5: only a window on screen takes a handed-in file (a stopped copy of the app must never take it unseen).
+    var onScreen by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
     DisposableEffect(lifecycleOwner, center) {
         val observer = LifecycleEventObserver { _, event ->
+            onScreen = event.targetState.isAtLeast(Lifecycle.State.STARTED)
             if (event == Lifecycle.Event.ON_RESUME) center.onResume()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val incoming = BackupIncoming.tick.intValue
-    LaunchedEffect(incoming, ready) {
-        if (incoming > 0 && ready) center.handleIncoming()
+    // Open with… / Share: waits (never dropped) until the opening has gone and the window is on screen; a restore
+    // in progress finishes first.
+    val incoming = BackupIncoming.pending
+    val restoring = center.confirm?.working == true
+    LaunchedEffect(incoming, ready, onScreen, restoring) {
+        if (incoming != null && ready && onScreen && !restoring) center.handleIncoming()
     }
 
     if (center.screenOpen) {
@@ -344,7 +352,9 @@ private fun ColumnScope.BackupMainPage(center: BackupCenter, palette: ThemePalet
 
     Text(
         "Backups are files named Leafwhirl-backup-date-time.lwb in ${BackupNaming.INTERNAL_STORAGE}/" +
-            "${BackupNaming.FOLDER_PATH}. These settings belong to this phone and are never changed by a restore.",
+            "${BackupNaming.FOLDER_PATH}. Replace and Auto backup only ever remove these .lwb files; older backups " +
+            "(.leafwhirl.json and others) are always kept. These settings belong to this phone and are never " +
+            "changed by a restore.",
         fontSize = 11.sp,
         lineHeight = 15.sp,
         color = palette.secondaryText
@@ -432,9 +442,10 @@ private fun ColumnScope.BackupListPage(center: BackupCenter, palette: ThemePalet
 @Composable
 private fun ColumnScope.BackupCleanupPage(center: BackupCenter, palette: ThemePalette) {
     var confirmDelete by remember { mutableStateOf(false) }
-    val list = center.backups
+    val list = center.cleanupList
     BackupHint(
-        "Tick the backups to delete. The newest backup, the only good one and files with other names are always kept.",
+        "Tick the backups to delete. The newest backup, the only good one and files with other names are always kept. " +
+            "Older-format backups (.leafwhirl.json) are only deleted if you tick them here.",
         palette
     )
     Text("Keep newest", fontSize = 12.sp, color = palette.secondaryText)
@@ -504,6 +515,7 @@ private fun ColumnScope.BackupCleanupPage(center: BackupCenter, palette: ThemePa
                     f.key == latestKey -> "Latest · always kept"
                     !BackupNaming.isOwnName(f.name) -> "Other name · not removed here"
                     !canTick -> "Newest · always kept"
+                    !BackupNaming.isAutoRemovableName(f.name) -> "Older format · deleted only if you tick it"
                     else -> null
                 }
                 Text(
@@ -549,7 +561,8 @@ private fun ColumnScope.BackupCleanupPage(center: BackupCenter, palette: ThemePa
 @Composable
 private fun ColumnScope.BackupImportPage(center: BackupCenter, palette: ThemePalette, onRequestAccess: () -> Unit) {
     BackupHint(
-        "Backup files found in Download, Documents and Backups on this phone. Tap one to see what's inside first.",
+        "Backups found in Backups, Download and Documents (and one folder down), whatever they are called: " +
+            "Leafwhirl looks inside each .json, .txt and .lwb file. Tap one to see what's inside first.",
         palette
     )
     if (!center.hasAccess) {
@@ -557,12 +570,26 @@ private fun ColumnScope.BackupImportPage(center: BackupCenter, palette: ThemePal
         GoldButton(text = "Allow access", onClick = onRequestAccess, palette = palette, modifier = Modifier.fillMaxWidth())
         return
     }
+    BackupToggleRow(
+        title = "Show every .json file",
+        subtitle = "Also lists .json and .txt files that don't look like a backup, so you can pick yours by name.",
+        on = center.showEveryJson,
+        palette = palette,
+        onToggle = { on -> center.setShowEveryJson(on) }
+    )
     if (!center.candidatesListed) {
         BackupHint("Looking…", palette)
         return
     }
     if (center.candidates.isEmpty()) {
-        BackupHint("No backup files found in Download, Documents or Backups.", palette)
+        BackupHint(
+            if (center.showEveryJson) {
+                "No .json, .txt or .lwb files found in Backups, Download or Documents."
+            } else {
+                "No backup files found in Backups, Download or Documents. Turn on Show every .json file to see them all."
+            },
+            palette
+        )
         return
     }
     center.candidates.forEach { f ->
@@ -606,7 +633,8 @@ private fun BackupFileRow(
             .clip(shape)
             .background(palette.cardSurface.copy(alpha = if (faded) 0.45f else 1f))
             .border(1.dp, palette.hairline(if (isLatest) 0.8f else 0.3f), shape)
-            .clickable(enabled = f.good, role = Role.Button, onClick = onClick)
+            // v3.6.5: a greyed-out file can still be tapped: its card says exactly why it can't be restored.
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
@@ -755,7 +783,10 @@ private fun BackupConfirmCard(center: BackupCenter, card: BackupCenter.ConfirmSt
 private fun BackupAskDialog(center: BackupCenter, palette: ThemePalette) {
     BackupCardDialog(palette = palette, onDismiss = { center.askSaveOpen = false }) {
         Text("Save a backup", fontFamily = FontFamily.Serif, fontSize = 20.sp, color = palette.primaryText)
-        BackupHint("Replace your previous backups with this one, or keep a new copy?", palette)
+        BackupHint(
+            "Replace your previous .lwb backups with this one, or keep a new copy? Older-format backups are always kept.",
+            palette
+        )
         GoldButton(text = "Replace", onClick = { center.save(replace = true) }, palette = palette, modifier = Modifier.fillMaxWidth())
         OutlineButton(text = "Keep a new copy", onClick = { center.save(replace = false) }, palette = palette, modifier = Modifier.fillMaxWidth())
         OutlineButton(text = "Cancel", onClick = { center.askSaveOpen = false }, palette = palette, modifier = Modifier.fillMaxWidth())
