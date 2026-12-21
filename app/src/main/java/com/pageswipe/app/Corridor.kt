@@ -1038,7 +1038,7 @@ fun CorridorHintBanner(palette: ThemePalette, onOpen: () -> Unit, onDismiss: () 
         }
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClickLabel = "Dismiss", onClick = onDismiss),
             contentAlignment = Alignment.Center

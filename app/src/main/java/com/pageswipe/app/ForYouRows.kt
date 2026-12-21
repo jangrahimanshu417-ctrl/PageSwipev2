@@ -480,7 +480,7 @@ fun RowBookDetailDialog(
                         palette,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(42.dp)) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.secondaryText)
                     }
                 }

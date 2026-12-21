@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.LocalLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -1130,13 +1131,15 @@ fun ShelfKeepsakesStrip(
 @Composable
 private fun KeepsakeChip(palette: ThemePalette, glyph: String, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(12.dp)
+    // v3.6.4: about 40dp tall (was 32) inside a 48dp touch target.
     Row(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .clip(shape)
             .background(palette.cardSurface)
             .border(1.dp, palette.hairline(0.45f), shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(glyph, fontSize = 13.sp, color = palette.accentGold)

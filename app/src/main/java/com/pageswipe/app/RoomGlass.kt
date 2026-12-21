@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -234,6 +235,7 @@ fun GlassLampButton(palette: ThemePalette, calmMotion: Boolean, modifier: Modifi
     Box(modifier = modifier) {
         Box(
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .size(36.dp)
                 .clip(CircleShape)
                 .background(palette.cardSurface)
@@ -390,6 +392,7 @@ internal fun GlassStop(label: String, selected: Boolean, palette: ThemePalette, 
         color = if (selected) palette.accentGold else palette.secondaryText,
         maxLines = 1,
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(50))
             .clickable(role = Role.Button, onClickLabel = "Set the reading glass to $label", onClick = onPick)
             .padding(horizontal = 8.dp, vertical = 8.dp)

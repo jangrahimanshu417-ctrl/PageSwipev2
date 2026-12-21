@@ -49,7 +49,75 @@ If the workflow is missing, check step 9 of the upload guide. If your branch is 
 5. Swipe left/right or use **Already Read**. Ratings feed your Reading DNA, and Matchmaker offers one pick at a time.
 6. After installing, disable the temporary unknown-apps permission if you no longer need it.
 
-This APK is debug-signed for personal testing, not a Play Store release. GitHub debug keys may change across runs. If updating fails, **export a local JSON backup before uninstalling**, reinstall, then restore. Never upload signing keys, passwords or tokens.
+This APK is debug-signed for personal testing, not a Play Store release. GitHub debug keys may change across runs. If updating fails, **save a backup (menu › Backup & restore › Quick save) before uninstalling**, reinstall, then restore. Never upload signing keys, passwords or tokens.
+
+## New in v3.6.4: Backup & restore, Pip's letters and bigger buttons
+
+**Backup & restore** (see "Local backup / restore" below for every detail)
+- **Backup & restore** replaces the Backups window: one full-screen page in the top-right menu, with no system file or
+  folder picker anywhere (no more Work-profile tab).
+- Backups are `Leafwhirl-backup-yyyy-MM-dd-HHmmss.lwb` in **Internal storage › Backups › Leafwhirl**, after one
+  "Allow access". Without access they go to Documents/Backups/Leafwhirl.
+- Every backup is written safely, then read back and checked. A bad file is deleted and older ones are kept.
+- **When I save**: Replace previous (default), Keep a new copy, or Ask each time.
+- **Auto backup**: daily and after big changes. Silent unless it fails; keeps the newest 14 (or 7 or 30).
+- **Restore** from an in-app list (Latest tag, dates in words, sizes, what's inside). One confirm card with
+  **Replace everything** or **Merge** (the newest version of each book wins; removed books stay removed).
+- Optional **password protection** (PBKDF2 + AES-GCM).
+- **Clean up old backups**, **Share a copy**, **Import a file** (Download, Documents, Backups).
+- **Open with / Share → Leafwhirl** for .lwb files.
+- A first-run "Restore your latest backup?" before Pip's welcome.
+- Older backups (.leafwhirl.json, Leafwhirl-Backup-*.json, ReadingProfile backups) still restore.
+- Backups now also carry **Pip's letters** and your **notes to future you**. Older backups simply don't have them.
+  Restoring never loses a letter or a note that is already on this phone, and a note you let go never comes back.
+
+**Pip's monthly letter and notes to future you**
+- On the 1st of each month Pip leaves you a short letter about the month before: a few kind lines, never a score.
+  Open it when it appears, or later from menu › **Pip's letters**.
+- At the end of a Book Pharmacy story you can write a one-line **note to future you**. Pip brings it back some weeks
+  later, one evening. Keep it (it is filed under Pip's letters › Notes from you) or let it go.
+- A new **Pip's monthly letter** switch sits under menu › **Daily notifications**, below the morning and evening
+  notes. It sends one quiet notification on the 1st, and only when a letter is waiting.
+
+**Prettier and easier to tap**
+- The garden bunny is the same size by day and by night, and its hops, landings and naps are smoother (one picture at
+  a time, never two). The little bunny that hops along the bookshelf no longer shrinks mid-hop.
+- Festival sparkles, lights and confetti loop seamlessly, with no jump every few hours.
+- **Bigger buttons**: nearly every button, chip and link now has a touch area of at least 48 dp. Most look the same; a few
+  small ones are a touch roomier (filter chips, the read-aloud pill, the Day/Night choices, the view toggle). The
+  bookcase spines and shelf plaques keep their size, so a tap never lands on the book next door.
+- Old pictures the app no longer uses were removed, so the app is a little smaller.
+
+**Story packs**
+- The **February story pack** (120 new stories, "small lights in late winter") is ready. It is not listed in the
+  packs `index.json` until 1 February, so phones see it from then.
+
+## New in v3.6.3: backups live in Internal storage/Backups/Leafwhirl
+*(History: v3.6.4 replaced this with the Backup & restore page; there is no folder picker any more.)*
+- In v3.6.3, **Internal storage › Backups › Leafwhirl** became the home of every backup. The first Quick save asked you
+  once to pick **Internal storage › Backups**; after that every backup saved there with no picker, and the Backups
+  window said "Saving to Internal storage/Backups/Leafwhirl".
+- Documents/Backups/Leafwhirl was only used if no folder could be chosen, and the app said so.
+
+## New in v3.6.2: one Backups window, saved to your own Backups folder
+*(History: v3.6.4 replaced the Backups window, Save as…, Import… and the folder chooser with the Backup & restore page.)*
+- The menu's backup items became one **Backups** item. It opened a window with **Backup folder** (Choose folder /
+  Change), **Quick save**, **Restore latest backup**, **Save as…**, **Import…** and **Share backup**.
+- You chose the **Backups** folder at the top of the phone's storage once. Every backup then went to
+  **Backups/Leafwhirl** as Leafwhirl-backup-yyyy-MM-dd-HHmmss.leafwhirl.json (these files still restore in v3.6.4).
+- With no folder chosen, Quick save used **Documents/Backups/Leafwhirl** (Android 10 and later).
+- Save as… and Import… opened the phone's own Files picker, starting in the Leafwhirl backup folder.
+- Restoring a backup never changed the chosen backup folder.
+
+## New in v3.6.1: backups that always save
+*(History: replaced by v3.6.2's Backups window and then by v3.6.4's Backup & restore; these files still restore.)*
+- **Save backup** now writes the file straight to this phone's **Downloads › Leafwhirl** folder, with no "Save to"
+  screen in between, so a Work profile (on or off) can no longer get in the way. Files are dated, e.g.
+  Leafwhirl-Backup-2026-12-20.json. (Android 9 and older still use the "Save to" screen.)
+- **Save backup to…** opens the "Save to" screen on this phone's Downloads, so you can pick any other place.
+- **Share backup** sends the file to any app: Google Drive, email, Files and so on.
+- **Restore backup** opens on this phone's Downloads first.
+- If a save is cancelled or the screen can't open, the app now says so instead of doing nothing.
 
 ## New in v3.6.0: Pip's tour and smoother swiping
 - **Meet Pip, the firefly elf.** On first open, after the Leafwhirl opening, Pip politely asks whether you'd like a
@@ -152,8 +220,8 @@ A full independent review of every screen, line by line: about 210 fixes, with n
 - Open Library search and manual add, plus public Google Play Books links. No Google Books API key is needed.
 - Five themes share one reading-room layout: Vintage Study (dark espresso and champagne gold), Clean & Modern, Botanical Conservatory, Midnight Lounge and **AMOLED Night Sky** (pure black with stars only, no moon).
 - The book screen shows a 3D cover on a halo, then a reading dossier: the spoiler-free story, your reading fit, and a ratings desk with reader ratings and notes from the catalogue or Google Books / Open Library. No critic reviews are shown. On an unfolded screen the dossier sits in a second column.
-- The round button at the top right opens the menu: theme, Blind Date, Year in Books, bookplates, Taste match, lighting, the daily reminder, Save backup and Restore backup.
-- Local autosave and JSON backup/restore.
+- The round button at the top right opens the menu: theme, Blind Date, Year in Books, bookplates, Taste match, lighting, Daily notifications, Pip's letters and Backup & restore.
+- Local autosave, plus backups and restores from menu › **Backup & restore** (see below).
 
 ## New in v2.4
 
@@ -219,7 +287,40 @@ A full independent review of every screen, line by line: about 210 fixes, with n
 
 ## Local backup / restore
 
-Open the top-right menu and choose **Save backup** (also on the Reading DNA tab as **Save Local Backup**) to save a JSON file to a folder on your device. Choose **Restore backup** to load a saved file. The backup includes your books, reactions and ratings (including how often you skipped each book), what you are reading (page, reading log and highlights), finish dates, bookplates, saved friends' taste codes, reminder and lighting settings, selected genres, theme, Reading DNA baseline and any turn-offs you unmuted. Live DNA is recalculated on restore.
+Open the top-right menu and choose **Backup & restore** (v3.6.4). Backups live in **Internal storage › Backups › Leafwhirl**
+(`/storage/emulated/0/Backups/Leafwhirl/`) as `Leafwhirl-backup-yyyy-MM-dd-HHmmss.lwb`, where they stay even if the app is
+removed. No system file or folder picker is used anywhere (it could open the Work profile). The screen has, in order:
+- **Status line**: "Last backup: Today, 4:20 pm · Backups/Leafwhirl", or "No backups yet".
+- **Allow access** (once): Android 11+ opens "All files access" for Leafwhirl; Android 8–10 ask for the storage permission.
+  The card goes away once allowed or after **Not now** (then a small "Allow access" stays on this screen only). Without
+  access, backups are saved in **Documents/Backups/Leafwhirl** instead (Android 10+), and the screen says so in one line.
+- **Quick save**: one tap, no dialog; the status line names the file and folder. (Also the Reading DNA tab's **Save Local Backup**.)
+- **Restore latest** and **All backups**: an in-app list of the backup folders, newest first, with a **Latest** tag, the date
+  in words, the size and what's inside ("86 books · 41 rated"). Protected files say "Locked · enter password to see";
+  damaged files are greyed out with the reason.
+- **When I save**: **Replace previous backup** (default: the new file is written and checked, then older Leafwhirl backups in
+  that folder are deleted), **Keep a new copy each time**, or **Ask each time**.
+- **Auto backup** (on by default): once a day and about two minutes after a big change (a library import, a Merge restore, 25
+  shelf edits), silent unless it fails. Keeps the newest **7 / 14 / 30** (default 14).
+- **Protect backups with a password** (off by default): PBKDF2 + AES-GCM, files start with `LEAFWHIRL1`. The password is never stored
+  as text; it is kept encrypted by a key in this phone's Android Keystore so auto backups can protect files too.
+- **Clean up old backups**: tick files (with sizes) or "Keep newest N", then **Delete ticked**.
+- **Share a copy**: the Android share sheet (Drive, email, a chat…).
+- **Import a file**: backup files found in Download, Documents and Backups.
+- **Backup diagnostics** (link at the bottom): the last 50 backup events, with no book titles, file names or passwords.
+
+Every restore (the list, Restore latest, Import a file, Open with… Leafwhirl, Share → Leafwhirl, and the first-run
+"Restore your latest backup?") ends in one confirm card: what's inside, the password if the file is protected, and
+**Replace everything** or **Merge** (the newest version of each book wins; books removed on either phone stay removed).
+Every file is written as a hidden `.part` file, synced, renamed, then read back and fully checked (book and rated counts);
+a file that fails is deleted and older backups are kept. Older backups still restore: `.leafwhirl.json` (3.6.2–3.6.3),
+`Leafwhirl-Backup-*.json` (3.6.1), `Leafwhirl-ReadingProfile-Backup.json` and `PageSwipe-ReadingProfile-Backup.json`.
+
+The backup settings belong to this phone and are never in a backup or changed by a restore. The backup includes your books, reactions and ratings (including how often you skipped each book), what you are reading (page, reading log and highlights), finish dates, bookplates, saved friends' taste codes, reminder and lighting settings, selected genres, theme, Reading DNA baseline, any turn-offs you unmuted, and (from v3.6.4) Pip's letters and your notes to future you. Live DNA is recalculated on restore.
+
+**Google Play note:** "All files access" (MANAGE_EXTERNAL_STORAGE) is fine for a sideloaded app, but Google Play only
+allows it for a few kinds of apps (file managers, backup apps and the like) and asks for a declaration. A Play release
+may have to drop it and use the Documents/Backups/Leafwhirl fallback only.
 
 Android automatic/cloud app backup is disabled. Backups saved by the V1 test build are not guaranteed to restore into V2.
 
@@ -239,7 +340,7 @@ Android automatic/cloud app backup is disabled. Backups saved by the V1 test bui
 5. Tap the cover to open the book like a real hardback, and share the Reading DNA card.
 6. Open Bookshelf (The Library) and check saved books appear as spines. Tap a spine and a plaque, try Curate, and switch to the list view.
 7. Close the app fully and reopen it a few times: a different book quote greets you each time (top of For You on a phone, bottom-left footer when unfolded). Tap it to open the card and try Share.
-8. Save a JSON backup, change something, restore it and compare.
+8. Quick save a backup (menu › Backup & restore), change something, restore it and compare.
 9. Rotate the phone and, if you have one, unfold a foldable; check nothing is hidden behind controls.
 
 ## Build configuration

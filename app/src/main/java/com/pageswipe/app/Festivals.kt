@@ -31,6 +31,8 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.Month
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 // ---------------------------------------------------------------------------
@@ -149,6 +151,40 @@ fun rememberSeasonDecor(enabled: Boolean): SeasonDecor? {
         }
     }
     return if (enabled) decor else null
+}
+
+/**
+ * v3.6.4: seamless loops on the shared room clock. [LifeClock] wraps every 16200 s (RoomLife.kt LIFE_CLOCK_WRAP, 4.5 h);
+ * a plain `sin(t * w)` or `(t * v) % 1` does not run a whole number of times in that, so every festival particle and
+ * flicker jumped once per wrap. Each periodic effect is rounded here to a whole number of cycles per wrap (its period
+ * divides 16200 s exactly; the rate changes by under 0.1 % for the flickers and at most ~1 % for the slowest drifts),
+ * so the clock's wrap lands on the same phase.
+ * Pure (no android.*): unit-tested in FestivalCalendarTest.
+ */
+internal object FestivalLoop {
+    /** The room clock's wrap (seconds); must equal RoomLife.kt LIFE_CLOCK_WRAP. */
+    const val WRAP = 16200f
+
+    private const val TAU = 6.2831855f
+
+    /** The whole number of cycles per [WRAP] nearest to [perSecond] cycles a second (at least 1). */
+    fun cycles(perSecond: Float): Int {
+        val n = (perSecond * WRAP).roundToInt()
+        return if (n < 1) 1 else n
+    }
+
+    /** How far (0 until 1) a loop that runs [n] whole times per [WRAP] is at clock time [t] (Double: exact phases late in the wrap). */
+    fun frac(t: Float, n: Int): Float {
+        val u = t.toDouble() * n / WRAP.toDouble()
+        val f = (u - floor(u)).toFloat()
+        return if (f >= 1f) 0f else f
+    }
+
+    /** A drift of about [perSecond] loops a second (0 until 1), seamless at the wrap: for `(start + drift) % 1f`. */
+    fun drift(t: Float, perSecond: Float): Float = frac(t, cycles(perSecond))
+
+    /** The angle (radians) of an oscillation of about [radPerSecond], seamless at the wrap: for `sin(angle + phase)`. */
+    fun angle(t: Float, radPerSecond: Float): Float = frac(t, cycles(radPerSecond / TAU)) * TAU
 }
 
 private val FAIRY_BULBS = listOf(Color(0xFFFFE9B0), Color(0xFFFF6B6B), Color(0xFF7BE495), Color(0xFFFFD166), Color(0xFF7DB7FF))
@@ -304,10 +340,13 @@ private fun DrawScope.drawDiyaRow(t: Float, calm: Boolean, dp1: Float, glow: Bru
     val w = size.width
     val baseY = size.height - 3f * dp1
     val n = (w / (58f * dp1)).toInt().coerceIn(4, 12)
+    val flick1 = FestivalLoop.angle(t, 8.3f)
+    val flick2 = FestivalLoop.angle(t, 13.1f)
+    val swayA = FestivalLoop.angle(t, 2.1f)
     for (i in 0 until n) {
         val x = w * (i + 0.5f) / n
-        val f = if (calm) 0.9f else 0.8f + 0.12f * sin(t * 8.3f + i * 1.7f) + 0.08f * sin(t * 13.1f + i)
-        val sway = if (calm) 0f else sin(t * 2.1f + i * 0.8f) * 5f
+        val f = if (calm) 0.9f else 0.8f + 0.12f * sin(flick1 + i * 1.7f) + 0.08f * sin(flick2 + i)
+        val sway = if (calm) 0f else sin(swayA + i * 0.8f) * 5f
         translate(left = x, top = baseY - 8f * dp1) {
             drawCircle(glow, radius = 22f * dp1, center = Offset.Zero, alpha = f.coerceIn(0f, 1f))
         }
@@ -335,7 +374,7 @@ private fun DrawScope.drawDiwaliSparkles(t: Float, calm: Boolean, dp1: Float, p:
     drawRect(warmth)
     if (calm) return
     for (i in 0 until 10) {
-        val k = abs(sin(t * 0.8f * p.speed[i] + p.phase[i]))
+        val k = abs(sin(FestivalLoop.angle(t, 0.8f * p.speed[i]) + p.phase[i]))
         if (k > 0.8f) {
             val a = (k - 0.8f) / 0.2f
             drawSparkle(p.x[i] * w, h * (0.55f + 0.4f * p.y[i]), 4f * dp1 * a, Color(0xFFFFD88A).copy(alpha = 0.7f * a))
@@ -352,13 +391,14 @@ private fun DrawScope.drawFairyLights(t: Float, calm: Boolean, dp1: Float, glow:
     drawPath(wirePath, Color(0xFF3A3A2A).copy(alpha = 0.55f), style = wireStroke)
     // v3.4: never more than ~40 bulbs, however wide the window (tablets, unfolded, landscape).
     val step = maxOf(26f * dp1, w / 40f)
+    val twinkle = FestivalLoop.angle(t, 1.3f)
     var i = 0
     var x = step / 2f
     while (x < w) {
         val local = (x % spanW) / spanW
         val y = top + sag * 4f * local * (1f - local) + 3f * dp1
         val c = bulbColors[i % bulbColors.size]
-        val tw = if (calm) 0.85f else 0.55f + 0.45f * abs(sin(t * 1.3f + i * 0.9f))
+        val tw = if (calm) 0.85f else 0.55f + 0.45f * abs(sin(twinkle + i * 0.9f))
         translate(left = x, top = y) {
             drawCircle(glow, radius = 7f * dp1, center = Offset.Zero, alpha = tw)
         }
@@ -373,7 +413,7 @@ private fun DrawScope.drawFrostCorners(dp1: Float, frost: Brush, diamond: Path, 
     // antique-gold bracket, like the corner of a fine book plate. No sparkles.
     val w = size.width
     val h = size.height
-    val breathe = if (calm) 1f else 0.85f + 0.15f * sin(t * 0.25f)
+    val breathe = if (calm) 1f else 0.85f + 0.15f * sin(FestivalLoop.angle(t, 0.25f))
     val gold = Color(0xFFC9A45C)
     val outer = gold.copy(alpha = 0.55f)
     val inner = gold.copy(alpha = 0.32f)
@@ -415,9 +455,12 @@ private fun DrawScope.drawFrostCorners(dp1: Float, frost: Brush, diamond: Path, 
 private fun DrawScope.drawHoliPowder(t: Float, dp1: Float, p: DecorParticles, brushes: List<Brush>) {
     val w = size.width
     val h = size.height
+    val bob = FestivalLoop.angle(t, 0.2f)
     for (i in 0 until 9) {
-        val x = ((p.x[i] + t * 0.008f * p.speed[i]) % 1.2f - 0.1f) * w
-        val y = (p.y[i] * 0.9f + 0.05f) * h + sin(t * 0.2f + p.phase[i]) * 20f * dp1
+        // Across 1.2 widths (from -0.1 to 1.1) at about 0.008 widths a second.
+        val run = (p.x[i] / 1.2f + FestivalLoop.drift(t, 0.008f * p.speed[i] / 1.2f)) % 1f
+        val x = (run * 1.2f - 0.1f) * w
+        val y = (p.y[i] * 0.9f + 0.05f) * h + sin(bob + p.phase[i]) * 20f * dp1
         val b = brushes[p.kind[i] % brushes.size]
         translate(left = x, top = y) {
             drawCircle(b, radius = 70f * dp1, center = Offset.Zero)
@@ -441,8 +484,9 @@ private fun DrawScope.drawChristmasTree(x: Float, baseY: Float, dp1: Float, t: F
         drawPath(treeLight, Color(0xFF2F6B3A).copy(alpha = 0.85f))
         drawPath(treeDark, Color(0xFF1F4A28).copy(alpha = 0.85f))
     }
+    val glint = FestivalLoop.angle(t, 1.1f)
     for (i in 0 until BAUBLE_XY.size / 2) {
-        val k = if (calm) 0.9f else 0.6f + 0.4f * abs(sin(t * 1.1f + i))
+        val k = if (calm) 0.9f else 0.6f + 0.4f * abs(sin(glint + i))
         val bc = BAUBLE_COLORS[i % BAUBLE_COLORS.size]
         drawCircle(bc.copy(alpha = k), radius = 1.8f * dp1, center = Offset(x + BAUBLE_XY[i * 2] * dp1, baseY + BAUBLE_XY[i * 2 + 1] * dp1))
     }
@@ -467,10 +511,11 @@ private fun DrawScope.drawEid(t: Float, calm: Boolean, dp1: Float, crescent: Pat
     }
     drawSparkle(w * 0.70f + 16f * dp1, 26f * dp1, 3.5f * dp1, Color(0xFFFFF1C8))
     // Two hanging lanterns, gently swaying.
+    val swingA = FestivalLoop.angle(t, 0.8f)
     for (i in 0 until 2) {
         val lx = if (i == 0) w * 0.12f else w * 0.88f
         val pivot = Offset(lx, 0f)
-        val swing = if (calm) 0f else sin(t * 0.8f + i * 1.7f) * 4f
+        val swing = if (calm) 0f else sin(swingA + i * 1.7f) * 4f
         rotate(degrees = swing, pivot = pivot) {
             val x = lx
             val y = if (i == 0) 48f * dp1 else 66f * dp1
@@ -501,11 +546,13 @@ private fun DrawScope.drawConfetti(t: Float, dp1: Float, p: DecorParticles) {
     val h = size.height
     val golds = CONFETTI_GOLDS
     for (i in 0 until 30) {
-        val fall = (p.y[i] + t * 0.035f * p.speed[i]) % 1f
-        val x = p.x[i] * w + sin(t * 0.9f * p.speed[i] + p.phase[i]) * 14f * dp1
+        val fall = (p.y[i] + FestivalLoop.drift(t, 0.035f * p.speed[i])) % 1f
+        val x = p.x[i] * w + sin(FestivalLoop.angle(t, 0.9f * p.speed[i]) + p.phase[i]) * 14f * dp1
         val y = fall * (h + 20f * dp1) - 10f * dp1
         val c = golds[p.kind[i] % golds.size].copy(alpha = 0.55f)
-        rotate(degrees = t * 90f * p.speed[i] + p.phase[i] * 57f, pivot = Offset(x, y)) {
+        // About 90 degrees a second: whole turns per wrap.
+        val spin = FestivalLoop.drift(t, 0.25f * p.speed[i]) * 360f
+        rotate(degrees = spin + p.phase[i] * 57f, pivot = Offset(x, y)) {
             drawRect(c, topLeft = Offset(x - 1.6f * dp1, y - 3f * dp1), size = Size(3.2f * dp1, 6f * dp1))
         }
     }
@@ -514,11 +561,12 @@ private fun DrawScope.drawConfetti(t: Float, dp1: Float, p: DecorParticles) {
 private fun DrawScope.drawRainOnGlass(t: Float, dp1: Float, p: DecorParticles) {
     val w = size.width
     val h = size.height
+    val creep = FestivalLoop.drift(t, 0.002f)
     for (i in 0 until 24) {
         // Drops cling, then slide: a slow drift with an occasional run.
-        val run = (t * 0.03f * p.speed[i] + p.phase[i]) % 1f
+        val run = (FestivalLoop.drift(t, 0.03f * p.speed[i]) + p.phase[i]) % 1f
         val slide = if (run > 0.7f) (run - 0.7f) / 0.3f else 0f
-        val y = ((p.y[i] + slide * 0.35f + t * 0.002f) % 1f) * h
+        val y = ((p.y[i] + slide * 0.35f + creep) % 1f) * h
         val x = p.x[i] * w
         val r = (1.8f + p.speed[i] * 1.6f) * dp1
         if (slide > 0f) {
@@ -542,11 +590,12 @@ private fun DrawScope.drawLeaves(t: Float, calm: Boolean, dp1: Float, p: DecorPa
     val h = size.height
     val colors = LEAF_COLORS
     val count = if (calm) 4 else 11
+    val flutter = FestivalLoop.angle(t, 0.9f)
     for (i in 0 until count) {
-        val fall = if (calm) p.y[i] else (p.y[i] + t * 0.018f * p.speed[i]) % 1f
-        val x = p.x[i] * w + if (calm) 0f else sin(t * 0.7f * p.speed[i] + p.phase[i]) * 24f * dp1
+        val fall = if (calm) p.y[i] else (p.y[i] + FestivalLoop.drift(t, 0.018f * p.speed[i])) % 1f
+        val x = p.x[i] * w + if (calm) 0f else sin(FestivalLoop.angle(t, 0.7f * p.speed[i]) + p.phase[i]) * 24f * dp1
         val y = fall * (h + 30f * dp1) - 15f * dp1
-        val angle = if (calm) p.phase[i] * 57f else p.phase[i] * 57f + sin(t * 0.9f + p.phase[i]) * 50f
+        val angle = if (calm) p.phase[i] * 57f else p.phase[i] * 57f + sin(flutter + p.phase[i]) * 50f
         translate(left = x, top = y) {
             rotate(degrees = angle, pivot = Offset.Zero) {
                 drawPath(leaf, colors[p.kind[i] % colors.size].copy(alpha = 0.42f))

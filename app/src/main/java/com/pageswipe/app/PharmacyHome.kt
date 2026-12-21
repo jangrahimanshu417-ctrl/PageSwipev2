@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -786,7 +787,9 @@ private fun PharmHero(
         Row(
             Modifier
                 .align(Alignment.TopEnd)
-                .padding(12.dp)
+                // v3.6.4: the same pill in the same place, inside a 48dp touch target.
+                .padding(horizontal = 12.dp, vertical = 5.dp)
+                .minimumInteractiveComponentSize()
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color(0xA6140C06))
                 .border(1.dp, PharmCream.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
@@ -1030,11 +1033,12 @@ private fun PharmDoseToggle(palette: ThemePalette, on: Boolean, onClick: () -> U
     val shape = RoundedCornerShape(20.dp)
     Row(
         Modifier
+            .minimumInteractiveComponentSize()
             .clip(shape)
             .background(if (on) palette.accentGold.copy(alpha = 0.16f) else Color.Transparent)
             .border(1.dp, palette.accentGold.copy(alpha = if (on) 0.85f else 0.4f), shape)
             .clickable(role = Role.Switch, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (on) {
@@ -1081,6 +1085,7 @@ private fun PharmReadListSection(
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 14.sp,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(role = Role.Button, onClick = onSeeAll)
                     .padding(horizontal = 10.dp, vertical = 8.dp)
@@ -1355,11 +1360,12 @@ private fun PharmFilterPill(palette: ThemePalette, label: String, selected: Bool
     val shape = RoundedCornerShape(50)
     Box(
         Modifier
+            .minimumInteractiveComponentSize()
             .clip(shape)
             .background(if (selected) palette.accentGold.copy(alpha = 0.18f) else Color.Transparent)
             .border(1.dp, palette.accentGold.copy(alpha = if (selected) 0.85f else 0.4f), shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -1441,10 +1447,11 @@ private fun PharmacyWritingOverlay(palette: ThemePalette, feeling: PharmacyFeeli
                     fontFamily = FontFamily.Serif,
                     fontSize = 14.sp,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(22.dp))
                         .border(1.dp, PharmCream.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
                         .clickable(role = Role.Button, onClick = onCancel)
-                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                        .padding(horizontal = 18.dp, vertical = 12.dp)
                 )
             }
         }

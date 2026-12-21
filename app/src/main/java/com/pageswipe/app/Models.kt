@@ -2351,10 +2351,28 @@ object CompleteProfileVault {
         morningContent: JSONObject? = null,
         discoverySupply: JSONObject? = null,
         // v3.5.2: the on-device copy is compact; backup files stay indented for people who open them.
-        pretty: Boolean = true
+        pretty: Boolean = true,
+        // v3.6.4 backup files only: a small "backupHeader" near the top (book and rated counts, read without parsing
+        // the whole file) and "deletedBooks" (ids removed on this phone, with when; Merge keeps them removed).
+        // Both are new optional fields: older backups simply lack them, older versions ignore them.
+        backupHeader: Boolean = false,
+        deletedBooks: Map<String, Long>? = null,
+        // v3.6.4 backup files only, also new optional fields: Pip's letters (PipLetters.exportJson) and the notes to
+        // future you (FutureNotes.exportJson), each in its own file format.
+        pipLetters: JSONObject? = null,
+        futureNotes: JSONObject? = null
     ): String {
         val root = JSONObject()
         root.put("version", 14)
+        if (backupHeader) {
+            root.put("backupHeader", JSONObject().apply {
+                put("app", "Leafwhirl")
+                put("format", 1)
+                put("books", state.books.size)
+                put("rated", state.books.count { it.vibe != ShelfVibe.UNRATED })
+                put("savedAt", System.currentTimeMillis())
+            })
+        }
         root.put("phase", state.phase.name)
         root.put("visualTheme", state.visualTheme.name)
 
@@ -2402,6 +2420,11 @@ object CompleteProfileVault {
         state.extras?.let { ex -> ReaderExtrasJson.toJson(ex)?.let { root.put("readerExtras", it) } }
         if (morningContent != null && morningContent.length() > 0) root.put("morningContent", morningContent)
         if (discoverySupply != null && discoverySupply.length() > 0) root.put("discoverySupply", discoverySupply)
+        if (!deletedBooks.isNullOrEmpty()) {
+            root.put("deletedBooks", JSONObject().apply { deletedBooks.forEach { (id, at) -> put(id, at) } })
+        }
+        if (pipLetters != null && pipLetters.length() > 0) root.put("pipLetters", pipLetters)
+        if (futureNotes != null && futureNotes.length() > 0) root.put("futureNotes", futureNotes)
 
         val booksArr = JSONArray()
         state.books.forEach { b ->
@@ -2667,6 +2690,55 @@ object CompleteProfileVault {
 
     fun morningContentOf(raw: String): JSONObject? =
         runCatching { JSONObject(raw.trim()).optJSONObject("morningContent") }.getOrNull()
+
+    /** v3.6.4: Pip's letters inside a backup file (PipLetters.importJson's format), or null (older backups). */
+    fun pipLettersOf(raw: String): String? =
+        runCatching { JSONObject(raw.trim()).optJSONObject("pipLetters")?.toString() }.getOrNull()
+
+    /** v3.6.4: the notes to future you inside a backup file (FutureNotes.importJson's format), or null (older backups). */
+    fun futureNotesOf(raw: String): String? =
+        runCatching { JSONObject(raw.trim()).optJSONObject("futureNotes")?.toString() }.getOrNull()
+
+    /** v3.6.4: the ids a backup's phone had removed, with when ("deletedBooks"); empty for older backups. */
+    fun deletedBooksOf(raw: String): Map<String, Long> = runCatching {
+        val o = JSONObject(raw.trim()).optJSONObject("deletedBooks") ?: return emptyMap()
+        val out = LinkedHashMap<String, Long>()
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val at = o.optLong(k, 0L)
+            if (k.isNotBlank() && at > 0L) out[k] = at
+        }
+        out
+    }.getOrDefault(emptyMap())
+
+    /**
+     * v3.6.4: rated books in a backup that carry no "ratedAt" (backups older than 3.1). [deserializeFromJson] dates
+     * those ratings "now", which must not make them look newer than this phone's copy in a Merge.
+     */
+    fun undatedRatingIdsOf(raw: String): Set<String> = runCatching {
+        val arr = JSONObject(raw.trim()).optJSONArray("books") ?: return emptySet()
+        val out = HashSet<String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (!o.has("ratedAt") && o.optString("vibe", "UNRATED") != ShelfVibe.UNRATED.name) {
+                o.optString("id", "").trim().takeIf { it.isNotEmpty() }?.let { out.add(it) }
+            }
+        }
+        out
+    }.getOrDefault(emptySet())
+
+    /**
+     * v3.6.4 auto backups (BackupWorker, no UI): this phone's saved state, or null when nothing has been saved yet
+     * (a backup of the starter shelf would only hide the reader's real backups behind a newer empty one).
+     */
+    fun loadSavedForBackup(context: Context): AppStateBundle? {
+        awaitPendingSaves(4000L)
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FULL_JSON, null)
+            ?: context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE).getString(KEY_FULL_JSON, null)
+            ?: return null
+        return deserializeFromJson(raw)
+    }
 
     // v3.5.2: saves are serialized on one background thread, in order. A newer state makes any older queued
     // save skip itself, and the write itself happens under [writeLock], so an older state can never land last.

@@ -562,6 +562,26 @@ private fun PipFigure(
     }
 }
 
+/**
+ * v3.6.4: Pip for his monthly letter and the notes he brings back (PipLetter.kt): [pose] 0 fly, 1 point, 2 sit, read
+ * at draw time (a hard swap), [height] tall, in a box wide enough for every pose. Calm motion: no bob, no orbit.
+ */
+@Composable
+internal fun PipPerched(art: PipArt, height: Dp, calmMotion: Boolean, pose: () -> Int, modifier: Modifier = Modifier) {
+    // Calm motion reads no clock, so none ticks (no frame every vsync while a letter is read).
+    val clock: State<Float> = if (calmMotion) remember { mutableFloatStateOf(0f) } else rememberPipClock()
+    PipFigure(
+        art = art,
+        height = height,
+        calmMotion = calmMotion,
+        clock = clock,
+        pose = pose,
+        mirror = { false },
+        modifier = modifier,
+        boxAspect = MAX_POSE_ASPECT
+    )
+}
+
 /** Takes every touch on this element (the app beneath gets none) without consuming it, so buttons inside still work. */
 private fun Modifier.pipCatchTouches(): Modifier = this.pointerInput(Unit) {
     val lastPass = PointerEventPass.Final

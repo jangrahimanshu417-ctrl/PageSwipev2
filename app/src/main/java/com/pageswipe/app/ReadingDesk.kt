@@ -46,6 +46,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -632,7 +633,7 @@ fun ReadingDeskPanel(
                     maxLines = 1
                 )
             }
-            IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
+            IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close the desk", tint = palette.secondaryText)
             }
         }
@@ -838,9 +839,11 @@ private fun DeskBookPage(
                     maxLines = 2,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                Spacer(Modifier.width(10.dp))
+                // v3.6.4: the step buttons' 48dp touch targets add 5dp around each 38dp circle, so these spacers
+                // are 5dp smaller: the same drawn gaps and the same row width on a 360 dp phone.
+                Spacer(Modifier.width(5.dp))
                 DeskStepButton(palette = palette, add = false, onClick = { setDraft(draft - 1) })
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(1.dp))
                 OutlinedTextField(
                     value = fieldText,
                     onValueChange = { raw ->
@@ -881,10 +884,10 @@ private fun DeskBookPage(
                     ),
                     modifier = Modifier.width(84.dp)
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(1.dp))
                 DeskStepButton(palette = palette, add = true, onClick = { setDraft(draft + 1) })
                 if (book.pages > 0) {
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(3.dp))
                     Text("of ${book.pages}", fontSize = 12.sp, color = palette.secondaryText, maxLines = 1)
                 }
             }
@@ -1023,6 +1026,7 @@ private fun DeskBookPage(
 private fun DeskStepButton(palette: ThemePalette, add: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .size(38.dp)
             .clip(CircleShape)
             .background(palette.cardSurface)
@@ -1225,6 +1229,7 @@ fun HighlightsJournal(
                 fontWeight = FontWeight.SemiBold,
                 color = palette.accentGold,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { showAll = !showAll }
                     .padding(vertical = 4.dp, horizontal = 2.dp)

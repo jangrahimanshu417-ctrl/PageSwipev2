@@ -11,8 +11,8 @@ android {
         applicationId = "com.pageswipe.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 30
-        versionName = "3.6.0"
+        versionCode = 34
+        versionName = "3.6.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // One permanent signing key for every build, so new APKs install over the old app (no uninstall).
@@ -59,6 +59,8 @@ dependencies {
     implementation("androidx.window:window:1.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    // v3.6.4: automatic daily backups and Pip's monthly letter.
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     // v2.5 Taste match: QR code generation (pure Java) and Google's code scanner (no camera permission).
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")

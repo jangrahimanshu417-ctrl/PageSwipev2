@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -513,9 +514,11 @@ fun BlindDateMaskButton(palette: ThemePalette, on: Boolean, onToggle: () -> Unit
     val gold = palette.accentGold
     val fill = if (on) lerp(palette.cardSurface, gold, if (palette.isDarkTheme) 0.22f else 0.16f) else palette.elevatedSurface
     Box(
+        // v3.6.4: a 48dp touch target around a slightly roomier 36dp mask pill.
         modifier = modifier
-            .height(32.dp)
-            .width(54.dp)
+            .minimumInteractiveComponentSize()
+            .height(36.dp)
+            .width(56.dp)
             .clip(shape)
             .background(fill)
             .border(if (on) 1.5.dp else 1.dp, if (on) gold else palette.hairline(0.45f), shape)

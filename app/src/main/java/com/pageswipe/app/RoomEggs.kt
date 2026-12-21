@@ -282,8 +282,12 @@ private const val HOP_GROUND = 0.4f
 private const val HOP_SQUASH = 0.09f
 /** The sitting sprite's feet line (fraction of its height). */
 private const val EGG_SIT_AY = 0.98f
-/** The leaping sprite's drawn height for a sitting sprite 1 tall: (250 / 240) x 0.74, matched by eye size. */
-private const val EGG_HOP_PER_SIT = 250f / 240f * 0.74f
+/**
+ * The leaping sprite's drawn height for a sitting sprite 1 tall. v3.6.4: 0.84, as in the Meadow
+ * (GardenMath.BUNNY_HOP_PER_SIT): the painted body (eye, inner ear) is about 1.24-1.3x bigger in the hop sprite's
+ * pixels, so 250 / 240 / 1.24 = 0.84 keeps the bunny the same size mid-hop (it was 250 / 240 x 0.74 = 0.77).
+ */
+private const val EGG_HOP_PER_SIT = 0.84f
 /** The leaping sprite's anchor (under the body, at the line of the hind feet), as in the Meadow. */
 private const val EGG_HOP_AX = 0.47f
 /** The happy wiggle after a tap: ± degrees, about the feet. */

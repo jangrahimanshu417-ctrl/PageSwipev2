@@ -68,6 +68,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -1649,6 +1650,7 @@ private fun LibraryCurateBar(
     val curatePill: @Composable () -> Unit = {
         Row(
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .clip(pill)
                 .background(if (engaged) palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.18f else 0.12f) else palette.cardSurface)
                 .border(1.dp, if (engaged) palette.accentGold else palette.hairline(0.45f), pill)
@@ -1657,7 +1659,7 @@ private fun LibraryCurateBar(
                     onClickLabel = if (panelOpen) "Close curate panel" else "Open curate panel",
                     onClick = onTogglePanel
                 )
-                .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(Icons.Rounded.Tune, contentDescription = null, tint = palette.accentGold, modifier = Modifier.size(16.dp))
@@ -1752,7 +1754,8 @@ private fun LibraryToggleSegment(
     val tint by animateColorAsState(if (selected) palette.onAccent else palette.secondaryText, tween(220), label = "segTint")
     Box(
         modifier = Modifier
-            .size(width = 40.dp, height = 32.dp)
+            // v3.6.4: 48 x 42 inside the 3dp frame, so each half is a full 48dp touch target.
+            .size(width = 48.dp, height = 42.dp)
             .clip(RoundedCornerShape(50))
             .background(bg)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
@@ -1774,6 +1777,7 @@ private fun EngravedChip(
     val shape = RoundedCornerShape(50)
     val goldBrush = remember(palette) { Brush.verticalGradient(listOf(palette.goldButtonStart, palette.goldButtonEnd)) }
     val base = Modifier
+        .minimumInteractiveComponentSize()
         .clip(shape)
         .then(if (selected) Modifier.background(goldBrush) else Modifier.background(palette.cardSurface))
         .border(
@@ -1787,7 +1791,7 @@ private fun EngravedChip(
         base.toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
     }
     Row(
-        modifier = interactive.padding(horizontal = 12.dp, vertical = 7.dp),
+        modifier = interactive.padding(horizontal = 13.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (selected) {
@@ -2294,7 +2298,7 @@ private fun LibraryListView(
                             }
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            IconButton(onClick = { onTogglePinPriority(b.id) }, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = { onTogglePinPriority(b.id) }, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     Icons.Rounded.PushPin,
                                     contentDescription = if (b.isPinnedPriority) "Unpin from Up Next" else "Pin Up Next",
@@ -2302,7 +2306,7 @@ private fun LibraryListView(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
-                            IconButton(onClick = { onRemoveFromWant(b.id) }, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = { onRemoveFromWant(b.id) }, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     Icons.Rounded.DeleteOutline,
                                     contentDescription = "Remove from Want to Read",
@@ -2407,7 +2411,7 @@ private fun LibraryBookDetail(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 SectionLabel("Pulled from the shelf", palette, modifier = Modifier.weight(1f))
-                IconButton(onClick = actions.onClose, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = actions.onClose, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Put the book back", tint = palette.secondaryText)
                 }
             }

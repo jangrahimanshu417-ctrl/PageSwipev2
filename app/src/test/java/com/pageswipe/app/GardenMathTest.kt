@@ -245,19 +245,20 @@ class GardenMathTest {
         assertEquals(GardenMath.bunnyH(), GardenMath.bunnyH(GardenMath.BUNNY_Y), 0f)
         assertEquals(0.6f * GardenMath.flowerH(GardenMath.BUNNY_Y), GardenMath.bunnyH(), 0.00001f)
         assertEquals(GardenMath.BUNNY_SLEEP_PER_SIT * GardenMath.bunnyH(0.8f), GardenMath.sleepH(0.8f), 0.00001f)
-        assertTrue(GardenMath.bunnyH(0.6f) < GardenMath.bunnyH(0.9f))
-        assertTrue(GardenMath.sleepH(0.47f) < GardenMath.sleepH(0.75f))
-        // Asleep by the lantern or the bench (further back) it is a little smaller than the day bunny on screen: never
-        // the 2.4x giant of 3.5.1's night pose, never a speck.
-        for (level in intArrayOf(GardenMath.LEVEL_LANTERN, GardenMath.LEVEL_TREE)) {
-            val h = GardenMath.bunnyH(GardenMath.sleepY(level))
-            assertTrue("level $level: $h", h < GardenMath.bunnyH() && h >= 0.85f * GardenMath.bunnyH())
-        }
-        // Beside the first flowers (before the lantern), near the day spot: the same size as by day, give or take.
-        assertEquals(GardenMath.bunnyH(), GardenMath.bunnyH(0.75f), 0.05f * GardenMath.bunnyH())
+        // v3.6.4: the same size wherever it stands (day or night, on the same spot or any other).
         for (i in 0..100) {
             val y = 0.3f + 0.7f * i / 100f
-            assertTrue(GardenMath.bunnyH(y) > 0f && !GardenMath.bunnyH(y).isNaN())
+            val h = GardenMath.bunnyH(y)
+            assertTrue(h > 0f && !h.isNaN())
+            assertEquals("y $y", GardenMath.bunnyH(), h, 0.00001f)
+        }
+        // Asleep by the lantern or the bench it is back to its 3.5.1 size on screen (3.5.1 drew the sleeping sprite
+        // 0.9 x a flower tall there; 3.5.2 had shrunk it to 0.71-0.79x of that).
+        for (level in intArrayOf(GardenMath.LEVEL_LANTERN, GardenMath.LEVEL_TREE)) {
+            val y = GardenMath.sleepY(level)
+            val was351 = 0.9f * GardenMath.flowerH(y)
+            val r = GardenMath.sleepH(y) / was351
+            assertTrue("level $level: $r of 3.5.1", r >= 0.9f && r <= 1.1f)
         }
     }
 
@@ -294,6 +295,24 @@ class GardenMathTest {
             assertTrue(a >= prev)
             prev = a
         }
+        // v3.6.4: the landing squash springs back (a touch deeper, a tiny overshoot) and ends exactly at rest; a whole
+        // hop's squash (crouch, take-off, landing) is continuous, never deeper than ~0.94 and back to 0 at the end.
+        assertEquals(1f, GardenMath.hopSpring(0f), 0f)
+        assertEquals(0f, GardenMath.hopSpring(1f), 0f)
+        var deepest = 0f
+        var over = 0f
+        var last = 0f
+        for (i in 0..1000) {
+            val c = GardenMath.HOP_CYCLE * i / 1000f
+            val q = GardenMath.hopSquash(c, GardenMath.HOP_CROUCH, GardenMath.HOP_AIR, GardenMath.HOP_LAND, GardenMath.HOP_SQUASH)
+            assertTrue("squash jumps at $c", kotlin.math.abs(q - last) < 0.005f)
+            deepest = kotlin.math.max(deepest, q)
+            over = kotlin.math.min(over, q)
+            last = q
+        }
+        assertTrue(deepest >= GardenMath.HOP_SQUASH && deepest < 0.07f)
+        assertTrue(over > -0.01f)
+        assertEquals(0f, last, 0.0001f)
         // Turning round: a squash flip, full width at both ends, thinnest (never zero) half way, a tiny stretch.
         assertEquals(1f, GardenMath.bunnyTurnScaleX(0f), 0.0001f)
         assertEquals(1f, GardenMath.bunnyTurnScaleX(1f), 0.0001f)
@@ -335,9 +354,11 @@ class GardenMathTest {
     fun theBunnysReactionNeverJumps() {
         val pose = FloatArray(GardenMath.POSE_SIZE)
         val prev = FloatArray(GardenMath.POSE_SIZE)
-        // Largest change allowed per 1/240 s for each slot (path, lift, awake, hop, sx, sy, rot, turn, alpha); the
-        // sitting <-> leaping swap is a clean cut on purpose (no double image; checked below), the rest are eased.
-        val limit = floatArrayOf(0.02f, 0.02f, 0.05f, 1f, 0.01f, 0.015f, 1.2f, 0.04f, 0.02f)
+        // Largest change allowed per 1/240 s for each slot (path, lift, awake, hop, sx, sy, rot, turn, alpha, shade);
+        // the asleep <-> awake and sitting <-> leaping swaps are clean cuts on purpose (no double image; checked
+        // below and in sittingAndLeapingSwapWithoutADoubleImage), the rest are eased.
+        val limit = floatArrayOf(0.02f, 0.02f, 1f, 1f, 0.01f, 0.015f, 1.2f, 0.04f, 0.02f, 0.05f)
+        assertEquals(GardenMath.POSE_SIZE, limit.size)
         for (night in booleanArrayOf(true, false)) for (hops in 2..3) for (calm in booleanArrayOf(false, true)) {
             val len = GardenMath.bunnyReactionLength(night, hops, calm)
             GardenMath.bunnyRestPose(prev)
@@ -354,6 +375,10 @@ class GardenMathTest {
                     val hidden = calm && pose[GardenMath.POSE_ALPHA] == 0f && prev[GardenMath.POSE_ALPHA] == 0f
                     if (!hidden) assertTrue("night $night hops $hops calm $calm slot $s at ${i / 240f}: $jump", jump <= limit[s])
                 }
+                val aw = pose[GardenMath.POSE_AWAKE]
+                assertTrue("awake $aw", aw == 0f || aw == 1f)
+                // By night asleep <-> sitting swap at a squash (it curls tighter, then pops up; it crouches, then lies down).
+                if (night && aw != prev[GardenMath.POSE_AWAKE]) assertTrue("sy ${pose[GardenMath.POSE_SY]}", pose[GardenMath.POSE_SY] < 0.95f)
                 if (pose[GardenMath.POSE_LIFT] > 0.15f) lifted = true
                 if (pose[GardenMath.POSE_HOP] > 0.99f) leapt = true
                 System.arraycopy(pose, 0, prev, 0, GardenMath.POSE_SIZE)
@@ -365,6 +390,7 @@ class GardenMathTest {
             assertEquals(1f, pose[GardenMath.POSE_ALPHA], 0f)
             assertEquals(1f, pose[GardenMath.POSE_TURN], 0f)
             assertEquals(1f, pose[GardenMath.POSE_SY], 0.0001f)
+            assertEquals(0f, pose[GardenMath.POSE_SHADE], 0f)
             assertEquals(!calm, lifted)
             assertEquals(!calm, leapt)
         }

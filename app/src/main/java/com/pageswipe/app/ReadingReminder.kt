@@ -39,6 +39,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TimePickerLayoutType
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -183,6 +184,12 @@ object ReadingReminder {
     /** Permission granted and notifications not switched off for PageSwipe in Android settings. */
     fun notificationsAllowed(context: Context): Boolean =
         hasPermission(context) && runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }.getOrDefault(false)
+
+    /** v3.6.4: either daily notification is switched on (Pip's monthly letter follows this until it is set). */
+    fun anyDailyOn(context: Context): Boolean = runCatching {
+        val p = prefs(context)
+        p.getBoolean(Slot.MORNING.keyEnabled, false) || p.getBoolean(Slot.EVENING.keyEnabled, false)
+    }.getOrDefault(false)
 
     /** One-time v2.8.1 default: both notifications on (8:00 AM / 9:00 PM) for readers who already allow notifications. */
     fun withFirstRunDefaults(context: Context, e: ReaderExtras): ReaderExtras {
@@ -608,6 +615,8 @@ class ReadingReminderBootReceiver : BroadcastReceiver() {
             LockScreenLine.rescheduleFromPrefs(app)
             // v3.5.2: Today's dose renews a few minutes after local midnight (only when the widget is placed).
             TodaysDoseWidget.refreshIfStale(app)
+            // v3.6.4: Pip's monthly letter check, re-aimed at 9:00 local time on the 1st.
+            PipLetters.onClockChanged(app)
         }
     }
 }
@@ -629,6 +638,8 @@ fun ReadingReminderDialog(
     var denied by remember { mutableStateOf(false) }
     var morningPreview by remember { mutableStateOf<DailyNote?>(null) }
     var eveningPreview by remember { mutableStateOf<DailyNote?>(null) }
+    // v3.6.4: Pip's monthly letter (PipLetter.kt); saved with the rest.
+    var letterOn by remember { mutableStateOf(PipLetters.notifyOn(context)) }
     LaunchedEffect(Unit) {
         morningPreview = withContext(Dispatchers.IO) { runCatching { ReadingReminder.morningNote(context, preview = true) }.getOrNull() }
         eveningPreview = withContext(Dispatchers.IO) { runCatching { ReadingReminder.eveningNote(context) }.getOrNull() }
@@ -660,7 +671,7 @@ fun ReadingReminderDialog(
         }
     }
 
-    val blocked = draft.anyOn() && permissionTick >= 0 && (denied || !ReadingReminder.notificationsAllowed(context))
+    val blocked = (draft.anyOn() || letterOn) && permissionTick >= 0 && (denied || !ReadingReminder.notificationsAllowed(context))
 
     FoldSafeDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
@@ -698,7 +709,7 @@ fun ReadingReminderDialog(
                 SectionLabel("Daily notifications", palette)
                 SerifHeading("Two gentle notes a day", palette, fontSize = 21)
                 Text(
-                    "A morning paper and an evening nudge. Nothing else, and never more than one of each a day.",
+                    "A morning paper and an evening nudge, never more than one of each a day, and Pip's letter once a month.",
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     color = palette.secondaryText
@@ -738,6 +749,20 @@ fun ReadingReminderDialog(
                     },
                     onPickTime = { picking = 2 }
                 )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(palette.hairline(0.35f))
+                )
+                PipLetterNotifyRow(
+                    palette = palette,
+                    on = letterOn,
+                    onToggle = { on ->
+                        letterOn = on
+                        if (on) askIfNeeded()
+                    }
+                )
 
                 if (blocked) {
                     Text(
@@ -757,7 +782,10 @@ fun ReadingReminderDialog(
                     OutlineButton(text = "Cancel", onClick = onDismiss, palette = palette, modifier = Modifier.weight(1f), height = 48.dp, fontSize = 12)
                     GoldButton(
                         text = "Save",
-                        onClick = { onSave(draft) },
+                        onClick = {
+                            PipLetters.setNotifyOn(context, letterOn)
+                            onSave(draft)
+                        },
                         palette = palette,
                         modifier = Modifier.weight(1f),
                         height = 48.dp,
@@ -843,11 +871,12 @@ private fun NotifySettingRow(
             val chipShape = RoundedCornerShape(50)
             Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(chipShape)
                     .background(palette.accentGold.copy(alpha = if (on) 0.14f else 0.05f))
                     .border(1.dp, palette.accentGold.copy(alpha = if (on) 0.7f else 0.3f), chipShape)
                     .clickable(role = Role.Button, onClickLabel = "Change the time", onClick = onPickTime)
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
             ) {
                 Text(
                     ReadingReminder.timeLabel(hour, minute),

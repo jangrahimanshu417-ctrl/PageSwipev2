@@ -8,12 +8,14 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -124,9 +127,19 @@ fun ComfortAdventurePill(
     var draft by remember(adventure) { mutableFloatStateOf(DiscoveryMixText.safeAdventure(adventure)) }
     val shape = RoundedCornerShape(18.dp)
     val roomChip = LocalRoomEffects.current.isRoom
+    // v3.6.4: the closed pill (now 40dp) keeps a 48dp touch target: the space around it opens it too.
+    val edgeTouch = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .widthIn(max = 520.dp)
+            .minimumInteractiveComponentSize()
+            .clickable(
+                interactionSource = edgeTouch,
+                indication = null,
+                enabled = !open,
+                role = Role.Button,
+                onClickLabel = "Change the discovery mix"
+            ) { open = true }
             .clip(shape)
             .background(if (roomChip || open) palette.cardSurface.copy(alpha = 0.72f) else palette.cardSurface.copy(alpha = 0.0f))
             .border(1.dp, if (open) palette.accentGold.copy(alpha = 0.7f) else palette.hairline(0.38f), shape)
@@ -134,7 +147,8 @@ fun ComfortAdventurePill(
         Row(
             modifier = Modifier
                 .clickable(role = Role.Button, onClickLabel = if (open) "Close the discovery mix" else "Change the discovery mix") { open = !open }
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                .then(if (open) Modifier.heightIn(min = 48.dp) else Modifier)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Comfort", fontSize = 11.sp, color = palette.primaryText.copy(alpha = 0.88f), maxLines = 1)

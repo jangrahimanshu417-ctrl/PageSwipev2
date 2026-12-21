@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -83,6 +84,9 @@ import kotlinx.coroutines.launch
 /** Size shared by every round top-bar button (the Room sconce and the settings button). */
 val TopBarButtonSize = 42.dp
 
+/** v3.6.4: the top bar's height and each top-bar button's touch target (the drawn circle stays [TopBarButtonSize]). */
+val TopBarTouchSize = 48.dp
+
 @Composable
 fun RoomControlButton(
     palette: ThemePalette,
@@ -117,6 +121,7 @@ fun RoomControlButton(
     Box(modifier = modifier) {
         Box(
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .size(TopBarButtonSize)
                 .onGloballyPositioned { coords -> onPositioned(coords.boundsInRoot().center) }
                 .clip(CircleShape)
@@ -247,8 +252,9 @@ private fun RoomPanel(
         Row(verticalAlignment = Alignment.CenterVertically) {
             // The pull-chain lamp hangs from a little brass rail; pull it (or tap) to switch day / night.
             Box(
+                // v3.6.4: 48dp wide (was 40) so the 30dp lamp has a full 48dp touch target inside the clip.
                 modifier = Modifier
-                    .size(width = 40.dp, height = 62.dp)
+                    .size(width = 48.dp, height = 62.dp)
                     .clipToBounds(),
                 contentAlignment = Alignment.BottomCenter
             ) {
@@ -278,8 +284,8 @@ private fun RoomPanel(
                     modifier = Modifier.padding(bottom = 2.dp)
                 )
             }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Spacer(Modifier.width(2.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     LightChoice("Day", lighting == RoomLighting.DAY, palette, Modifier.weight(1f)) {
                         androidView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -411,8 +417,10 @@ private fun LightChoice(
 ) {
     val shape = RoundedCornerShape(50)
     Box(
+        // v3.6.4: 40dp (was 32) inside a 48dp touch target.
         modifier = modifier
-            .height(32.dp)
+            .minimumInteractiveComponentSize()
+            .height(40.dp)
             .clip(shape)
             .background(if (selected) palette.accentGold.copy(alpha = if (palette.isDarkTheme) 0.22f else 0.15f) else Color.Transparent)
             .border(1.dp, if (selected) palette.accentGold else palette.hairline(0.4f), shape)

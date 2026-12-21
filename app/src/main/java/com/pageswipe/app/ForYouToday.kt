@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -403,6 +404,7 @@ private fun TodayMorningCard(
             // The quote card (share as an image, etc.) stays one tap away.
             Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .size(34.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClickLabel = "Open today's quote", onClick = onOpenQuote),
@@ -560,6 +562,7 @@ fun AddBooksTopBar(palette: ThemePalette, onDone: () -> Unit, modifier: Modifier
         val shape = RoundedCornerShape(50)
         Row(
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .height(36.dp)
                 .clip(shape)
                 .border(1.dp, palette.accentGold.copy(alpha = 0.7f), shape)

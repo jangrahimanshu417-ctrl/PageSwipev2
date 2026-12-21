@@ -269,7 +269,7 @@ fun QuoteOfTheOpenLine(
         )
         Box(
             modifier = Modifier
-                .size(30.dp)
+                .size(48.dp)
                 .clip(RoundedCornerShape(50))
                 .clickable(role = Role.Button, onClickLabel = "Hide the quote for now", onClick = onHide),
             contentAlignment = Alignment.Center

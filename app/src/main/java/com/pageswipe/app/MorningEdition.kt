@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.LocalLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -538,10 +539,11 @@ fun PharmacyMorningEntry(palette: ThemePalette, onOpen: () -> Unit, modifier: Mo
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f, fill = false)
+                        .minimumInteractiveComponentSize()
                         .clip(pill)
                         .border(1.dp, palette.accentGold.copy(alpha = 0.45f), pill)
                         .clickable(role = Role.Button, onClickLabel = "Open the Book Pharmacy for $label", onClick = onOpen)
-                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
                 )
             }
         }

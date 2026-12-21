@@ -354,7 +354,7 @@ fun YearInBooksDialog(palette: ThemePalette, stats: YearInBooksStats, onDismiss:
                     Spacer(Modifier.width(10.dp))
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .clickable(role = Role.Button, onClickLabel = "Close", onClick = onDismiss),
                         contentAlignment = Alignment.Center

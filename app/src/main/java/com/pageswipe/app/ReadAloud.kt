@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -935,6 +937,7 @@ fun ReadAloudControl(
             fontSize = 12.sp,
             maxLines = 1,
             modifier = modifier
+                .minimumInteractiveComponentSize()
                 .clip(RoundedCornerShape(50))
                 .clickable(role = Role.Button, onClickLabel = "Open text-to-speech settings") {
                     state.status = ReadAloudStatus.IDLE
@@ -955,13 +958,14 @@ fun ReadAloudControl(
                 val preparing = status == ReadAloudStatus.PREPARING
                 Row(
                     Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(shape)
                         .border(1.dp, palette.accentGold.copy(alpha = 0.5f), shape)
                         .clickable(enabled = !preparing, role = Role.Button) {
                             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                             startReading()
                         }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -981,6 +985,8 @@ fun ReadAloudControl(
                 }
             } else {
                 val playing = status == ReadAloudStatus.PLAYING
+                // v3.6.4: a 48dp pill (was 38) so every control in it has a 48dp touch target: 40dp play/pause and
+                // stop, chips at least 48 x 40 (the pill's 4dp edge completes their height).
                 Row(
                     Modifier
                         .clip(shape)
@@ -991,7 +997,7 @@ fun ReadAloudControl(
                 ) {
                     Box(
                         Modifier
-                            .size(30.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
                             .background(Brush.linearGradient(listOf(palette.goldButtonStart, palette.goldButtonEnd)))
                             .clickable(role = Role.Button) {
@@ -1069,9 +1075,10 @@ fun ReadAloudControl(
                             )
                         }
                     }
+                    Spacer(Modifier.width(4.dp))
                     Box(
                         Modifier
-                            .size(28.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
                             .clickable(role = Role.Button) {
                                 view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -1138,6 +1145,7 @@ private fun BetterVoiceHint(palette: ThemePalette, onOpenSettings: () -> Unit) {
             fontSize = 13.sp,
             maxLines = 1,
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .clip(RoundedCornerShape(50))
                 .clickable(role = Role.Button, onClick = onOpenSettings)
                 .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1212,6 +1220,7 @@ private fun VoicePickerDialog(
                     fontSize = 13.sp,
                     maxLines = 1,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(50))
                         .clickable(role = Role.Button, onClick = onOpenSettings)
                         .padding(horizontal = 8.dp, vertical = 8.dp)
@@ -1224,6 +1233,7 @@ private fun VoicePickerDialog(
                     fontSize = 14.sp,
                     maxLines = 1,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(50))
                         .clickable(role = Role.Button, onClick = onDismiss)
                         .padding(horizontal = 14.dp, vertical = 8.dp)
@@ -1276,7 +1286,7 @@ private fun VoiceRow(
         if (onPreview != null) {
             Box(
                 Modifier
-                    .size(36.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onPreview),
                 contentAlignment = Alignment.Center
@@ -1289,7 +1299,7 @@ private fun VoiceRow(
                 )
             }
         } else {
-            Spacer(Modifier.size(36.dp))
+            Spacer(Modifier.size(48.dp))
         }
     }
 }
@@ -1298,6 +1308,7 @@ private fun VoiceRow(
 private fun ReadAloudChip(onClick: () -> Unit, content: @Composable () -> Unit) {
     Box(
         Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 40.dp)
             .clip(RoundedCornerShape(50))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),

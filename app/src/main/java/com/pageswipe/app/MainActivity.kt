@@ -97,6 +97,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
@@ -202,6 +203,8 @@ class MainActivity : ComponentActivity() {
         if (launch.getBooleanExtra(EXTRA_QUICK_READ, false)) quickReadSignal.intValue += 1
         if (launch.getBooleanExtra(EXTRA_OPEN_MORNING, false)) morningSignal.intValue += 1
         if (launch.getBooleanExtra(EXTRA_OPEN_PHARMACY, false)) pharmacySignal.intValue += 1
+        // v3.6.4: a backup file opened with Leafwhirl (Open with… / Share) goes to the backup confirm card.
+        BackupIncoming.accept(launch)
     }
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
@@ -604,6 +607,8 @@ fun PageSwipeV14App(
     // (mood check-in, Morning Edition, bookplate reveals, the rooms banner) wait until it is answered and any tour ends.
     val pipTour = rememberPipTourState()
     val pipQuiet = pipTour.isQuiet
+    // v3.6.4 Pip's monthly letter and the notes he brings back (PipLetter.kt, FutureNotes.kt): after all of the above.
+    val pipLetters = rememberPipLetterState()
     // The app was left open overnight and brought back: that is the day's first open too.
     val appLifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(appLifecycleOwner) {
@@ -905,7 +910,7 @@ fun PageSwipeV14App(
     val roomCovered = corridorOpen || yearOpen || platesOpen || tasteMatchOpen
     // v3.6: windows of the app's own over the screen; Pip's question and hints wait for them to close.
     val pipCovered = roomCovered || reminderOpen || focusOpen || quickReadOpen || quoteCardOpen ||
-        alreadyReadDialogBook != null || finishedWantBookPrompt != null
+        alreadyReadDialogBook != null || finishedWantBookPrompt != null || pipLetters.covering
     val lifeClock = rememberLifeClock(
         running = !calmMotion && !roomCovered && !openingActive && (visualTheme.isRoomTheme || seasonDecor?.animated == true)
     )
@@ -1059,7 +1064,13 @@ fun PageSwipeV14App(
         val ids = books.map { it.id }.toHashSet()
         val keys = books.map { SupplyLogic.titleKey(it.title, it.author) }.toHashSet()
         val additions = incoming.filter { ids.add(it.id) && keys.add(SupplyLogic.titleKey(it.title, it.author)) }
-        if (additions.isNotEmpty()) books = BookSupply.pruneBacklog(additions + books, keepIds)
+        if (additions.isNotEmpty()) {
+            val before = books
+            val next = BookSupply.pruneBacklog(additions + before, keepIds)
+            // v3.6.4: books pruned from the shelf are remembered, so a Merge restore keeps them removed.
+            if (next.size < additions.size + before.size) BackupTombstones.recordRemoved(context, before, next)
+            books = next
+        }
         return additions.size
     }
 
@@ -1184,12 +1195,14 @@ fun PageSwipeV14App(
         revealFreshBatch(userAsked = false)
     }
 
-    // v3.5.2: backups and library files are read, parsed and written off the main thread.
-    val exportBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri: Uri? ->
-        if (uri != null) {
-            val bundle = CompleteProfileVault.AppStateBundle(
+    // v3.6.4 Settings › Backup & restore (BackupCenter.kt, BackupScreen.kt, BackupFiles.kt): backups in
+    // Internal storage/Backups/Leafwhirl with no system picker, auto backups, and ONE confirm card for every restore.
+    // The shelf is read for a backup and set by a restore here, on the main thread; all file work runs off it.
+    // A restore never changes this phone's backup settings (their own preferences file).
+    val backupCenter = rememberBackupCenter(
+        firstRun = remember { !pipTour.asked && books.none { it.vibe != ShelfVibe.UNRATED } },
+        currentState = {
+            CompleteProfileVault.AppStateBundle(
                 phase = phase,
                 visualTheme = visualTheme,
                 selectedStyles = selectedStyles,
@@ -1198,73 +1211,21 @@ fun PageSwipeV14App(
                 tasteOverrides = tasteOverrides,
                 extras = extras
             )
-            val morningJson = runCatching { MorningContent.exportJson(context) }.getOrNull()
-            val supplyJson = runCatching { BookSupply.exportJson(context) }.getOrNull()
-            scope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val json = CompleteProfileVault.serializeToJson(
-                            bundle,
-                            morningContent = morningJson,
-                            discoverySupply = supplyJson
-                        )
-                        // "wt" truncates: writing over an older, longer backup must not leave its tail behind.
-                        val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
-                            ?: context.contentResolver.openOutputStream(uri)
-                            ?: error("unable to write file")
-                        out.bufferedWriter().use { it.write(json) }
-                    }
-                }
-                statusToast = result.fold(
-                    onSuccess = { "Saved complete Reading Profile & DNA backup!" },
-                    onFailure = { err -> "Backup failed: ${err.message ?: "unable to write file"}" }
-                )
-            }
-        }
-    }
-
-    val importBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                val loaded = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val raw = readPickedText(context, uri)
-                        if (raw.isBlank()) error("Empty file")
-                        // Any other JSON would otherwise "restore" as an empty shelf over the reader's books.
-                        if (!CompleteProfileVault.looksLikeBackup(raw)) error("Unrecognized Leafwhirl backup format")
-                        val restored = CompleteProfileVault.deserializeFromJson(raw)
-                            ?: error("Unrecognized Leafwhirl backup format")
-                        Triple(restored, CompleteProfileVault.morningContentOf(raw), CompleteProfileVault.discoverySupplyOf(raw))
-                    }
-                }
-                loaded.onSuccess { (restored, morningJson, supplyJson) ->
-                    runCatching {
-                        phase = restored.phase
-                        visualTheme = restored.visualTheme
-                        selectedStyles = restored.selectedStyles
-                        books = restored.books
-                        baselineDna = restored.baselineDna ?: ReadingDnaSnapshot.neutralBaseline
-                        tasteOverrides = restored.tasteOverrides
-                        // Older backups have no extras: keep this device's bookplates, friends and settings.
-                        val mergedExtras = restored.extras?.mergedOnto(extras) ?: extras
-                        extras = mergedExtras
-                        // v2.7: the Morning Edition's serial place, story and pharmacy history and text size.
-                        morningJson?.let { m -> runCatching { MorningContent.importJson(context, m) } }
-                        // v2.8.2: books already seen in discovery stay seen after a restore.
-                        supplyJson?.let { d -> runCatching { BookSupply.importJson(context, d) } }
-                        CompleteProfileVault.saveToDeviceAsync(context, restored.copy(extras = mergedExtras))
-                        statusToast = "Restored backup: ${restored.books.count { it.vibe != ShelfVibe.UNRATED }} rated books loaded."
-                    }.onFailure { err ->
-                        statusToast = "Restore failed: ${err.message ?: "unable to read file"}"
-                    }
-                }.onFailure { err ->
-                    statusToast = "Restore failed: ${err.message ?: "unable to read file"}"
-                }
-            }
-        }
-    }
+        },
+        onRestored = { restored ->
+            phase = restored.phase
+            visualTheme = restored.visualTheme
+            selectedStyles = restored.selectedStyles
+            books = restored.books
+            baselineDna = restored.baselineDna ?: ReadingDnaSnapshot.neutralBaseline
+            tasteOverrides = restored.tasteOverrides
+            restored.extras?.let { extras = it }
+            activeTab = AppTabs.FOR_YOU
+        },
+        onStatus = { line -> statusToast = line }
+    )
+    // Shelf edits since the last backup: 25 ask for an auto backup a couple of minutes later.
+    LaunchedEffect(books) { backupCenter.noteShelf(books) }
 
     val bulkLibraryImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -1281,6 +1242,8 @@ fun PageSwipeV14App(
                 }
                 parsedResult.onSuccess { parsed ->
                     val added = mergeNewBooksAtTop(parsed)
+                    // v3.6.4: an import is a big change: an auto backup follows in a couple of minutes.
+                    if (added > 0) backupCenter.afterImport()
                     statusToast = if (added > 0) {
                         "Imported $added books from your library file!"
                     } else {
@@ -1491,12 +1454,7 @@ fun PageSwipeV14App(
                                 statusMessage = statusToast,
                                 onClearStatus = { statusToast = "" },
                                 onSelectTheme = { chosen -> visualTheme = chosen },
-                                onSaveBackup = {
-                                    exportBackupLauncher.launch("Leafwhirl-ReadingProfile-Backup.json")
-                                },
-                                onLoadBackup = {
-                                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                },
+                                onBackups = { backupCenter.openScreen() },
                                 roomMenu = ReadingRoomMenu(
                                     blindDateOn = blindDateAll,
                                     onToggleBlindDate = {
@@ -1580,7 +1538,9 @@ fun PageSwipeV14App(
                                         }
                                     },
                                     // v3.6: replay Pip's tour (hints come back on too).
-                                    onPipTour = { pipTour.startTour() }
+                                    onPipTour = { pipTour.startTour() },
+                                    // v3.6.4: Pip's letters and the notes kept from him.
+                                    onPipLetters = { pipLetters.lettersOpen = true }
                                 ),
                                 lamp = if (visualTheme.isRoomTheme) brassLamp else null,
                                 compact = shortLandscape
@@ -1722,9 +1682,7 @@ fun PageSwipeV14App(
                                                 }
                                             }
                                         },
-                                        onSaveBackup = {
-                                            exportBackupLauncher.launch("Leafwhirl-ReadingProfile-Backup.json")
-                                        },
+                                        onSaveBackup = { backupCenter.quickSave() },
                                         onGoToRecommendations = { activeTab = 0 },
                                         v25Content = {
                                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2020,13 +1978,17 @@ fun PageSwipeV14App(
             state = pipTour,
             palette = palette,
             calmMotion = calmMotion,
-            blocked = openingActive || pipCovered,
+            // v3.6.4: a first-run "Restore your latest backup?" (and any backup card) comes before Pip's question.
+            blocked = openingActive || pipCovered || backupCenter.holdsPip,
             onShowForYou = { activeTab = AppTabs.FOR_YOU }
         )
 
         if (yearOpen) {
             YearInBooksDialog(palette = palette, stats = yearStats, onDismiss = { yearOpen = false })
         }
+
+        // v3.6.4 Settings › Backup & restore, the one restore confirm card and the first-run offer (BackupScreen.kt).
+        BackupHost(center = backupCenter, palette = palette, ready = !openingActive)
 
         if (corridorOpen) {
             CorridorDialog(
@@ -2056,6 +2018,8 @@ fun PageSwipeV14App(
                         chosen.morningOn && chosen.eveningOn -> "Morning Edition around $morning, evening nudge around $evening."
                         chosen.morningOn -> "Your Morning Edition will arrive around $morning each day."
                         chosen.eveningOn -> "A gentle evening nudge will arrive around $evening each day."
+                        // v3.6.4: Pip's monthly letter has its own switch in the same window.
+                        PipLetters.notifyOn(context) -> "Daily notifications are off. Pip's monthly letter stays on."
                         else -> "Daily notifications are off."
                     }
                 },
@@ -2067,7 +2031,7 @@ fun PageSwipeV14App(
         val revealBatch = extras.plateLedger.revealQueue.firstOrNull()
         if (revealBatch != null && plateRevealsReady > 0 && !corridorOpen && !yearOpen && !platesOpen && !tasteMatchOpen && !reminderOpen &&
             alreadyReadDialogBook == null && finishedWantBookPrompt == null && !quoteCardOpen &&
-            !morningOpen && !focusOpen && !quickReadOpen && !openingActive && pipQuiet
+            !morningOpen && !focusOpen && !quickReadOpen && !openingActive && pipQuiet && !pipLetters.covering
         ) {
             BookplateEnvelopeReveal(
                 palette = palette,
@@ -2156,7 +2120,7 @@ fun PageSwipeV14App(
         }
 
         // v2.7 Morning Edition: the day's front page, over the room.
-        if (morningOpen && !openingActive && pipQuiet) {
+        if (morningOpen && !openingActive && pipQuiet && !pipLetters.covering) {
             MorningEditionDialog(
                 palette = palette,
                 calmMotion = calmMotion,
@@ -2200,6 +2164,19 @@ fun PageSwipeV14App(
                 onDismiss = { quickReadOpen = false }
             )
         }
+
+        // v3.6.4: Pip's monthly letter / a note coming back (PipLetter.kt), only once nothing else is up: after the
+        // opening, Pip's question and tour (and the first-run offers before it), the mood check-in, the Morning
+        // Edition, a bookplate reveal, any hint or window. Also hosts Settings › Pip's letters.
+        PipLetterHost(
+            state = pipLetters,
+            palette = palette,
+            calmMotion = calmMotion,
+            books = books,
+            ready = phase == AppPhase.MAIN_STUDIO && !openingActive && pipQuiet && !pipTour.coversApp &&
+                pipTour.activeHint == null && !pipCovered && !morningOpen && !moodCheckInVisible && !backupCenter.holdsPip &&
+                !(extras.plateLedger.revealQueue.isNotEmpty() && plateRevealsReady > 0)
+        )
     }
     }
 }
@@ -2213,8 +2190,7 @@ fun StudioTopBar(
     statusMessage: String,
     onClearStatus: () -> Unit,
     onSelectTheme: (AppVisualTheme) -> Unit,
-    onSaveBackup: () -> Unit,
-    onLoadBackup: () -> Unit,
+    onBackups: () -> Unit,
     roomMenu: ReadingRoomMenu? = null,
     lamp: (@Composable () -> Unit)? = null,
     calmMotion: Boolean = false,
@@ -2287,8 +2263,7 @@ fun StudioTopBar(
                         visualTheme = visualTheme,
                         savedCount = savedCount,
                         onSelectTheme = onSelectTheme,
-                        onSaveBackup = onSaveBackup,
-                        onLoadBackup = onLoadBackup,
+                        onBackups = onBackups,
                         roomMenu = roomMenu,
                         lamp = lamp,
                         onSignature = { signatureOpen = true }
@@ -2300,8 +2275,7 @@ fun StudioTopBar(
                     visualTheme = visualTheme,
                     savedCount = savedCount,
                     onSelectTheme = onSelectTheme,
-                    onSaveBackup = onSaveBackup,
-                    onLoadBackup = onLoadBackup,
+                    onBackups = onBackups,
                     roomMenu = roomMenu,
                     lamp = lamp,
                     onSignature = { signatureOpen = true }
@@ -2383,7 +2357,9 @@ class ReadingRoomMenu(
     // v3.0: Add Books left the bottom bar; it is also here in the menu.
     val onAddBooks: (() -> Unit)? = null,
     // v3.6: "Take the tour with Pip" (PipTour.kt).
-    val onPipTour: (() -> Unit)? = null
+    val onPipTour: (() -> Unit)? = null,
+    // v3.6.4: "Pip's letters" (PipLetter.kt).
+    val onPipLetters: (() -> Unit)? = null
 )
 
 @Composable
@@ -2392,15 +2368,15 @@ private fun TopBarActions(
     visualTheme: AppVisualTheme,
     savedCount: Int,
     onSelectTheme: (AppVisualTheme) -> Unit,
-    onSaveBackup: () -> Unit,
-    onLoadBackup: () -> Unit,
+    onBackups: () -> Unit,
     roomMenu: ReadingRoomMenu? = null,
     lamp: (@Composable () -> Unit)? = null,
     onSignature: () -> Unit = {}
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    // v3.0: every top-bar item shares one height (TopBarButtonSize) and one vertical centre.
-    Row(modifier = Modifier.height(TopBarButtonSize), verticalAlignment = Alignment.CenterVertically) {
+    // v3.0: every top-bar item shares one vertical centre. v3.6.4: the bar is 48dp (TopBarTouchSize) so the 42dp
+    // circles get 48dp touch targets.
+    Row(modifier = Modifier.height(TopBarTouchSize), verticalAlignment = Alignment.CenterVertically) {
         if (lamp != null) {
             lamp()
             Spacer(Modifier.width(10.dp))
@@ -2412,6 +2388,7 @@ private fun TopBarActions(
         Box {
             Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .pipTarget(PipTargets.SETTINGS)
                     .size(TopBarButtonSize)
                     .clip(CircleShape)
@@ -2429,7 +2406,7 @@ private fun TopBarActions(
             }
 
             // v2.7.1: the menu grew long; cap its height so it always scrolls fully, and the last
-            // items (Save / Restore backup) stay reachable above the navigation bar.
+            // items (Backups) stay reachable above the navigation bar.
             val menuMaxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp - 190).coerceAtLeast(260).dp
             DropdownMenu(
                 expanded = menuOpen,
@@ -2721,30 +2698,33 @@ private fun TopBarActions(
                             leadingIcon = { PipMenuIcon() }
                         )
                     }
+                    // v3.6.4: Pip's monthly letters and "Notes from you" (PipLetter.kt).
+                    val pipLettersOpen = roomMenu.onPipLetters
+                    if (pipLettersOpen != null) {
+                        DropdownMenuItem(
+                            text = { Text("Pip's letters", fontSize = 14.sp, color = palette.primaryText) },
+                            onClick = {
+                                menuOpen = false
+                                pipLettersOpen()
+                            },
+                            leadingIcon = { PipLetterMenuIcon(tint = palette.accentGold) }
+                        )
+                    }
                     HorizontalDivider(
                         color = palette.hairline(0.25f),
                         modifier = Modifier.padding(vertical = 4.dp)
                     )
                 }
 
+                // v3.6.4: every backup action lives in one "Backup & restore" screen (BackupScreen.kt).
                 DropdownMenuItem(
-                    text = { Text("Save backup", fontSize = 14.sp, color = palette.primaryText) },
+                    text = { Text("Backup & restore", fontSize = 14.sp, color = palette.primaryText) },
                     onClick = {
                         menuOpen = false
-                        onSaveBackup()
+                        onBackups()
                     },
                     leadingIcon = {
                         Icon(Icons.Rounded.SaveAlt, contentDescription = null, tint = palette.accentGold)
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text("Restore backup", fontSize = 14.sp, color = palette.primaryText) },
-                    onClick = {
-                        menuOpen = false
-                        onLoadBackup()
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = palette.accentGold)
                     }
                 )
                 // v2.9.0 Play Store: the privacy policy link Google Play requires inside the app (PrivacyLink.kt).
@@ -4818,6 +4798,7 @@ fun SwipeableBookHero(
                 Row(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(50))
                         .clickable(enabled = isTop, onClickLabel = "Open the book") {
                             coverOrigin = coverToScreen(coverCoords[book.id])
@@ -5081,6 +5062,7 @@ fun RatingsDeskCard(palette: ThemePalette, book: BookVolume, stacked: Boolean, m
                     fontWeight = FontWeight.SemiBold,
                     color = palette.accentGold,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { showAll = !showAll }
                         .padding(vertical = 4.dp, horizontal = 2.dp)

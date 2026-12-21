@@ -37,6 +37,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -701,6 +702,7 @@ private fun MeaningCardBody(
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(role = Role.Button, onClick = onDownload)
                     .padding(vertical = 4.dp)
@@ -868,6 +870,7 @@ private fun DictQuietLink(palette: ThemePalette, label: String, onClick: () -> U
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(8.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 6.dp)
@@ -1062,6 +1065,7 @@ private fun MeaningList(palette: ThemePalette, entry: DictEntry, expanded: Boole
             fontWeight = FontWeight.SemiBold,
             fontSize = 14.sp,
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(role = Role.Button, onClick = onToggleExpanded)
                 .padding(vertical = 6.dp)

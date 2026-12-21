@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -300,6 +301,7 @@ private fun PharmacyChip(palette: ThemePalette, label: String, onClick: () -> Un
     val shape = RoundedCornerShape(50)
     Box(
         Modifier
+            .minimumInteractiveComponentSize()
             .clip(shape)
             .background(palette.accentGold.copy(alpha = 0.08f))
             .border(1.dp, palette.accentGold.copy(alpha = 0.5f), shape)
@@ -760,6 +762,8 @@ internal fun PharmacyStoryReader(
     // or unfold swaps the layout under it but the card stays open, refits and keeps its meaning. A new story starts
     // with no card.
     val lookup = rememberWordLookupState(story.id)
+    // v3.6.4: "Write a note to future you?" (FutureNotes.kt), held here too so a fold keeps a half-written note.
+    val noteOffer = rememberFutureNoteOfferState(story.id)
 
     fun setSize(newSize: Float) {
         val s = newSize.coerceIn(PHARMACY_TEXT_MIN, PHARMACY_TEXT_MAX)
@@ -790,6 +794,14 @@ internal fun PharmacyStoryReader(
                             book = book,
                             bookSaved = bookSaved,
                             onSaveBook = onSaveBook
+                        )
+                        // v3.6.4: once the end is reached, an optional line for future you (offered once per story).
+                        FutureNoteOffer(
+                            palette = palette,
+                            state = noteOffer,
+                            feelingKey = moodKey,
+                            storyTitle = story.title,
+                            reached = { fraction >= 0.9f }
                         )
                     }
                     if (bookMode) {
@@ -908,7 +920,6 @@ internal fun PharmacyStoryReader(
                                     Spacer(Modifier.width(6.dp))
                                 }
                                 PharmacySizeButton(palette, "A−", 13) { setSize(textSize - 1.5f) }
-                                Spacer(Modifier.width(6.dp))
                                 PharmacySizeButton(palette, "A+", 17) { setSize(textSize + 1.5f) }
                             }
                             // v3.1.0: "Read it to me" (ReadAloud.kt).
@@ -1188,6 +1199,7 @@ private fun PharmacyStoryBody(
 private fun PharmacyRxButton(palette: ThemePalette, onShare: () -> Unit) {
     Row(
         Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(20.dp))
             .border(1.dp, palette.accentGold.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
             .clickable(role = Role.Button, onClick = onShare)
@@ -1313,8 +1325,10 @@ private fun PharmacyLaterBook(palette: ThemePalette, book: PharmacyBook, saved: 
 
 @Composable
 private fun PharmacySizeButton(palette: ThemePalette, label: String, size: Int, onClick: () -> Unit) {
+    // v3.6.4: the same 40dp ring inside a 48dp touch target.
     Box(
         Modifier
+            .minimumInteractiveComponentSize()
             .size(40.dp)
             .clip(CircleShape)
             .border(1.dp, palette.accentGold.copy(alpha = 0.45f), CircleShape)
@@ -1395,12 +1409,13 @@ private fun PharmacyCheckIn(
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(role = Role.Button) {
                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         onDose()
                     }
-                    .padding(vertical = 10.dp)
+                    .padding(vertical = 14.dp)
             )
         }
         if (book != null) {
@@ -1494,7 +1509,7 @@ private fun PharmacyBookView(
         ) {
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button) { onClose() },
                 contentAlignment = Alignment.Center
@@ -1517,7 +1532,7 @@ private fun PharmacyBookView(
             if (onToggleFavourite != null) {
                 Box(
                     Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button) {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -705,6 +706,7 @@ fun DailySerialCard(
                                     fontFamily = FontFamily.Serif,
                                     fontSize = 13.sp,
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable(role = Role.Button) { showShelf = true }
                                         .padding(vertical = 6.dp, horizontal = 2.dp)

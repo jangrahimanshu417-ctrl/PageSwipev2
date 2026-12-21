@@ -59,6 +59,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -365,7 +366,7 @@ fun RateBookVibeDialog(
                 val header: @Composable () -> Unit = {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         SectionLabel("The verdict / Rate this read", palette, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { if (!sealing) onDismiss() }, modifier = Modifier.size(44.dp)) {
+                        IconButton(onClick = { if (!sealing) onDismiss() }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Rounded.Close, contentDescription = "Close without rating", tint = palette.secondaryText)
                         }
                     }
@@ -889,7 +890,8 @@ private fun DnfRibbonSlider(
                 modifier = Modifier
                     .weight(1f)
                     .height(76.dp)
-                    .padding(horizontal = 8.dp)
+                    // v3.6.4: 4dp (was 8): the step buttons' 48dp touch targets already add 4dp beside each circle.
+                    .padding(horizontal = 4.dp)
                     .semantics {
                         contentDescription = "Stopped-at position, drag the ribbon"
                         stateDescription = "$percent percent"
@@ -925,7 +927,7 @@ private fun DnfRibbonSlider(
                 latestOnChange((percent + 5).coerceIn(5, 85))
             }
         }
-        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 48.dp)) {
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 52.dp)) {
             Text("First page", fontSize = 9.sp, color = palette.secondaryText, modifier = Modifier.weight(1f))
             Text("Last page", fontSize = 9.sp, color = palette.secondaryText, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
         }
@@ -936,6 +938,7 @@ private fun DnfRibbonSlider(
 private fun RibbonStepButton(icon: ImageVector, description: String, palette: ThemePalette, onClick: () -> Unit) {
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .size(40.dp)
             .clip(CircleShape)
             .background(palette.elevatedSurface)

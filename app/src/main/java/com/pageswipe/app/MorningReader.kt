@@ -44,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -684,6 +685,7 @@ internal fun MorningButton(
     val view = LocalView.current
     val shape = RoundedCornerShape(22.dp)
     val base = modifier
+        .minimumInteractiveComponentSize()
         .clip(shape)
         .then(
             if (filled) Modifier.background(Brush.horizontalGradient(listOf(palette.goldButtonStart, palette.goldButtonEnd)))

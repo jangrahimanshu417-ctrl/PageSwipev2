@@ -2,6 +2,7 @@ package com.pageswipe.app
 
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -141,14 +142,14 @@ internal object GardenMath {
     fun bunnyH(): Float = bunnyH(BUNNY_Y)
 
     /**
-     * v3.5.2: how much of the flowers' perspective the bunny follows (1 = all of it). One bunny, day and night: the
-     * sitting, leaping and sleeping sprites all derive from [bunnyH]. A gentle perspective keeps the approved day
-     * bunny exactly as it was at its spot and the night bunny by the bench / lantern close to its approved size on
-     * screen (a full perspective would shrink it to a speck there).
+     * How much of the flowers' perspective the bunny follows (1 = all of it). One bunny, day and night: the sitting,
+     * leaping and sleeping sprites all derive from [bunnyH]. v3.6.4: 0, one size everywhere. The approved day bunny is
+     * unchanged at its spot, and asleep by the bench / lantern it is back to its 3.5.1 size on screen (1.04x / 0.92x
+     * of it; 3.5.2's 0.15 had shrunk it to 0.79x / 0.71x), the same bunny as by day on the same spot.
      */
-    const val BUNNY_DEPTH_POW = 0.15f
+    const val BUNNY_DEPTH_POW = 0f
 
-    /** The sitting bunny's height (plate-height units) for a base at [y]: 0.6 x a flower at its day spot, a gentle perspective elsewhere. */
+    /** The sitting bunny's height (plate-height units) for a base at [y]: 0.6 x a flower at its day spot ([BUNNY_DEPTH_POW]: the same everywhere). */
     fun bunnyH(y: Float): Float {
         val ref = flowerH(BUNNY_Y)
         return 0.6f * ref * (flowerH(y) / ref).pow(BUNNY_DEPTH_POW)
@@ -163,11 +164,20 @@ internal object GardenMath {
 
     // ---- v3.5.1 the bunny hops away from the water ------------------------------------------------------------
 
-    /** The sleeping sprite's drawn height for the same bunny as a sitting sprite 1 tall (matched by eye and head). */
-    const val BUNNY_SLEEP_PER_SIT = 0.62f
+    /**
+     * The sleeping sprite's (lw_g_bunny_sleep, 223 x 176) drawn height for the same bunny as a sitting sprite
+     * (lw_g_bunny_sit, 143 x 240) 1 tall. v3.6.4: measured on the painted body, not the canvas: the inner ear is the
+     * same size in both sprites' pixels (length 62.4 vs 63.4 px, area 910 vs 871 px), so 176 / 240 = 0.73 (was 0.62,
+     * which drew the sleeping head ~15 % smaller than the sitting one).
+     */
+    const val BUNNY_SLEEP_PER_SIT = 0.73f
 
-    /** The mid-leap sprite's (lw_g_bunny_hop) drawn height for the same bunny as a sitting sprite 1 tall. */
-    const val BUNNY_HOP_PER_SIT = 0.77f
+    /**
+     * The mid-leap sprite's (lw_g_bunny_hop, 384 x 250) drawn height for the same bunny as a sitting sprite 1 tall.
+     * v3.6.4: measured on the body: its eye and inner ear are 1.20-1.26x (mean 1.235x) the sitting sprite's in pixels,
+     * so 250 / 1.235 / 240 = 0.84 (was 0.77, ~9 % small).
+     */
+    const val BUNNY_HOP_PER_SIT = 0.84f
 
     /** How high a hop rises at its top (fraction of the sitting height). */
     const val BUNNY_HOP_LIFT = 0.22f
@@ -291,13 +301,17 @@ internal object GardenMath {
     /** Two small hops, or three for the longer ways. */
     fun bunnyHops(dist: Float): Int = if (dist > 0.085f) 3 else 2
 
-    /** How far along its hop the bunny is at [p] (0..1 of the hop's time in the air): eased, never backwards. */
+    /**
+     * How far along its hop the bunny is at [p] (0..1 of the hop's time in the air): eased, never backwards. Mostly an
+     * ease-in-out (it gathers speed after take-off and slows into the landing), with a little steady drift so it never
+     * hangs on the spot in the air.
+     */
     fun hopAlong(p: Float): Float {
         val c = clamp01(p)
-        return 0.4f * c + 0.6f * c * c * (3f - 2f * c)
+        return 0.3f * c + 0.7f * c * c * (3f - 2f * c)
     }
 
-    /** How high it is at [p] (0 on the ground at both ends, 1 at the top): a soft arc. */
+    /** How high it is at [p] (0 on the ground at both ends, 1 at the top): a soft arc, easing out as it rises and in as it falls. */
     fun hopLift(p: Float): Float {
         val c = clamp01(p)
         return 4f * c * (1f - c)
@@ -313,21 +327,55 @@ internal object GardenMath {
     const val POSE_ROT = 6
     const val POSE_TURN = 7
     const val POSE_ALPHA = 8
-    const val POSE_SIZE = 9
+    /** v3.6.4: the soft shade under the bunny while it is up and about (eased; AWAKE itself is a clean swap). */
+    const val POSE_SHADE = 9
+    const val POSE_SIZE = 10
 
-    // One hop: a crouch, the leap, the landing (a little squash that settles).
-    const val HOP_CROUCH = 0.1f
+    // One hop (v3.6.4): an ~80 ms anticipation crouch, the leap, the landing (a squash that springs back).
+    const val HOP_CROUCH = 0.08f
     const val HOP_AIR = 0.42f
     const val HOP_LAND = 0.22f
     const val HOP_CYCLE = HOP_CROUCH + HOP_AIR + HOP_LAND
 
-    /** The asleep <-> sitting cross-fades (night). */
-    const val BUNNY_POSE_FADE = 0.15f
+    /** How deep the crouch and the landing squash go (sy 1 -> 0.94 -> 1); sprites swap at that squash, on the ground. */
+    const val HOP_SQUASH = 0.06f
+
+    /** The first part of the leap (fraction of the air time) in which the crouch lets go: a quick ease-out. */
+    private const val HOP_RELEASE = 0.2f
+
+    /** The last part of the leap in which it reaches for the ground (easing into the landing squash). */
+    private const val HOP_REACH = 0.12f
+
+    /** Night: it curls a little tighter this long, then pops up sitting (a clean swap at the squash). */
+    const val BUNNY_WAKE_AT = 0.12f
+
+    /** How long the squash takes to spring back after waking. */
+    private const val BUNNY_WAKE_SETTLE = 0.3f
+
+    /** Night: when the ear shake starts and how long it lasts. */
+    private const val BUNNY_EARS_AT = 0.42f
+    private const val BUNNY_EARS = 0.45f
 
     /** By night it lies down this long before its reaction ends (then breathes again). */
     const val BUNNY_LIE_AT = 0.5f
 
-    /** Turning round: a quick squash flip about its feet. */
+    /** Lying down: the curled pose settles out of its squash over this long (within [BUNNY_LIE_AT]). */
+    private const val BUNNY_LIE_SETTLE = 0.45f
+
+    // Day: startled, a little jump on the spot (sitting): crouch, air, landing.
+    private const val STARTLE_CROUCH = 0.06f
+    private const val STARTLE_AIR = 0.26f
+    private const val STARTLE_LAND = 0.22f
+    private const val STARTLE_LIFT = 0.1f
+    private const val STARTLE_SQUASH = 0.05f
+
+    /** By day it is awake until this long before the end (sitting either way: the swap does not show). */
+    private const val BUNNY_DAY_REST_AT = 0.3f
+
+    /** How long the shade under it takes to come and go. */
+    private const val BUNNY_SHADE_FADE = 0.25f
+
+    /** Turning round: a quick squash flip about its feet, only while it sits still (never mid-leap). */
     const val BUNNY_TURN = 0.18f
 
     /**
@@ -338,12 +386,16 @@ internal object GardenMath {
     /** A tiny stretch while turning (1 at both ends). */
     fun bunnyTurnScaleY(turn: Float): Float = 1f + 0.04f * bell(turn)
 
-    /** When the first hop starts: after waking and a little ear shake (night), after the startle (day). */
-    fun bunnyHopStart(night: Boolean): Float = if (night) 1.1f else 0.6f
+    /**
+     * When the first hop starts: after waking and a little ear shake (night), after the startle has landed (day); the
+     * turn (if any) ends just before.
+     */
+    fun bunnyHopStart(night: Boolean): Float =
+        if (night) 1.1f else STARTLE_CROUCH + STARTLE_AIR + STARTLE_LAND + 0.04f + BUNNY_TURN
 
     /** The whole reaction (s): wake / startle, [hops] hops, and (night) lying down again; calm: a fade out and in. */
     fun bunnyReactionLength(night: Boolean, hops: Int, calm: Boolean): Float =
-        if (calm) 2f else bunnyHopStart(night) + max(hops, 1) * HOP_CYCLE + (if (night) 0.95f else 0.3f)
+        if (calm) 2f else bunnyHopStart(night) + max(hops, 1) * HOP_CYCLE + (if (night) 0.95f else BUNNY_DAY_REST_AT)
 
     /** The resting pose (asleep at night, sitting by day), on the spot it started from. */
     fun bunnyRestPose(out: FloatArray) {
@@ -356,15 +408,53 @@ internal object GardenMath {
         out[POSE_ROT] = 0f
         out[POSE_TURN] = 0f
         out[POSE_ALPHA] = 1f
+        out[POSE_SHADE] = 0f
     }
 
     /**
+     * The squash (1 - scaleY) of one hop [c] s in: an eased crouch over [crouch] s to [depth], let go with an ease-out
+     * as it leaves the ground, reaching for the ground at the end of the [air] s leap, then a spring back over [land] s
+     * ([hopSpring]). 0 before and after; continuous throughout.
+     */
+    fun hopSquash(c: Float, crouch: Float, air: Float, land: Float, depth: Float): Float {
+        if (c <= 0f) return 0f
+        if (c < crouch) return depth * smooth(c / crouch)
+        val a = c - crouch
+        if (a < air) {
+            val p = a / air
+            val off = 1f - clamp01(p / HOP_RELEASE)
+            val q = (p - (1f - HOP_REACH)) / HOP_REACH
+            return depth * off * off + (if (q > 0f) depth * q * q else 0f)
+        }
+        return depth * hopSpring((a - air) / land)
+    }
+
+    /**
+     * A landing's squash (1 at [u] 0, a fraction of its full depth) springing back to 0 at [u] 1: it gives a touch
+     * more, comes back up with a tiny overshoot and settles exactly at rest. A damped spring with a small correction so
+     * it ends at exactly 0.
+     */
+    fun hopSpring(u: Float): Float {
+        if (u <= 0f) return 1f
+        if (u >= 1f) return 0f
+        return springAt(u) - u * springAt(1f)
+    }
+
+    private fun springAt(u: Float): Float = exp(-SPRING_K * u) * (cos(SPRING_W * u) + SPRING_B * sin(SPRING_W * u))
+
+    private const val SPRING_K = 3.5f
+    private const val SPRING_W = 5.0265484f
+    private const val SPRING_B = 1f
+
+    /**
      * The bunny's pose [tau] s into its reaction to water (pure; nothing allocated), written to [out] ([POSE_SIZE]):
-     * PATH how far along its way (0..1), LIFT how high off the ground (fraction of the sitting height), AWAKE the
-     * awake (sitting / leaping) weight against the resting pose, HOP the leaping sprite's weight while awake, SX / SY
-     * squash about its feet, ROT nose-up degrees, TURN how far it has turned to face its way, ALPHA (calm: the fade).
-     * [night]: it starts and ends asleep (wakes, shakes its ears, hops, lies down); by day it startles, hops and sits.
-     * Every value is continuous in [tau] and the pose at 0 and at [bunnyReactionLength] is the resting one.
+     * PATH how far along its way (0..1), LIFT how high off the ground (fraction of the sitting height), AWAKE the awake
+     * pose (sitting / leaping) instead of the resting one, HOP the leaping sprite instead of the sitting one, SX / SY
+     * squash about its feet, ROT nose-up degrees, TURN how far it has turned to face its way, ALPHA (calm: the fade),
+     * SHADE the shade under it. [night]: it starts and ends asleep (curls tighter, pops up, shakes its ears, hops,
+     * crouches and lies down); by day it startles (a little jump), hops and sits.
+     * v3.6.4: AWAKE and HOP are clean 0/1 swaps (never two bunnies at once), each at a squash on the ground; every other
+     * value is continuous in [tau], and the pose at 0 and at [bunnyReactionLength] is the resting one.
      */
     fun bunnyPose(tau: Float, night: Boolean, hops: Int, calm: Boolean, out: FloatArray) {
         bunnyRestPose(out)
@@ -381,31 +471,42 @@ internal object GardenMath {
         val n = max(hops, 1)
         val start = bunnyHopStart(night)
         val end = bunnyReactionLength(night, n, false)
-        // Asleep <-> sitting: short cross-fades (the two shapes overlap), lying down [BUNNY_LIE_AT] s before the end.
-        val lie = if (night) smooth((tau - (end - BUNNY_LIE_AT)) / BUNNY_POSE_FADE) else smooth((tau - (end - 0.3f)) / 0.28f)
-        out[POSE_AWAKE] = smooth(tau / BUNNY_POSE_FADE) * (1f - lie)
-        var sx = 1f
-        var sy = 1f
+        val wakeAt = if (night) BUNNY_WAKE_AT else 0f
+        val restAt = end - (if (night) BUNNY_LIE_AT else BUNNY_DAY_REST_AT)
+        out[POSE_AWAKE] = if ((if (night) tau >= wakeAt else tau > 0f) && tau < restAt) 1f else 0f
+        out[POSE_SHADE] = smooth((tau - wakeAt) / BUNNY_SHADE_FADE) * (1f - smooth((tau - (restAt - BUNNY_SHADE_FADE)) / BUNNY_SHADE_FADE))
+        var sq = 0f
+        var stretch = 0f
         var rot = 0f
         var lift = 0f
         if (night) {
-            // Waking: a little stretch, then the ears shake.
-            sy += 0.035f * bell(tau / 0.35f)
-            val sp = (tau - 0.35f) / 0.5f
+            if (tau < BUNNY_WAKE_AT) {
+                // Waking: it curls a little tighter (the sleeping sprite) ...
+                sq = HOP_SQUASH * smooth(tau / BUNNY_WAKE_AT)
+            } else if (tau < BUNNY_WAKE_AT + BUNNY_WAKE_SETTLE) {
+                // ... and pops up sitting at that squash, springing back.
+                sq = HOP_SQUASH * hopSpring((tau - BUNNY_WAKE_AT) / BUNNY_WAKE_SETTLE)
+            }
+            val sp = (tau - BUNNY_EARS_AT) / BUNNY_EARS
             if (sp > 0f && sp < 1f) {
                 rot = 4f * sin(sp * 3f * TAU) * bell(sp)
-                sy += 0.025f * bell(sp)
+                stretch = 0.025f * bell(sp)
             }
-        } else {
-            // Startled: a quick little jump and twitch.
-            val sp = tau / 0.35f
-            if (sp > 0f && sp < 1f) {
-                lift = 0.1f * bell(sp)
-                rot = 5f * sin(sp * TAU)
-                sy += 0.04f * bell(sp)
+            // Lying down: it crouches, swaps to the curled pose at the squash and settles into it.
+            val lc = tau - (restAt - BUNNY_WAKE_AT)
+            if (lc > 0f) {
+                sq = if (tau < restAt) HOP_SQUASH * smooth(lc / BUNNY_WAKE_AT) else HOP_SQUASH * hopSpring((tau - restAt) / BUNNY_LIE_SETTLE)
+            }
+        } else if (tau < STARTLE_CROUCH + STARTLE_AIR + STARTLE_LAND) {
+            // Startled: a quick little jump on the spot (sitting), a twitch, a soft landing.
+            sq = hopSquash(tau, STARTLE_CROUCH, STARTLE_AIR, STARTLE_LAND, STARTLE_SQUASH)
+            val p = (tau - STARTLE_CROUCH) / STARTLE_AIR
+            if (p > 0f && p < 1f) {
+                lift = STARTLE_LIFT * hopLift(p)
+                rot = 5f * sin(p * TAU)
             }
         }
-        // The turn (a squash flip, see [bunnyTurnScaleX]) ends just before the first crouch.
+        // The turn (a squash flip, see [bunnyTurnScaleX]) ends just before the first crouch: it only turns sitting still.
         out[POSE_TURN] = smooth((tau - (start - 0.04f - BUNNY_TURN)) / BUNNY_TURN)
         val hk = tau - start
         if (hk >= n * HOP_CYCLE) {
@@ -414,33 +515,25 @@ internal object GardenMath {
             var k = (hk / HOP_CYCLE).toInt()
             if (k > n - 1) k = n - 1
             val c = hk - k * HOP_CYCLE
-            // Sitting <-> leaping: a clean swap (never a double image) at the squash peaks, on the ground: the end of
-            // the crouch and the moment it lands. Both sprites stand on the same foot line there and are size-matched.
+            // Sitting <-> leaping: a clean swap (never a double image) at the squash, on the ground: the end of the
+            // crouch and the moment it lands. Both sprites stand on the same foot line there and are size-matched.
             out[POSE_HOP] = if (c >= HOP_CROUCH && c < HOP_CROUCH + HOP_AIR) 1f else 0f
+            sq = hopSquash(c, HOP_CROUCH, HOP_AIR, HOP_LAND, HOP_SQUASH)
             if (c < HOP_CROUCH) {
-                val q = smooth(c / HOP_CROUCH)
                 out[POSE_PATH] = k.toFloat() / n
-                sy -= 0.07f * q
-                sx += 0.035f * q
             } else if (c < HOP_CROUCH + HOP_AIR) {
                 val p = (c - HOP_CROUCH) / HOP_AIR
                 out[POSE_PATH] = (k + hopAlong(p)) / n
                 lift = BUNNY_HOP_LIFT * hopLift(p)
-                val up = 1f - smooth(p / 0.2f)
-                val down = smooth((p - 0.8f) / 0.2f)
-                sy -= 0.07f * up + 0.08f * down
-                sx += 0.035f * up + 0.04f * down
                 rot = 6f * sin(p * TAU)
             } else {
-                val q = 1f - back((c - HOP_CROUCH - HOP_AIR) / HOP_LAND)
                 out[POSE_PATH] = (k + 1f) / n
-                sy -= 0.08f * q
-                sx += 0.04f * q
             }
         }
         out[POSE_LIFT] = lift
-        out[POSE_SX] = sx
-        out[POSE_SY] = sy
+        // Squash keeps its volume roughly: half as much wider as it is shorter.
+        out[POSE_SX] = 1f + 0.5f * sq
+        out[POSE_SY] = 1f - sq + stretch
         out[POSE_ROT] = rot
     }
 
@@ -453,12 +546,6 @@ internal object GardenMath {
 
     /** 0 -> 1 -> 0 over [0, 1]. */
     private fun bell(v: Float): Float = if (v <= 0f || v >= 1f) 0f else sin(v * 3.1415927f)
-
-    /** Ease-out with a soft overshoot (~8 %) that settles at 1. */
-    private fun back(v: Float): Float {
-        val c = clamp01(v) - 1f
-        return 1f + c * c * (2.9f * c + 1.9f)
-    }
 
     private fun hash01(i: Int): Float {
         var h = i * 0x27d4eb2d

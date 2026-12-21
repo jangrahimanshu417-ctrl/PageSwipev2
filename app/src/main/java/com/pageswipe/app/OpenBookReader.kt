@@ -710,8 +710,9 @@ internal fun OpenBook(
                             }
                         }
                     }
-                    // Tap the outer page edges to turn (the settled spread only).
-                    val zoneW = geometry.outer + (8f * LocalDensity.current.density).roundToInt()
+                    // Tap the outer page edges to turn (the settled spread only). v3.6.4: each zone is at least 48dp wide.
+                    val zoneDensity = LocalDensity.current.density
+                    val zoneW = maxOf(geometry.outer + (8f * zoneDensity).roundToInt(), (48f * zoneDensity).roundToInt())
                     if (spread > 0) {
                         Box(
                             Modifier

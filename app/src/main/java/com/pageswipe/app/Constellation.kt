@@ -44,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -479,6 +480,7 @@ fun ReadingSkyCard(
             if (!sky.isEmpty) {
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(34.dp)
                         .clip(RoundedCornerShape(50))
                         .border(1.dp, palette.accentGold.copy(alpha = 0.55f), RoundedCornerShape(50))
@@ -834,18 +836,21 @@ private fun SkyStarCard(
             )
         }
         Spacer(Modifier.width(8.dp))
-        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // v3.6.4: both keep their look inside 48dp touch targets (the targets' margins now make the gap).
+        Column(horizontalAlignment = Alignment.End) {
             Text(
                 "✕",
                 fontSize = 14.sp,
                 color = soft,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(50))
                     .clickable(onClickLabel = "Close") { onClose() }
                     .padding(horizontal = 8.dp, vertical = 2.dp)
             )
             Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(10.dp))
                     .border(1.dp, look.brass.copy(alpha = 0.8f), RoundedCornerShape(10.dp))
                     .clickable(onClickLabel = "Open the book") { onOpen() }
@@ -921,10 +926,11 @@ private fun SkyGuideCard(look: SkyLook, onDismiss: () -> Unit) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(10.dp))
                     .border(1.dp, gold.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
                     .clickable(onClickLabel = "Close the guide") { onDismiss() }
-                    .padding(horizontal = 16.dp, vertical = 7.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Text("Got it", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = gold)
             }

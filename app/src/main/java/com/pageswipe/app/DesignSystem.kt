@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -30,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -1012,7 +1014,9 @@ fun GoldButton(
         Brush.linearGradient(listOf(palette.goldButtonStart, palette.goldButtonEnd))
     }
     Box(
+        // v3.6.4: a smaller drawn [height] still gets a 48dp touch target.
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .heightIn(min = height)
             .clip(shape)
             .background(brush)
@@ -1058,7 +1062,9 @@ fun OutlineButton(
     val shape = roomButtonShape(fx.theme, fx.isRoom)
     val glassView = LocalRoomView.current
     Box(
+        // v3.6.4: a smaller drawn [height] still gets a 48dp touch target.
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .heightIn(min = height)
             .clip(shape)
             .then(if (fx.isRoom) Modifier.roomGlassFill(palette.cardSurface, glassView) else Modifier.background(palette.cardSurface))
@@ -1103,6 +1109,7 @@ fun GoldIconButton(
     }
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .size(size)
             .clip(shape)
             .background(brush)
@@ -1133,12 +1140,18 @@ fun PillChip(
     val outline = if (selected) palette.accentGold else palette.hairline(0.38f)
     val textColor = if (selected) palette.accentGold else palette.primaryText.copy(alpha = 0.88f)
     // v2.8.2: in the rooms an unselected pill's paper follows the reading glass.
+    // v3.6.4: a tappable pill is a little roomier (about 34dp) inside a 48dp touch target; a label pill is unchanged.
+    // A short tappable pill ("+5") is drawn at least 48dp wide too, so a row of them keeps even gaps.
     val base = modifier
+        .then(if (onClick != null) Modifier.minimumInteractiveComponentSize().widthIn(min = 48.dp) else Modifier)
         .clip(shape)
         .then(if (roomChip && !selected) Modifier.roomGlassChipFill(palette.cardSurface, glassView) else Modifier.background(bg))
         .border(1.dp, outline, shape)
     val clickableMod = if (onClick != null) base.clickable(role = Role.Button, onClick = onClick) else base
-    Box(modifier = clickableMod.padding(horizontal = 11.dp, vertical = 6.dp)) {
+    Box(
+        modifier = clickableMod.padding(horizontal = if (onClick != null) 12.dp else 11.dp, vertical = if (onClick != null) 9.dp else 6.dp),
+        contentAlignment = if (onClick != null) Alignment.Center else Alignment.TopStart
+    ) {
         Text(
             label,
             fontSize = fontSize.sp,

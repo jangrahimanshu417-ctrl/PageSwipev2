@@ -157,6 +157,7 @@ private const val CAN_POUR_TILT = -35f
 
 // The bunny's mid-leap sprite (lw_g_bunny_hop, 384 x 250, faces left): the point that follows the hop's arc, under
 // its body's centre at the line of its hind feet (so it leaves and meets the ground where the sitting bunny sits).
+// Its drawn size is GardenMath.BUNNY_HOP_PER_SIT (matched on the painted body, not the canvas).
 private const val BUNNY_HOP_AX = 0.47f
 private const val BUNNY_HOP_AY = 1.0f
 
@@ -2337,9 +2338,10 @@ private fun DrawScope.drawGardenStream(s: GardenSim, life: GardenLifeArt, aa: Fl
  * The bunny (v3.5.1), at its ground point in depth order. [part] 0: the whole bunny (moved, or hopping); 1: only its
  * day pose at its own spot; 2: only its night pose at its night spot (1 and 2 while it has not moved). Asleep by night
  * (curled up by the bench or the lantern, in the lantern's warm light; concept 2), sitting by day with a tiny twitch;
- * watered, it wakes, hops and settles (GardenMath.bunnyPose). Asleep <-> sitting cross-fade briefly (the shapes overlap);
- * sitting <-> leaping swap cleanly at a squash peak; the lower layer is held up so a cross-fade never thins the bunny.
- * All three are sized to match each other and the depth it stands at.
+ * watered, it wakes, hops and settles (GardenMath.bunnyPose). v3.6.4: asleep <-> sitting <-> leaping are clean swaps
+ * (one sprite at a time, never a cross-fade) at a squash on the ground; only a day <-> night plate cross-fade fades the
+ * resting pose out and then the other in. All three are the same size bunny (matched on the painted body), the same
+ * by day and by night on the same spot.
  */
 private fun DrawScope.drawGardenBunny(s: GardenSim, art: GardenStaticArt, life: GardenLifeArt, aa: Float, part: Int) {
     val pose = s.bunPose
@@ -2358,7 +2360,7 @@ private fun DrawScope.drawGardenBunny(s: GardenSim, art: GardenStaticArt, life: 
     val aSleep = min(1f, wSleep + min(wSleep, wSit + wHop)) * vis
     val aSit = min(1f, wSit + min(wSit, wHop)) * vis
     val aHop = wHop * vis
-    // One bunny, day and night: sitting, leaping and asleep are size-matched at the depth it stands at.
+    // One bunny, day and night: sitting, leaping and asleep are size-matched (GardenMath.bunnyH and the *_PER_SIT).
     val awakeH = GardenMath.bunnyH(gy) * ph
     val sitH = awakeH
     val lift = pose[GardenMath.POSE_LIFT] * awakeH
@@ -2370,15 +2372,17 @@ private fun DrawScope.drawGardenBunny(s: GardenSim, art: GardenStaticArt, life: 
     val sx = pose[GardenMath.POSE_SX]
     val sy = pose[GardenMath.POSE_SY]
     val noseUp = pose[GardenMath.POSE_ROT]
-    // A soft shade on the grass while it is up and about (smaller and lighter under a leap).
-    if (awake > 0.01f) {
+    // A soft shade on the grass while it is up and about (smaller and lighter under a leap; eased in and out).
+    val shade = pose[GardenMath.POSE_SHADE]
+    if (shade > 0.01f) {
         val lf = gClamp(pose[GardenMath.POSE_LIFT] / GardenMath.BUNNY_HOP_LIFT)
         val shrink = 1f - 0.25f * lf
-        drawGardenEllipse(art.shade, x, y - 0.01f * awakeH, 0.3f * awakeH * shrink, 0.06f * awakeH * shrink, (if (nt > 0.5f) 0.16f else 0.24f) * awake * (1f - 0.4f * lf) * vis, false)
+        drawGardenEllipse(art.shade, x, y - 0.01f * awakeH, 0.3f * awakeH * shrink, 0.06f * awakeH * shrink, (if (nt > 0.5f) 0.16f else 0.24f) * shade * (1f - 0.4f * lf) * vis, false)
     }
     if (aSleep > 0.004f) {
+        // Asleep it breathes; waking it curls a little tighter, lying down it settles out of the crouch (sx / sy).
         val breathe = if (s.calm) 1f else 1f + 0.018f * sin(s.t * 1.5f) * s.bnBreath
-        drawBunnySprite(life.bunnySleep, x, y, GardenMath.sleepH(gy) * ph, 0.55f, 0.95f, 0f, face < 0f, 1f, breathe, aSleep, filter)
+        drawBunnySprite(life.bunnySleep, x, y, GardenMath.sleepH(gy) * ph, 0.55f, 0.95f, 0f, face < 0f, sx, breathe * sy, aSleep, filter)
     }
     if (aSit > 0.004f) {
         var twRot = 0f
