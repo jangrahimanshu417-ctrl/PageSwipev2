@@ -463,7 +463,7 @@ class BackupCenter internal constructor(
     }
 
     /** Import a file › "Show every .json file". */
-    fun setShowEveryJson(on: Boolean) {
+    fun chooseShowEveryJson(on: Boolean) {
         if (showEveryJson == on) return
         showEveryJson = on
         refreshCandidates()

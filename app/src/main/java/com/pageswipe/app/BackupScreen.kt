@@ -575,7 +575,7 @@ private fun ColumnScope.BackupImportPage(center: BackupCenter, palette: ThemePal
         subtitle = "Also lists .json and .txt files that don't look like a backup, so you can pick yours by name.",
         on = center.showEveryJson,
         palette = palette,
-        onToggle = { on -> center.setShowEveryJson(on) }
+        onToggle = { on -> center.chooseShowEveryJson(on) }
     )
     if (!center.candidatesListed) {
         BackupHint("Looking…", palette)
