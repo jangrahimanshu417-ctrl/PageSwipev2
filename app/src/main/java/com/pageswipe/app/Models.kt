@@ -66,11 +66,16 @@ enum class AppVisualTheme(val label: String, val description: String) {
     ANSH_STUDY("Ansh's Study", "The designer's writing desk by lamplight")
 }
 
-/** v3.1: themes kept only so saved data still parses (AMOLED_STARS since v2.8.1; Castle and Grand Library since v3.1). */
+/**
+ * v3.1: themes kept only so saved data still parses (AMOLED_STARS since v2.8.1; Castle and Grand Library since v3.1;
+ * the plain Clean & Modern and Midnight Lounge since v3.6.6, see RoomChoice.kt).
+ */
 val AppVisualTheme.isRetired: Boolean
     get() = this == AppVisualTheme.AMOLED_STARS ||
         this == AppVisualTheme.CASTLE_LIBRARY ||
-        this == AppVisualTheme.GRAND_LIBRARY
+        this == AppVisualTheme.GRAND_LIBRARY ||
+        this == AppVisualTheme.CLEAN_MODERN ||
+        this == AppVisualTheme.MIDNIGHT
 
 /** v3.1: the secret room, listed only once it has been found at the end of the Corridor. */
 val AppVisualTheme.isSecretRoom: Boolean
@@ -83,9 +88,14 @@ fun selectableVisualThemesFor(unlocked: Boolean): List<AppVisualTheme> =
 /** Themes offered in pickers before the secret room is found (kept for older callers). */
 val selectableVisualThemes: List<AppVisualTheme> = selectableVisualThemesFor(false)
 
-/** Maps retired themes onto their replacement; use wherever a saved theme is read. */
+/**
+ * Maps retired themes onto their replacement; use wherever a saved theme is read for rendering. v3.6.6: nothing maps
+ * onto a plain theme any more (Midnight / AMOLED -> Night Train, Clean & Modern -> Seaside Porch). Whether a reader
+ * must pick a new room is decided on the raw saved value (RoomChoice.kt), never on this.
+ */
 fun AppVisualTheme.retiredMapped(): AppVisualTheme = when (this) {
-    AppVisualTheme.AMOLED_STARS -> AppVisualTheme.MIDNIGHT
+    AppVisualTheme.AMOLED_STARS, AppVisualTheme.MIDNIGHT -> AppVisualTheme.NIGHT_TRAIN
+    AppVisualTheme.CLEAN_MODERN -> AppVisualTheme.SEASIDE_PORCH
     AppVisualTheme.CASTLE_LIBRARY, AppVisualTheme.GRAND_LIBRARY -> AppVisualTheme.ENCHANTED_ARCHIVE
     else -> this
 }
@@ -2318,13 +2328,19 @@ object CompleteProfileVault {
 
     data class AppStateBundle(
         val phase: AppPhase = AppPhase.MAIN_STUDIO,
-        val visualTheme: AppVisualTheme = AppVisualTheme.MIDNIGHT,
+        val visualTheme: AppVisualTheme = AppVisualTheme.VINTAGE_STUDY,
         val selectedStyles: Set<BookThemeStyle> = BookThemeStyle.entries.toSet(),
         val books: List<BookVolume> = Top100Catalog.allTop100Books,
         val baselineDna: ReadingDnaSnapshot? = null,
         val tasteOverrides: TasteOverrides = TasteOverrides(),
         /** v2.5 reader extras (bookplates, friends, reminder, lighting); null = not present in this backup. */
-        val extras: ReaderExtras? = null
+        val extras: ReaderExtras? = null,
+        /**
+         * v3.6.6: the theme exactly as it was saved (before [retiredMapped]), for Pip's room step (RoomChoice.kt);
+         * null when this bundle was not read from saved JSON (nothing saved yet, or built from the live state).
+         * Never written: [visualTheme] is what is saved.
+         */
+        val savedVisualTheme: AppVisualTheme? = null
     )
 
     private fun mapToJson(map: Map<String, Int>): JSONObject {
@@ -2507,8 +2523,10 @@ object CompleteProfileVault {
             val migrationNow = System.currentTimeMillis()
             // Older backups may hold removed phases or themes; fall back to the current defaults.
             val phase = AppPhase.MAIN_STUDIO
-            val visualTheme = runCatching { AppVisualTheme.valueOf(root.optString("visualTheme", "MIDNIGHT")) }
-                .getOrDefault(AppVisualTheme.MIDNIGHT).retiredMapped()
+            // v3.6.6: the raw value is kept too (savedVisualTheme): a plain theme sends the reader to Pip's room step.
+            val savedVisualTheme = runCatching { AppVisualTheme.valueOf(root.optString("visualTheme", "VINTAGE_STUDY")) }
+                .getOrDefault(AppVisualTheme.VINTAGE_STUDY)
+            val visualTheme = savedVisualTheme.retiredMapped()
 
             val styles = mutableSetOf<BookThemeStyle>()
             root.optJSONArray("selectedStyles")?.let { arr ->
@@ -2678,7 +2696,8 @@ object CompleteProfileVault {
                 books = if (mergedBooks.isNotEmpty()) mergedBooks else Top100Catalog.allTop100Books,
                 baselineDna = baseline,
                 tasteOverrides = tasteOverrides,
-                extras = root.optJSONObject("readerExtras")?.let { runCatching { ReaderExtrasJson.fromJson(it) }.getOrNull() }
+                extras = root.optJSONObject("readerExtras")?.let { runCatching { ReaderExtrasJson.fromJson(it) }.getOrNull() },
+                savedVisualTheme = savedVisualTheme
             )
         }.getOrNull()
     }

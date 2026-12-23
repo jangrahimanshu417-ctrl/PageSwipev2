@@ -566,7 +566,7 @@ fun DrawScope.drawPlateMotif(def: BookplateDef, ink: Color, c: Offset, r: Float)
         PlateKind.STREAK -> drawStreakMotif(ink, c, r)
         PlateKind.GENRE -> drawCompassMotif(ink, c, r)
         PlateKind.ROOM -> {
-            val theme = AppVisualTheme.entries.firstOrNull { it.name == def.motif } ?: AppVisualTheme.CLEAN_MODERN
+            val theme = AppVisualTheme.entries.firstOrNull { it.name == def.motif } ?: AppVisualTheme.VINTAGE_STUDY
             drawRoomMotif(theme, ink, c, r)
         }
     }

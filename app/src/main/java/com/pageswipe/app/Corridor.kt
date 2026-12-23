@@ -95,8 +95,9 @@ import kotlin.math.sin
 // ---------------------------------------------------------------------------
 
 /**
- * v3.1: the four new rooms first, then the rooms, then the simpler themes. AMOLED Night Sky (v2.8.1), the
- * Castle Library and the Grand Library (v3.1) are retired. Ansh's Study is not listed until it is found.
+ * v3.1: the four new rooms first, then the rooms. AMOLED Night Sky (v2.8.1), the Castle Library and the Grand
+ * Library (v3.1), Clean & Modern and Midnight Lounge (v3.6.6) are retired: 11 doors. Ansh's Study is not listed
+ * until it is found.
  */
 val CORRIDOR_ORDER: List<AppVisualTheme> = listOf(
     AppVisualTheme.MOUNTAIN_CABIN,
@@ -109,9 +110,7 @@ val CORRIDOR_ORDER: List<AppVisualTheme> = listOf(
     AppVisualTheme.PARIS_BOOKSHOP,
     AppVisualTheme.SCRIPTORIUM,
     AppVisualTheme.ART_DECO_SALON,
-    AppVisualTheme.BOTANICAL,
-    AppVisualTheme.CLEAN_MODERN,
-    AppVisualTheme.MIDNIGHT
+    AppVisualTheme.BOTANICAL
 )
 
 /** The corridor's doors; once the secret room has been found, Ansh's Study is the last door. */

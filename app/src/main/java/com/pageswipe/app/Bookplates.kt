@@ -624,7 +624,11 @@ fun BookplateCollectionDialog(palette: ThemePalette, earned: Map<String, Long>, 
             PlateGroup.MILESTONES to catalogue.filter { it.group == PlateGroup.MILESTONES },
             PlateGroup.STREAKS to catalogue.filter { it.group == PlateGroup.STREAKS },
             PlateGroup.DISCOVERY to catalogue.filter { it.group == PlateGroup.DISCOVERY },
-            PlateGroup.ROOMS to catalogue.filter { it.group == PlateGroup.ROOMS }
+            // v3.6.6: a plate already earned in a room that has since closed (Midnight Lounge, Clean & Modern) stays.
+            PlateGroup.ROOMS to catalogue.filter { it.group == PlateGroup.ROOMS } +
+                listOf(AppVisualTheme.MIDNIGHT, AppVisualTheme.CLEAN_MODERN)
+                    .filter { Bookplates.roomId(it) in earned }
+                    .map { Bookplates.roomDef(it) }
         )
     }
     val total = remember(earned) { Bookplates.earnedCount(earned) }

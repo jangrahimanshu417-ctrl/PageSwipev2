@@ -11,8 +11,8 @@ android {
         applicationId = "com.pageswipe.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 35
-        versionName = "3.6.5"
+        versionCode = 36
+        versionName = "3.6.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // One permanent signing key for every build, so new APKs install over the old app (no uninstall).

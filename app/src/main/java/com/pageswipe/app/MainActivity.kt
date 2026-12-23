@@ -616,7 +616,8 @@ fun PageSwipeV14App(
     var openingActive by remember { mutableStateOf(showOpening) }
     // v3.6 Pip's tour (PipTour.kt): his welcome question comes right after the opening; the other first-run popups
     // (mood check-in, Morning Edition, bookplate reveals, the rooms banner) wait until it is answered and any tour ends.
-    val pipTour = rememberPipTourState()
+    // v3.6.6: Pip first asks for a room (fresh install, or a saved plain theme that has closed); see RoomChoice.kt.
+    val pipTour = rememberPipTourState(initialBundle.savedVisualTheme)
     val pipQuiet = pipTour.isQuiet
     // v3.6.4 Pip's monthly letter and the notes he brings back (PipLetter.kt, FutureNotes.kt): after all of the above.
     val pipLetters = rememberPipLetterState()
@@ -1226,6 +1227,9 @@ fun PageSwipeV14App(
         onRestored = { restored ->
             phase = restored.phase
             visualTheme = restored.visualTheme
+            // v3.6.6: a backup on a closed plain theme shows its mapped room and asks Pip's room step once more;
+            // a painted one counts as chosen. (A merge keeps this phone's room: no saved theme comes with it.)
+            restored.savedVisualTheme?.let { raw -> pipTour.roomAfterRestore(raw) }
             selectedStyles = restored.selectedStyles
             books = restored.books
             baselineDna = restored.baselineDna ?: ReadingDnaSnapshot.neutralBaseline
@@ -1991,6 +1995,9 @@ fun PageSwipeV14App(
             calmMotion = calmMotion,
             // v3.6.4: a first-run "Restore your latest backup?" (and any backup card) comes before Pip's question.
             blocked = openingActive || pipCovered || backupCenter.holdsPip,
+            // v3.6.6 Pip's room step: each tapped room is switched to at once, behind Pip (a live preview).
+            currentTheme = visualTheme,
+            onPreviewRoom = { chosen -> visualTheme = chosen },
             onShowForYou = { activeTab = AppTabs.FOR_YOU }
         )
 

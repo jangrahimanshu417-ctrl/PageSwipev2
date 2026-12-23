@@ -36,9 +36,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -95,6 +100,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -126,6 +132,8 @@ import kotlin.math.sin
 // (PipHintLayer). Pip is painted (res/drawable-nodpi/lw_pip_*.webp): poses change with hard swaps (never two Pips
 // crossfading) and he is mirrored with graphicsLayer. Calm motion: no flight, bob, orbit or breathing; he fades in
 // place. Placement maths: PipLayout.kt.
+// v3.6.6: before his question Pip asks for a reading room (PipRoomPicker, rules in RoomChoice.kt), with a live preview
+// of each room behind him and no skipping; readers whose plain theme has closed are asked once too.
 // ---------------------------------------------------------------------------------------------------------------
 
 private const val PIP_PREFS = "leafwhirl_tour"
@@ -133,6 +141,10 @@ private const val KEY_ASKED = "asked_v1"
 private const val KEY_DONE = "tour_done"
 private const val KEY_HINTS_ON = "hints_on"
 private const val KEY_HINTS_SEEN = "hints_seen"
+// v3.6.6 Pip's room step (RoomChoice.kt): absent = not decided yet, false = a pick is pending, true = a room was chosen.
+private const val KEY_ROOM_CHOSEN = "room_chosen_v1"
+// The plain theme the reader was on (an AppVisualTheme name), for "Midnight Lounge has closed its doors".
+private const val KEY_ROOM_FROM = "room_from_v1"
 
 private const val PIP_TAU = 6.2831855f
 
@@ -269,8 +281,76 @@ internal class PipTourState(
     val tourActive: Boolean get() = activeState.value
     val step: Int get() = stepState.intValue
 
+    /**
+     * v3.6.6: Pip must ask for a room (no skipping) before anything else of his; see [settleRoomChoice]. Unreadable
+     * prefs: never ask.
+     */
+    var roomPickNeeded by mutableStateOf(false)
+        private set
+
+    /** The plain theme the reader was on when the room step was needed; null on a fresh install. */
+    var roomFrom by mutableStateOf<AppVisualTheme?>(null)
+        private set
+
+    /** Counts restores that asked for a room again in this session, so the picker starts afresh on Vintage Study. */
+    var roomAsks by mutableIntStateOf(0)
+        private set
+
     /** Nothing of Pip's is pending or showing: the app's other first-run popups may appear. */
-    val isQuiet: Boolean get() = asked && !activeState.value
+    val isQuiet: Boolean get() = asked && !roomPickNeeded && !activeState.value
+
+    /**
+     * Decides once per install whether the room step is needed ([savedTheme]: the theme exactly as saved, null when
+     * nothing was saved yet) and remembers the decision, so a pick left half-way is asked again after a restart
+     * even though the previewed room has been saved meanwhile.
+     */
+    fun settleRoomChoice(savedTheme: AppVisualTheme?) {
+        val p = prefs ?: return
+        val flag: Boolean? = runCatching {
+            if (p.contains(KEY_ROOM_CHOSEN)) p.getBoolean(KEY_ROOM_CHOSEN, true) else null
+        }.getOrDefault(true)
+        val need = RoomChoice.needsPick(savedTheme, flag, asked)
+        val storedFrom = runCatching { p.getString(KEY_ROOM_FROM, null) }.getOrNull()
+            ?.let { name -> AppVisualTheme.entries.firstOrNull { it.name == name } }
+        val from = if (need) storedFrom ?: savedTheme?.takeIf { RoomChoice.isPlain(it) } else null
+        roomPickNeeded = need
+        roomFrom = from
+        if (flag == null) {
+            save { e ->
+                e.putBoolean(KEY_ROOM_CHOSEN, !need)
+                if (from != null) e.putString(KEY_ROOM_FROM, from.name)
+            }
+        }
+    }
+
+    /** "Make this my room": the step is done for good on this install. */
+    fun chooseRoom() {
+        roomPickNeeded = false
+        roomFrom = null
+        save { e ->
+            e.putBoolean(KEY_ROOM_CHOSEN, true)
+            e.remove(KEY_ROOM_FROM)
+        }
+    }
+
+    /**
+     * A full restore set the room to [restoredTheme] (as saved in the backup, before mapping): a plain one asks for
+     * a room once more; a painted one counts as chosen (a fresh install then goes straight to the tour question).
+     */
+    fun roomAfterRestore(restoredTheme: AppVisualTheme) {
+        if (prefs == null) return
+        if (RoomChoice.isPlain(restoredTheme)) {
+            roomPickNeeded = true
+            roomFrom = restoredTheme
+            roomAsks += 1
+            save { e ->
+                e.putBoolean(KEY_ROOM_CHOSEN, false)
+                e.putString(KEY_ROOM_FROM, restoredTheme.name)
+            }
+        } else if (roomPickNeeded) {
+            chooseRoom()
+        }
+    }
 
     fun answerQuestion(takeTour: Boolean) {
         asked = true
@@ -317,7 +397,7 @@ internal class PipTourState(
 
     fun canHint(id: String): Boolean {
         val showing = activeHint
-        return hintsOn && asked && !activeState.value && id !in seen && (showing == null || showing == id)
+        return hintsOn && asked && !roomPickNeeded && !activeState.value && id !in seen && (showing == null || showing == id)
     }
 
     /** Claims the screen for hint [id] and records it as seen (each hint shows once); false when it may not show. */
@@ -374,8 +454,9 @@ internal class PipTourState(
 
 internal val LocalPipTour = staticCompositionLocalOf<PipTourState?> { null }
 
+/** [savedTheme]: the app's theme exactly as saved (before mapping), null when nothing was saved yet (fresh install). */
 @Composable
-internal fun rememberPipTourState(): PipTourState {
+internal fun rememberPipTourState(savedTheme: AppVisualTheme?): PipTourState {
     val context = LocalContext.current
     val active = rememberSaveable { mutableStateOf(false) }
     val step = rememberSaveable { mutableIntStateOf(0) }
@@ -383,7 +464,7 @@ internal fun rememberPipTourState(): PipTourState {
         val prefs = runCatching {
             context.applicationContext.getSharedPreferences(PIP_PREFS, Context.MODE_PRIVATE)
         }.getOrNull()
-        PipTourState(prefs, active, step)
+        PipTourState(prefs, active, step).also { it.settleRoomChoice(savedTheme) }
     }
 }
 
@@ -636,6 +717,9 @@ private fun DrawScope.drawPipTail(onLeft: Boolean, tailY: Float, fill: Color, ed
  * Pip's welcome question and the tour, drawn over the whole window (above the bars and the rail). [blocked]: another
  * window or the opening is on screen, so the question waits. [onShowForYou] switches to the For You tab when the
  * tour starts.
+ *
+ * v3.6.6: before the question (or on its own, for a reader whose plain theme closed or who restored one), Pip asks
+ * for a room ([PipRoomPicker]): [currentTheme] is the app's room now, [onPreviewRoom] switches the app's room live.
  */
 @Composable
 internal fun PipTourHost(
@@ -643,11 +727,38 @@ internal fun PipTourHost(
     palette: ThemePalette,
     calmMotion: Boolean,
     blocked: Boolean,
+    currentTheme: AppVisualTheme,
+    onPreviewRoom: (AppVisualTheme) -> Unit,
     onShowForYou: () -> Unit
 ) {
     val art = rememberPipArt()
     val active = state.tourActive
-    val askNow = !state.asked && !active && !blocked
+    val roomNow = state.roomPickNeeded && !active && !blocked
+    val askNow = !state.asked && !state.roomPickNeeded && !active && !blocked
+    val previewRoom by rememberUpdatedState(onPreviewRoom)
+    val themeNow by rememberUpdatedState(currentTheme)
+    var roomShown by remember { mutableStateOf(false) }
+    // The picker starts on Vintage Study once per room step (kept through a recreated screen, so a previewed room
+    // is not reset by a rotation); a restore that asks again starts it afresh.
+    var roomSeededFor by rememberSaveable { mutableIntStateOf(-1) }
+    LaunchedEffect(state.roomPickNeeded) {
+        if (!state.roomPickNeeded) roomSeededFor = -1
+    }
+    LaunchedEffect(roomNow) {
+        if (roomNow) {
+            if (roomSeededFor > state.roomAsks) {
+                // A recreated screen (its restore count starts again at 0): keep the room on show.
+                roomSeededFor = state.roomAsks
+            } else if (roomSeededFor != state.roomAsks) {
+                roomSeededFor = state.roomAsks
+                previewRoom(RoomChoice.START_ROOM)
+            }
+            delay(450L)
+            roomShown = true
+        } else {
+            roomShown = false
+        }
+    }
     var askShown by remember { mutableStateOf(false) }
     LaunchedEffect(askNow) {
         if (askNow) {
@@ -658,7 +769,7 @@ internal fun PipTourHost(
             askShown = false
         }
     }
-    val covering = art != null && (active || (askShown && askNow))
+    val covering = art != null && (active || (askShown && askNow) || (roomShown && roomNow))
     SideEffect {
         state.palette = palette
         state.calmMotion = calmMotion
@@ -672,6 +783,21 @@ internal fun PipTourHost(
         if (active) showForYou()
     }
     if (art == null) return
+    if (roomShown && roomNow) {
+        PipRoomPicker(
+            art = art,
+            palette = palette,
+            calmMotion = calmMotion,
+            from = state.roomFrom,
+            current = currentTheme,
+            onPreview = { theme -> previewRoom(theme) },
+            onChoose = {
+                // Never leave the app on a theme the pickers no longer offer.
+                if (themeNow.isRetired) previewRoom(RoomChoice.START_ROOM)
+                state.chooseRoom()
+            }
+        )
+    }
     if (askShown && askNow) {
         PipWelcomeQuestion(
             art = art,
@@ -824,6 +950,251 @@ private fun PipQuestionCard(palette: ThemePalette, onTour: () -> Unit, onSelf: (
             textAlign = TextAlign.Center,
             style = plain
         )
+    }
+}
+
+/**
+ * v3.6.6 Pip's room step: Pip perched on a compact card (at the bottom; at the side on wide or sideways screens) with
+ * every room offered by the pickers. Tapping a room switches the app behind him at once ([onPreview]), so the reader
+ * sees the real room; "Make this my room" ([onChoose]) is the only way on (Back only brings a gentle word).
+ */
+@Composable
+private fun PipRoomPicker(
+    art: PipArt,
+    palette: ThemePalette,
+    calmMotion: Boolean,
+    from: AppVisualTheme?,
+    current: AppVisualTheme,
+    onPreview: (AppVisualTheme) -> Unit,
+    onChoose: () -> Unit
+) {
+    var nudged by remember { mutableStateOf(false) }
+    BackHandler { nudged = true }
+    val appear = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        appear.animateTo(1f, tween(durationMillis = if (calmMotion) 280 else 560, easing = FastOutSlowInEasing))
+    }
+    val rooms = selectableVisualThemesFor(rememberSecretRoomFound())
+    val screen = LocalScreenShape.current
+    val side = screen.isWide || screen.isShortLandscape
+    val pipH = when {
+        screen.isShortLandscape -> 84.dp
+        screen.isWide -> 120.dp
+        else -> 92.dp
+    }
+    val rise = with(LocalDensity.current) { 18.dp.toPx() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pipCatchTouches()
+            .drawBehind {
+                // A light veil on the card's side only: the room stays in view.
+                val veil = Color.Black.copy(alpha = 0.34f * appear.value)
+                drawRect(
+                    if (side) {
+                        Brush.horizontalGradient(0.45f to Color.Transparent, 1f to veil)
+                    } else {
+                        Brush.verticalGradient(0.4f to Color.Transparent, 1f to veil)
+                    }
+                )
+            }
+            .semantics { paneTitle = "Pip asks: choose your room" }
+    ) {
+        // Under the card: every stray touch stops here, so nothing beneath is swiped or opened.
+        Box(Modifier.fillMaxSize().pipSwallowTouches())
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+                .padding(12.dp),
+            contentAlignment = if (side) Alignment.CenterEnd else Alignment.BottomCenter
+        ) {
+            val shown = Modifier.graphicsLayer {
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+                alpha = appear.value
+                translationY = if (calmMotion) 0f else (1f - appear.value) * rise
+            }
+            if (side) {
+                Row(modifier = shown, verticalAlignment = Alignment.Bottom) {
+                    PipPerched(art = art, height = pipH, calmMotion = calmMotion, pose = { POSE_SIT })
+                    Spacer(Modifier.width(8.dp))
+                    PipRoomCard(
+                        palette = palette,
+                        from = from,
+                        rooms = rooms,
+                        current = current,
+                        nudged = nudged,
+                        onPreview = onPreview,
+                        onChoose = onChoose,
+                        modifier = Modifier
+                            .widthIn(max = 380.dp)
+                            .heightIn(max = 640.dp)
+                    )
+                }
+            } else {
+                val cardMaxH = maxHeight * 0.5f
+                Column(modifier = shown.widthIn(max = 460.dp)) {
+                    // Pip sits on the card's top edge (drawn above it).
+                    PipPerched(
+                        art = art,
+                        height = pipH,
+                        calmMotion = calmMotion,
+                        pose = { POSE_SIT },
+                        modifier = Modifier
+                            .zIndex(1f)
+                            .padding(start = 14.dp)
+                            .offset(y = 14.dp)
+                    )
+                    PipRoomCard(
+                        palette = palette,
+                        from = from,
+                        rooms = rooms,
+                        current = current,
+                        nudged = nudged,
+                        onPreview = onPreview,
+                        onChoose = onChoose,
+                        modifier = Modifier.heightIn(max = cardMaxH)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PipRoomCard(
+    palette: ThemePalette,
+    from: AppVisualTheme?,
+    rooms: List<AppVisualTheme>,
+    current: AppVisualTheme,
+    nudged: Boolean,
+    onPreview: (AppVisualTheme) -> Unit,
+    onChoose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(24.dp)
+    val paper = pipPaper(palette)
+    val plain = LocalTextStyle.current.copy(shadow = null)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(20.dp, shape)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(paper, palette.elevatedSurface.copy(alpha = 1f))))
+            .border(1.dp, palette.hairline(0.5f), shape)
+            .padding(start = 14.dp, end = 14.dp, top = 18.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            if (from == null) "Your reading room" else "A new reading room",
+            fontFamily = FontFamily.Serif,
+            fontSize = 21.sp,
+            lineHeight = 26.sp,
+            color = palette.primaryText,
+            style = plain,
+            modifier = Modifier
+                .padding(horizontal = 6.dp)
+                .semantics { heading() }
+        )
+        Text(
+            RoomChoice.openingLine(from),
+            fontFamily = FontFamily.Serif,
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
+            color = palette.primaryText,
+            style = plain,
+            modifier = Modifier.padding(horizontal = 6.dp)
+        )
+        // The rooms scroll inside the card; the button below always stays in reach.
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            rooms.forEach { theme ->
+                PipRoomRow(
+                    theme = theme,
+                    selected = theme == current,
+                    palette = palette,
+                    onClick = { onPreview(theme) }
+                )
+            }
+        }
+        if (nudged) {
+            Text(
+                "Pick any room for now \u2014 you can move whenever you like.",
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = palette.primaryText,
+                style = plain,
+                modifier = Modifier
+                    .padding(horizontal = 6.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+            )
+        }
+        GoldButton(
+            text = "Make this my room",
+            onClick = onChoose,
+            palette = palette,
+            modifier = Modifier.fillMaxWidth(),
+            height = 50.dp,
+            fontSize = 15
+        )
+        Text(
+            "Tap a room to step inside. You can change it any time in Settings.",
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            color = palette.secondaryText,
+            textAlign = TextAlign.Center,
+            style = plain,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun PipRoomRow(theme: AppVisualTheme, selected: Boolean, palette: ThemePalette, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    val plain = LocalTextStyle.current.copy(shadow = null)
+    // The room on show is the app's room, so the palette's accent is that room's own.
+    val accent = palette.accentGold
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(shape)
+            .background(if (selected) accent.copy(alpha = 0.16f) else Color.Transparent)
+            .border(if (selected) 1.5.dp else 1.dp, if (selected) accent else palette.hairline(0.25f), shape)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ThemeDot(theme)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                theme.label,
+                fontFamily = FontFamily.Serif,
+                fontSize = 15.sp,
+                lineHeight = 19.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = palette.primaryText,
+                style = plain
+            )
+            Text(
+                theme.description,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = palette.secondaryText,
+                style = plain
+            )
+        }
+        if (selected) {
+            Spacer(Modifier.width(8.dp))
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+        }
     }
 }
 

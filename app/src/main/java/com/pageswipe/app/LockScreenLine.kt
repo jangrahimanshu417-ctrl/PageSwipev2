@@ -161,7 +161,7 @@ object LockScreenLine {
             if (!p.getBoolean(KEY_ENABLED, false)) return@runCatching
             if (p.getLong(KEY_DAY, -1L) == today()) return@runCatching
             val theme = runCatching { AppVisualTheme.valueOf(p.getString(KEY_THEME, null) ?: "") }
-                .getOrDefault(AppVisualTheme.MIDNIGHT).retiredMapped()
+                .getOrDefault(AppVisualTheme.VINTAGE_STUDY).retiredMapped()
             val night = p.getBoolean(KEY_NIGHT, false)
             val quote = QuoteOfTheOpen.advance(context) ?: return@runCatching
             if (setQuote(context, quote, theme, night)) record(context, quote, theme, night, fromAlarm = true)

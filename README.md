@@ -51,6 +51,15 @@ If the workflow is missing, check step 9 of the upload guide. If your branch is 
 
 This APK is debug-signed for personal testing, not a Play Store release. GitHub debug keys may change across runs. If updating fails, **save a backup (menu › Backup & restore › Quick save) before uninstalling**, reinstall, then restore. Never upload signing keys, passwords or tokens.
 
+## New in v3.6.6: Pip asks for your room
+- On first run, after the opening (and the restore offer, if there is a backup), Pip asks which reading room feels
+  like home before his tour question. The app changes behind him as you tap each room, so you see the real room,
+  and he waits until you tap **Make this my room**. You can change rooms any time in Settings.
+- Clean & Modern and Midnight Lounge have been removed; only the painted rooms remain (plus Ansh's Study once
+  found). If you were on one of them, or restore a backup that was, Pip asks you once to pick a new room. If you
+  were already in a painted room, nothing changes and you are not asked.
+- Vintage Study is the new default room.
+
 ## New in v3.6.5: old backups always restore
 - Backup lists (All backups, Restore latest, Import a file) now search Backups, Download and Documents (and their
   Leafwhirl folders, one level deep) and recognise a backup by what's inside it, not its name, so older .json backups,
